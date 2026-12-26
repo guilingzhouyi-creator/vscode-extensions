@@ -140,6 +140,7 @@ static func refresh_active_bindings() -> void:
 	if UIBindingRegistry.has_active_instance():
 		UIBindingRegistry.get_instance().refresh_all()
 
+# facade: 统一经由 UIIntermediary 单一门面收口视图字体与多语言自适应入口
 ## 视图加载后批量适配（在 _ready() 最后调用）
 static func adapt_view(view_node: Control) -> void:
 	VisualAdapter.adapt_view(view_node)

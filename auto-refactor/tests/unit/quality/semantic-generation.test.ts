@@ -90,6 +90,26 @@ describe('semantic file publication', () => {
         expect(client.semanticGraph.getAllNodes().some(node => node.name === 'before')).toBe(false);
         expect(client.semanticGraph.getAllNodes().some(node => node.name === 'after')).toBe(true);
     });
+    it('supersedes a pending file review when the client replaces its graph', async () => {
+        const slow = deferred();
+        const original = fileInput.readPraxisFileContent;
+        vi.spyOn(fileInput, 'readPraxisFileContent').mockImplementation(async (...args) => {
+            if (args[1]?.includes('obsolete')) await slow.promise;
+            return original(...args);
+        });
+        const client = new PraxisReviewClient({ enableMoE: false });
+        const pending = client.reviewFile('src/a.ts', 'export function obsolete() {}', {
+            clearGraphAfter: true,
+        });
+        client.clearSemanticGraph();
+        await client.reviewFile('src/b.ts', 'export function current() {}');
+        slow.resolve();
+
+        expect((await pending).execution.status).toBe('superseded');
+        expect(client.semanticGraph.getAllNodes().map((node) => node.name)).toContain('current');
+        expect(client.semanticGraph.getNodesByFile('src/a.ts')).toEqual([]);
+    });
+
     it('replaces old declarations and outgoing edges when a file is extracted again', async () => {
         const registry = new SemanticAdapterRegistry();
         const graph = new SemanticGraph();

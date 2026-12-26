@@ -1,7 +1,7 @@
 //! Module: fg-algorithms — SQALE, ADR-Q Quantitative Risk & CAI 2.0
 //! File Path: crates/fg-algorithms/src/scoring/quant_risk/mod.rs
-//! Architecture Role: Pure-Rust quantitative telemetry evaluator mirroring `auto-refactor`'s SQALE
-//!   remediation effort model, 8-metric ADR-Q stability ledger, and CAI 2.0 Bayesian autonomy score.
+//! Architecture Role: Pure-Rust SQALE remediation effort, 8-metric ADR-Q stability ledger,
+//!   and CAI 2.0 Bayesian autonomy score evaluator.
 //! Dependencies & Triggers: Uses `crate::math::evaluate_score_envelope` and `fg_core::models::QuantMetrics`.
 //! Responsibilities: Re-export SQALE/ADR-Q modules and evaluate CAI 2.0 plus DTO serialization.
 //! Exit Semantics & Design Rationale: Zero heap allocations during core loop evaluations; clean
@@ -9,17 +9,26 @@
 
 pub mod adrq_ratios;
 pub mod adrq_stats;
+pub mod drift;
+pub mod elastic_debt;
 pub mod sqale;
 #[cfg(test)]
 mod unit_tests;
 
+pub use adrq_ratios::{compute_tail_risk_envelope, TailRiskEnvelope};
 pub use adrq_stats::{evaluate_adrq_risk, AdrqInputs, AdrqRiskReport};
+pub use drift::{evaluate_quality_drift, DriftReport, PageHinkleyConfig};
+pub use elastic_debt::{
+    evaluate_elastic_debt_budget, DebtTierCounts, ElasticDebtBudgetConfig, ElasticDebtEvaluation,
+    ElasticDebtVerdict,
+};
 pub use sqale::{
     evaluate_technical_debt, resolve_issue_remediation_minutes, SqaleGrade, TechnicalDebtReport,
     DEFAULT_DEV_MINUTES_PER_ELOC,
 };
 
 use crate::math::evaluate_score_envelope;
+use crate::scoring::round_two;
 use crate::scoring::ten_dimensions::{
     calculate_confidence_from_volume, QualityWeightVector, THEORETICAL_SCORE_CEILING,
 };
@@ -131,8 +140,4 @@ pub fn build_quant_metrics_dto(
         tdr: ((sqale.technical_debt_ratio.max(0.0)) * 10_000.0).round() / 10_000.0,
         confidence,
     }
-}
-
-fn round_two(val: f64) -> f64 {
-    (val * 100.0).round() / 100.0
 }

@@ -11,26 +11,30 @@
 pub mod branch;
 pub mod cli;
 pub mod edition;
+pub mod env;
 pub mod errors;
 pub mod git;
 pub mod metrics;
 pub mod policy;
 pub mod refs;
 pub mod rules;
+pub mod runtime;
 
 pub use branch::*;
 pub use cli::*;
 pub use edition::*;
+pub use env::*;
 pub use errors::*;
 pub use git::*;
 pub use metrics::*;
 pub use policy::*;
 pub use refs::*;
 pub use rules::*;
+pub use runtime::*;
 
 /// Validates whether a given rule identifier is a registered Fractal Git rule.
 ///
-/// Ensures compliance with `RCFG-RULE-DRIFT` by verifying against the 36 authoritative rules.
+/// Ensures compliance with `RCFG-RULE-DRIFT` by verifying against the 46 authoritative rules.
 #[inline]
 pub fn is_registered_fgt_rule(rule_id: &str) -> bool {
     ALL_FGT_RULES.contains(&rule_id)
@@ -58,6 +62,19 @@ pub fn is_valid_benchmark_metric(metric_name: &str) -> bool {
             | METRIC_FOSSIL_ROLLING_HASH
             | METRIC_FAST_CDC_STREAMING
             | METRIC_ROARING_BITMAP_OPS
+            | METRIC_ELIAS_FANO_ACCESS
+            | METRIC_IGNORE_GLOB_ADVERSARIAL
+            | METRIC_PACK_WINDOW_LRU
+            | METRIC_ODB_ROUTER_PACKED_COLD
+            | METRIC_DAG_MERGE_BASE_DEEP
+            | METRIC_IGNORE_MATCHER_REVERSE
+            | METRIC_REPO_PATH_VALIDATE
+            | METRIC_FAT_TEDDY_16BUCKET_SCAN
+            | METRIC_REVSET_DAG_RANGE_POSET
+            | METRIC_ELIAS_FANO_SUCCESSOR
+            | METRIC_PACK_DELTA_SKETCH_SEARCH
+            | METRIC_BIT_PARALLEL_WIDE_256
+            | METRIC_AUDIT_LPT_PARALLEL_SLICES
     )
 }
 
@@ -72,7 +89,7 @@ pub fn is_recognized_ref_prefix(ref_path: &str) -> bool {
 /// Formats a standardized elevation proposal summary report string.
 pub fn format_elevation_proposal_summary(card_id: &str, task_desc: &str) -> String {
     format!(
-        "Auto-Refactor Quality Gate: zero debt verification for task card [{}] - {}.",
+        "Taxis Quality Gate: zero debt verification for task card [{}] - {}.",
         card_id, task_desc
     )
 }

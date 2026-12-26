@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/account/dto/account_composite_auth_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account | 配置: config/domains/account.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account | 配置: config/domains/account.json
+# | 信号: EventBus 领域广播
 # 职责说明: 规范注册与登录复合鉴权请求与响应数据载荷，支持自动注册与登录双模流转。
 # 退出语义与设计依据: 业务领域第一性原理 / 复合鉴权与分流契约规范
 # ==============================================================================

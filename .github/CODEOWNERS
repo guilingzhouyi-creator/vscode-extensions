@@ -1,0 +1,10 @@
+# Default repository ownership
+* @guilingzhouyi-creator
+
+# Critical governance, hooks, CI workflows, and license boundaries
+/.github/ @guilingzhouyi-creator
+/.githooks/ @guilingzhouyi-creator
+/LICENSE @guilingzhouyi-creator
+/AGENTS.md @guilingzhouyi-creator
+/scripts/common/pr-pipeline.js @guilingzhouyi-creator
+/scripts/common/gate-receipts.js @guilingzhouyi-creator

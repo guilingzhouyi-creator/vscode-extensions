@@ -1,7 +1,8 @@
 # 模块归属: 业务领域层 (Domains · 经济、交易与物流集群 (Economy & Trade))
 # 文件路径: res://backend/domains/trading_logistics/town_market_commodity.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/trading.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/trading.json | 信号: EventBus 领域广播
 # 职责说明: 城镇局部集市商品库存供需弹性参数、跨国商队货单与护卫编队。 默认商品/商队参数由 config/trading.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 ## TownMarketCommodity：Domain Logic Component

@@ -101,10 +101,12 @@ func _format_clock_display(calendar_payload: Dictionary) -> String:
 	return clock_text
 
 func _build_hud_snapshot_dict(event_payload: Dictionary) -> Dictionary:
+	var bridge_policy: Dictionary = GameConfig.get_dict("frontend.views.hud_event_bridge", "fallback_policy", {}) if GameConfig.is_loaded() else {}
+	var zero_fallback := str(bridge_policy.get("missing_field_fallback", "RETAIN_LAST_SNAPSHOT")) == "ZERO_FALLBACK"
 	var snapshot_payload := {
 		"account_id": event_payload.get("account_id", ""),
 		"character_name": event_payload.get("character_name", ""),
-		"hp_current": float(event_payload.get("hp_current", 100.0)),
+		"hp_current": float(event_payload.get("hp_current", 0.0 if zero_fallback else 100.0)),
 		"hp_max": float(event_payload.get("hp_max", 100.0)),
 		"mp_current": float(event_payload.get("mp_current", 50.0)),
 		"mp_max": float(event_payload.get("mp_max", 50.0)),
@@ -125,26 +127,6 @@ func _build_hud_snapshot_dict(event_payload: Dictionary) -> Dictionary:
 	if not clock_text.is_empty():
 		snapshot_payload["clock_display"] = clock_text
 	return snapshot_payload
-
-func _apply_partial_snapshot(hud_view: MainHUDView, snapshot_patch: Dictionary) -> void:
-	var merged_snapshot: Dictionary = hud_view.snapshot.duplicate(true) if hud_view.snapshot is Dictionary else {}
-	var defaults := {
-		"hp_current": hud_view.stat_hp_current,
-		"hp_max": hud_view.stat_hp_max,
-		"mp_current": hud_view.stat_mp_current,
-		"mp_max": hud_view.stat_mp_max,
-		"ap_current": hud_view.stat_ap_current,
-		"ap_max": hud_view.stat_ap_max,
-		"character_name": hud_view.character_name,
-		"gold": hud_view.wallet_gold,
-		"mana_monocrystals": hud_view.wallet_mana_crystals
-	}
-	for field_key in defaults.keys():
-		if not merged_snapshot.has(field_key):
-			merged_snapshot[field_key] = defaults[field_key]
-	for patch_key in snapshot_patch.keys():
-		merged_snapshot[patch_key] = snapshot_patch[patch_key]
-	hud_view.apply_snapshot(merged_snapshot)
 
 ## 主动向后端拉取当前常驻 HUD 权威状态快照（避免残留本地 Mock 初值）
 func pull_hud_snapshot_async(result_callback: Callable = Callable()) -> void:

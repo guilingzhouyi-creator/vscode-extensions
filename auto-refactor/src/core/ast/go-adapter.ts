@@ -51,6 +51,7 @@ export class GoAdapter implements LanguageAdapter {
 
         const ctx: ParseContext = {
             inBlockComment: false,
+            inRawString: false,
             braceDepth: 0,
             inStruct: false,
             inImport: false,
@@ -58,6 +59,9 @@ export class GoAdapter implements LanguageAdapter {
             inConstBlock: false,
             inVarBlock: false,
             braceStack: [],
+            scopeStack: [],
+            pendingOwner: null,
+            rootChildren: children,
         };
 
         for (let i = 0; i < lines.length; i++) {

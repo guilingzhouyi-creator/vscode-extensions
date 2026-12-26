@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · Pool Management Orchestration)
 # 文件路径: res://backend/infrastructure/object_pool_manager.gd
 # 架构定位: Object Pool Central Orchestrator & Registry
-# 依赖与触发: 上游: GameBootstrap, 各业务域工厂 | 下游: ObjectPool, GameConfig, EventBusCore | 配置: config/infrastructure/object_pool.json | 信号: 对象池装配/清空事件
+# 依赖与触发: 上游: GameBootstrap, 各业务域工厂 | 下游: ObjectPool, ObjectPoolConfigDTO, GameConfig
+#           配置: config/infrastructure/object_pool.json | 信号: 对象池装配/清空事件
 # 职责说明: 全域对象池集中管理中枢：提供单例池注册、配置装配驱动、对称反装配
 #           与集中生命周期追踪，消除散落无序的对象池实例化与内存泄漏。
 # 退出语义与设计依据: 高承压对象池与数据导向无头处理器架构规范
@@ -51,6 +52,7 @@ static func teardown() -> void:
 	_pools.clear()
 	_is_initialized = false
 
+## 从 infrastructure.object_pool 读取指定名称对象池的容量与溢出策略配置
 static func _load_pool_config(pool_name: String) -> ObjectPoolConfigDTO:
 	var prefix := PREFIX_POOLS + pool_name
 	var config_dto := ObjectPoolConfigDTO.new()

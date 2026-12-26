@@ -25,15 +25,18 @@ use std::fs;
 use fg_algorithms::{detect_renames, BlobRef};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, FileMode, IndexStage, ObjectKind};
-use fg_index::{AttributeSet, GitIndex};
+use fg_index::AttributeSet;
 use fractal_git::constants::cli::CliTag;
 
 use super::checkout::plan_worktree_path;
 use super::common::{fail_fatal, reject, CliContext};
-use super::diff_render::{report_json, report_text};
+use super::diff_render::{report_json, report_text_with_mode};
+use super::diff_tree::{collect_pruned_tree_diff, resolve_optional_tree_oid};
+use super::diff_worktree::{collect_worktree_comparisons, try_quiet_revision_diff};
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
 use super::tree_view::{
-    flatten_commit_tree, flatten_tree_for_diff, stat_cache_trusted, SideBlob, TreeEntry,
+    flatten_commit_tree, flatten_tree, stat_cache_trusted, SideBlob, TreeEntry,
 };
 
 /// Default number of context lines around each hunk.
@@ -121,11 +124,14 @@ impl FileComparison {
     /// file binary that Git renders as a patch whenever the NUL happens to sit deeper than 8 KB, and
     /// the two tools would then disagree about the shape of the output for the same file.
     pub(crate) fn is_binary(&self) -> bool {
-        const FIRST_FEW_BYTES: usize = 8000;
         [self.old_text.as_deref(), self.new_text.as_deref()]
             .into_iter()
             .flatten()
-            .any(|bytes| bytes[..bytes.len().min(FIRST_FEW_BYTES)].contains(&0))
+            .any(|bytes| {
+                fg_core::contains_zero_byte_simd(
+                    &bytes[..bytes.len().min(fg_core::constants::BINARY_SNIFF_LIMIT)],
+                )
+            })
     }
 
     /// Reports whether the two sides record different modes.
@@ -161,6 +167,7 @@ pub(crate) struct DiffRequest {
     pub(crate) name_only: bool,
     pub(crate) name_status: bool,
     pub(crate) stat_only: bool,
+    pub(crate) ast_summary: bool,
     /// Whether patch headers print bare paths instead of the a/ and b/ prefixed forms.
     pub(crate) no_prefix: bool,
     /// Whether a difference should make the process exit with status 1.
@@ -172,6 +179,8 @@ pub(crate) struct DiffRequest {
     pub(crate) exit_code: bool,
     /// Whether to suppress the report entirely; `--quiet` implies it.
     pub(crate) quiet: bool,
+    /// Whether JSON output is active; prevents text-only metadata shortcuts from omitting payload sizes.
+    pub(crate) json_mode: bool,
     /// Path slice this invocation may show.
     ///
     /// Separate from `pathspecs` because the two answer different questions. A pathspec names
@@ -192,12 +201,22 @@ impl Default for DiffRequest {
             name_only: false,
             name_status: false,
             stat_only: false,
+            ast_summary: false,
             no_prefix: false,
             exit_code: false,
             quiet: false,
+            json_mode: false,
             slice: None,
         }
     }
+}
+
+/// Advanced diff output modes parsed alongside [`DiffRequest`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DiffRenderMode {
+    pub(crate) detect_moves: bool,
+    pub(crate) word_diff: bool,
+    pub(crate) agent_compact: bool,
 }
 
 /// Dispatches `taxis diff`.
@@ -209,11 +228,12 @@ pub fn handle_diff(ctx: &CliContext) {
         Ok(parsed) => parsed,
         Err(reason) => reject(CliTag::ERROR, reason),
     };
-    let mut request = match parse_request(&args) {
+    let (mut request, mode) = match parse_request_with_mode(&args) {
         Ok(parsed) => parsed,
         Err(reason) => reject(CliTag::ERROR, reason),
     };
     request.slice = slice;
+    request.json_mode = ctx.json_mode;
     let view = match RepoView::open(ctx) {
         Ok(opened) => opened,
         Err(open_err) => fail_fatal(open_err),
@@ -224,11 +244,13 @@ pub fn handle_diff(ctx: &CliContext) {
         Err(diff_err) => reject(CliTag::ERROR, diff_err),
     };
 
-    if ctx.json_mode {
+    if request.ast_summary {
+        super::diff_ast::report_ast_summary(&comparisons, ctx.json_mode);
+    } else if ctx.json_mode {
         report_json(&view, &request, &comparisons);
     } else if !request.quiet {
         let width = super::abbrev::abbreviation_width(view.approximate_object_count());
-        report_text(&request, &comparisons, width);
+        report_text_with_mode(&request, mode, (&comparisons, width));
     }
 
     if request.exit_code && !comparisons.is_empty() {
@@ -273,75 +295,40 @@ pub fn run_revision_diff_sliced(
     let mut cli_args: Vec<String> = args.to_vec();
     cli_args.push(left.to_string());
     cli_args.push(right.to_string());
-    let mut request = parse_request(&cli_args).map_err(FractalError::ObjectCodec)?;
+    let (mut request, mode) =
+        parse_request_with_mode(&cli_args).map_err(FractalError::ObjectCodec)?;
     request.slice = slice.cloned();
     let comparisons = collect_comparisons(view, &request)?;
     let width = super::abbrev::abbreviation_width(view.approximate_object_count());
-    report_text(&request, &comparisons, width);
+    report_text_with_mode(&request, mode, (&comparisons, width));
     Ok(())
 }
 
 /// Parses flags and revisions.
+#[cfg(test)]
 fn parse_request(args: &[String]) -> Result<DiffRequest, String> {
+    parse_request_with_mode(args).map(|(request, _)| request)
+}
+
+/// Parses flags, advanced render modes, and revisions.
+fn parse_request_with_mode(args: &[String]) -> Result<(DiffRequest, DiffRenderMode), String> {
     let (options, pathspecs) = super::path_filter::split_args_at_dashdash(args);
     let mut request = DiffRequest {
         pathspecs,
         ..DiffRequest::default()
     };
-
-    for argument in &options {
-        apply_diff_option_token(&mut request, argument)?;
-    }
-
-    finalize_diff_scope(&mut request)?;
-    Ok(request)
-}
-
-/// Applies one option or revision token to [`DiffRequest`].
-fn apply_diff_option_token(request: &mut DiffRequest, argument: &str) -> Result<(), String> {
-    match argument {
-        "--cached" | "--staged" => request.scope = DiffScope::Staged,
-        "-z" => request.nul_terminated = true,
-        "--name-only" => request.name_only = true,
-        "--name-status" => request.name_status = true,
-        "--stat" => request.stat_only = true,
-        "--exit-code" => request.exit_code = true,
-        "--quiet" => {
-            request.exit_code = true;
-            request.quiet = true;
+    let mut mode = DiffRenderMode::default();
+    let mut idx = 0;
+    while idx < options.len() {
+        let arg = options[idx].as_str();
+        if arg == "--format" {
+            apply_format_option(&mut request, &mut mode, options.get(idx + 1))?;
+            idx += 2;
+            continue;
         }
-        "--no-prefix" => request.no_prefix = true,
-        "--prefix" => request.no_prefix = false,
-        "--no-color" | "--color=never" => {}
-        "-U" => request.context = DEFAULT_CONTEXT,
-        other => apply_diff_parameterized_or_rev(request, other)?,
+        apply_diff_option_token(&mut request, &mut mode, arg)?;
+        idx += 1;
     }
-    Ok(())
-}
-
-/// Applies `-U<n>`, `--unified=<n>`, or records a positional revision argument.
-fn apply_diff_parameterized_or_rev(
-    request: &mut DiffRequest,
-    argument: &str,
-) -> Result<(), String> {
-    if let Some(rest) = argument.strip_prefix("-U") {
-        request.context = parse_context(rest)?;
-        return Ok(());
-    }
-    if let Some(rest) = argument.strip_prefix("--unified=") {
-        request.context = parse_context(rest)?;
-        return Ok(());
-    }
-
-    if argument.starts_with('-') && argument.len() > 1 {
-        return Err(format!("diff does not support the flag '{argument}'"));
-    }
-    request.revisions.push(argument.to_string());
-    Ok(())
-}
-
-/// Resolves the final [`DiffScope`] once all revisions have been collected.
-fn finalize_diff_scope(request: &mut DiffRequest) -> Result<(), String> {
     if request.revisions.len() > 2 {
         return Err(format!(
             "diff accepts at most two revisions, got {}",
@@ -351,10 +338,69 @@ fn finalize_diff_scope(request: &mut DiffRequest) -> Result<(), String> {
     if request.revisions.len() == 2 {
         request.scope = DiffScope::Revisions;
     } else if request.revisions.len() == 1 {
-        request.scope = match request.scope {
-            DiffScope::Staged => DiffScope::CommitToIndex,
-            _ => DiffScope::CommitToWorktree,
+        request.scope = if request.scope == DiffScope::Staged {
+            DiffScope::CommitToIndex
+        } else {
+            DiffScope::CommitToWorktree
         };
+    }
+    Ok((request, mode))
+}
+
+/// Applies the value following `--format` to [`DiffRequest`] or [`DiffRenderMode`].
+fn apply_format_option(
+    request: &mut DiffRequest,
+    mode: &mut DiffRenderMode,
+    value: Option<&String>,
+) -> Result<(), String> {
+    let Some(val) = value else {
+        return Err(
+            "diff option '--format' requires a value (e.g. ast-summary, agent-compact)".to_owned(),
+        );
+    };
+    match val.as_str() {
+        "ast-summary" => request.ast_summary = true,
+        "agent-compact" => mode.agent_compact = true,
+        _ => return Err(format!("diff does not support '--format={val}'")),
+    }
+    Ok(())
+}
+
+/// Applies one option or revision token to [`DiffRequest`] and [`DiffRenderMode`].
+fn apply_diff_option_token(
+    request: &mut DiffRequest,
+    mode: &mut DiffRenderMode,
+    argument: &str,
+) -> Result<(), String> {
+    match argument {
+        "--cached" | "--staged" => request.scope = DiffScope::Staged,
+        "-z" => request.nul_terminated = true,
+        "--name-only" => request.name_only = true,
+        "--name-status" => request.name_status = true,
+        "--stat" => request.stat_only = true,
+        "--ast-summary" | "--format=ast-summary" => request.ast_summary = true,
+        "--format=agent-compact" => mode.agent_compact = true,
+        "--detect-moves" => mode.detect_moves = true,
+        "--word-diff" => mode.word_diff = true,
+        "--exit-code" => request.exit_code = true,
+        "--quiet" => {
+            request.exit_code = true;
+            request.quiet = true;
+        }
+        "--no-prefix" => request.no_prefix = true,
+        "--prefix" => request.no_prefix = false,
+        "--no-color" | "--color=never" => {}
+        "-U" => request.context = DEFAULT_CONTEXT,
+        _ if argument.starts_with("-U") => {
+            request.context = parse_context(&argument[2..])?;
+        }
+        _ if argument.starts_with("--unified=") => {
+            request.context = parse_context(&argument["--unified=".len()..])?;
+        }
+        _ if argument.starts_with('-') && argument.len() > 1 => {
+            return Err(format!("diff does not support the flag '{argument}'"));
+        }
+        _ => request.revisions.push(argument.to_string()),
     }
     Ok(())
 }
@@ -387,57 +433,95 @@ pub(crate) fn collect_comparisons(
     view: &RepoView,
     request: &DiffRequest,
 ) -> FractalResult<Vec<FileComparison>> {
-    let index = match view.index()? {
-        Some(loaded) => loaded,
-        None => empty_index()?,
+    if request.scope == DiffScope::Revisions {
+        return collect_revisions_comparisons(view, request);
+    }
+    if request.scope == DiffScope::Worktree {
+        return collect_worktree_comparisons(view, request);
+    }
+    let index = view
+        .index_cow()?
+        .unwrap_or_else(|| std::borrow::Cow::Owned(StagingIndex::empty()));
+    let attributes = match request.scope {
+        DiffScope::CommitToWorktree => view.attributes()?,
+        _ => AttributeSet::default(),
     };
-    let attributes = view.attributes()?;
-    let index_map = index_object_map(&index);
     let revision = request.revisions.first().map(String::as_str);
-    let (old, new) = match request.scope {
-        DiffScope::Worktree => (
-            Snapshot::objects(view, index_map),
-            worktree_snapshot(view, &index, &attributes)?,
-        ),
-        DiffScope::Staged => (head_snapshot(view)?, Snapshot::objects(view, index_map)),
-        DiffScope::CommitToWorktree => (
-            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?),
-            worktree_snapshot(view, &index, &attributes)?,
-        ),
-        DiffScope::CommitToIndex => (
-            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?),
-            Snapshot::objects(view, index_map),
-        ),
-        DiffScope::Revisions => {
-            let left = request
-                .revisions
-                .first()
-                .map(String::as_str)
-                .unwrap_or("HEAD");
-            let right = request
-                .revisions
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or("HEAD");
-            (
-                Snapshot::objects(view, resolve_tree_map(view, left)?),
-                Snapshot::objects(view, resolve_tree_map(view, right)?),
-            )
+    let mut old = match request.scope {
+        DiffScope::Staged => head_snapshot(view)?,
+        DiffScope::CommitToWorktree | DiffScope::CommitToIndex => {
+            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?)
         }
+        DiffScope::Worktree | DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
     };
-    let mut comparisons = compare_snapshots(&old, &new)?;
+    let mut new = match request.scope {
+        DiffScope::CommitToWorktree => {
+            worktree_snapshot(view, &index, &attributes, &request.pathspecs)?
+        }
+        DiffScope::Staged | DiffScope::CommitToIndex => {
+            Snapshot::objects(view, index_object_map(&index))
+        }
+        DiffScope::Worktree | DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
+    };
+    if !request.pathspecs.is_empty() {
+        old.entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+        new.entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+    }
+    let mut comparisons = compare_snapshots(&mut old, &mut new)?;
     if let Some(slice) = request.slice.as_ref() {
         comparisons.retain(|comparison| {
             slice.admits(&comparison.new_path) || slice.admits(&comparison.old_path)
         });
     }
+    Ok(comparisons)
+}
+
+/// Fast revision-to-revision diff using canonical dual-tree OID pruning so unchanged subtrees
+/// are skipped in O(1) without decompressing their tree objects or loading the staging index.
+fn collect_revisions_comparisons(
+    view: &RepoView,
+    request: &DiffRequest,
+) -> FractalResult<Vec<FileComparison>> {
+    let left_rev = request
+        .revisions
+        .first()
+        .map(String::as_str)
+        .unwrap_or("HEAD");
+    let right_rev = request
+        .revisions
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or("HEAD");
+    let left_tree = resolve_optional_tree_oid(view, left_rev)?;
+    let right_tree = resolve_optional_tree_oid(view, right_rev)?;
+    if request.quiet && !request.ast_summary && !request.json_mode {
+        return try_quiet_revision_diff(view, request, left_tree, right_tree);
+    }
+
+    let mut old_entries = BTreeMap::new();
+    let mut new_entries = BTreeMap::new();
+    collect_pruned_tree_diff(
+        view,
+        left_tree,
+        right_tree,
+        &mut old_entries,
+        &mut new_entries,
+    )?;
+
     if !request.pathspecs.is_empty() {
+        old_entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+        new_entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+    }
+    let mut old = Snapshot::objects(view, old_entries);
+    let mut new = Snapshot::objects(view, new_entries);
+    let mut comparisons = compare_snapshots(&mut old, &mut new)?;
+    if let Some(slice) = request.slice.as_ref() {
         comparisons.retain(|comparison| {
-            super::path_filter::matches_any_pathspec(&comparison.new_path, &request.pathspecs)
-                || super::path_filter::matches_any_pathspec(
-                    &comparison.old_path,
-                    &request.pathspecs,
-                )
+            slice.admits(&comparison.new_path) || slice.admits(&comparison.old_path)
         });
     }
     Ok(comparisons)
@@ -446,6 +530,7 @@ pub(crate) fn collect_comparisons(
 /// One side of a comparison: the paths it holds, and where their bytes come from.
 struct Snapshot<'a> {
     entries: BTreeMap<String, TreeEntry>,
+    cached_payloads: BTreeMap<String, Vec<u8>>,
     source: PayloadSource<'a>,
 }
 
@@ -466,24 +551,20 @@ impl<'a> Snapshot<'a> {
     fn objects(view: &'a RepoView, entries: BTreeMap<String, TreeEntry>) -> Self {
         Self {
             entries,
+            cached_payloads: BTreeMap::new(),
             source: PayloadSource::Objects(view),
         }
     }
 
-    /// Reads the payload one entry contributes.
-    ///
-    /// The two sources read differently on purpose: an object is addressed by its id, which the
-    /// entry already carries, while a worktree file is addressed by its path and has no id until it
-    /// is hashed. Sharing one accessor keeps the comparison from having to know which side it holds.
-    ///
-    /// The worktree side is *converted*, not read raw. Git diffs the normalised bytes, so a `.ps1`
-    /// declared `text eol=crlf` whose worktree copy uses CRLF has to render as no change at all when
-    /// its content matches; reading raw bytes would render it as a full rewrite of every line.
+    /// Reads the payload one entry contributes, reusing any cached worktree bytes from hashing.
     ///
     /// # Errors
     ///
     /// Propagates object reads and worktree I/O.
-    fn payload(&self, path: &str, entry: &TreeEntry) -> FractalResult<Vec<u8>> {
+    fn payload(&mut self, path: &str, entry: &TreeEntry) -> FractalResult<Vec<u8>> {
+        if let Some(cached) = self.cached_payloads.remove(path) {
+            return Ok(cached);
+        }
         match self.source {
             PayloadSource::Objects(view) => view.payload_for(entry.mode, &entry.oid),
             PayloadSource::Worktree { view, attributes } => {
@@ -522,13 +603,21 @@ fn head_snapshot(view: &RepoView) -> FractalResult<Snapshot<'_>> {
 /// because treating it as empty would silently report a content rewrite.
 fn worktree_snapshot<'a>(
     view: &'a RepoView,
-    index: &GitIndex,
+    index: &StagingIndex,
     attributes: &'a AttributeSet,
+    pathspecs: &[String],
 ) -> FractalResult<Snapshot<'a>> {
     let mut entries = BTreeMap::new();
+    let mut cached_payloads = BTreeMap::new();
     let index_timestamp = view.index_file_timestamp();
+    let trust_exec = view.config().trust_executable_bit();
     for staged in index.entries_at_stage(IndexStage::Normal) {
         if staged.mode == FileMode::Gitlink {
+            continue;
+        }
+        if !pathspecs.is_empty()
+            && !super::path_filter::matches_any_pathspec(&staged.path, pathspecs)
+        {
             continue;
         }
         let absolute = match plan_worktree_path(view.work_root(), &staged.path) {
@@ -540,10 +629,7 @@ fn worktree_snapshot<'a>(
             Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(io_err) => return Err(FractalError::Io(io_err)),
         };
-        let mode = match worktree_mode(view, &staged.path, staged.mode)? {
-            Some(found) => found,
-            None => continue,
-        };
+        let mode = super::tree_view::worktree_mode(&metadata, staged.mode, trust_exec);
         let oid = match stat_cache_trusted(staged, &metadata, index_timestamp) {
             true => staged.oid,
             false => {
@@ -551,13 +637,18 @@ fn worktree_snapshot<'a>(
                 // only difference is line endings keeps the recorded id and drops out of the patch.
                 let payload =
                     view.worktree_payload(&staged.path, mode, Some(&staged.oid), attributes)?;
-                compute_object_oid(ObjectKind::Blob, &payload)
+                let computed = compute_object_oid(ObjectKind::Blob, &payload);
+                if computed != staged.oid {
+                    cached_payloads.insert(staged.path.clone(), payload);
+                }
+                computed
             }
         };
         entries.insert(staged.path.clone(), TreeEntry { mode, oid });
     }
     Ok(Snapshot {
         entries,
+        cached_payloads,
         source: PayloadSource::Worktree { view, attributes },
     })
 }
@@ -572,41 +663,63 @@ fn worktree_snapshot<'a>(
 /// # Errors
 ///
 /// Propagates payload reads for every path that differs.
-fn compare_snapshots(old: &Snapshot<'_>, new: &Snapshot<'_>) -> FractalResult<Vec<FileComparison>> {
+fn compare_snapshots(
+    old: &mut Snapshot<'_>,
+    new: &mut Snapshot<'_>,
+) -> FractalResult<Vec<FileComparison>> {
     let mut comparisons: Vec<FileComparison> = Vec::new();
     let mut deleted: Vec<SideBlob> = Vec::new();
     let mut created: Vec<SideBlob> = Vec::new();
-    let mut paths: Vec<&String> = old.entries.keys().chain(new.entries.keys()).collect();
-    paths.sort();
-    paths.dedup();
+    let old_entries = std::mem::take(&mut old.entries);
+    let new_entries = std::mem::take(&mut new.entries);
+    let mut old_iter = old_entries.into_iter().peekable();
+    let mut new_iter = new_entries.into_iter().peekable();
 
-    for path in paths {
-        let old_entry = old.entries.get(path);
-        let new_entry = new.entries.get(path);
-        if old_entry == new_entry {
-            continue;
-        }
-        match (old_entry, new_entry) {
-            (Some(entry), None) => deleted.push(SideBlob {
-                path: path.clone(),
-                entry: *entry,
-                payload: old.payload(path, entry)?,
-            }),
-            (None, Some(entry)) => created.push(SideBlob {
-                path: path.clone(),
-                entry: *entry,
-                payload: new.payload(path, entry)?,
-            }),
-            (Some(left), Some(right)) => comparisons.push(FileComparison {
-                old_path: path.clone(),
-                new_path: path.clone(),
-                old_text: Some(old.payload(path, left)?),
-                new_text: Some(new.payload(path, right)?),
-                old_mode: Some(left.mode),
-                new_mode: Some(right.mode),
-                score: None,
-            }),
-            (None, None) => {}
+    while old_iter.peek().is_some() || new_iter.peek().is_some() {
+        let ord = match (old_iter.peek(), new_iter.peek()) {
+            (Some((op, _)), Some((np, _))) => op.cmp(np),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => break,
+        };
+        match ord {
+            std::cmp::Ordering::Less => {
+                if let Some((path, entry)) = old_iter.next() {
+                    let payload = old.payload(&path, &entry)?;
+                    deleted.push(SideBlob {
+                        path,
+                        entry,
+                        payload,
+                    });
+                }
+            }
+            std::cmp::Ordering::Greater => {
+                if let Some((path, entry)) = new_iter.next() {
+                    let payload = new.payload(&path, &entry)?;
+                    created.push(SideBlob {
+                        path,
+                        entry,
+                        payload,
+                    });
+                }
+            }
+            std::cmp::Ordering::Equal => {
+                if let (Some((path, left)), Some((_, right))) = (old_iter.next(), new_iter.next()) {
+                    if left != right {
+                        let old_text = Some(old.payload(&path, &left)?);
+                        let new_text = Some(new.payload(&path, &right)?);
+                        comparisons.push(FileComparison {
+                            old_path: path.clone(),
+                            new_path: path,
+                            old_text,
+                            new_text,
+                            old_mode: Some(left.mode),
+                            new_mode: Some(right.mode),
+                            score: None,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -684,33 +797,8 @@ fn compare_snapshots(old: &Snapshot<'_>, new: &Snapshot<'_>) -> FractalResult<Ve
     Ok(comparisons)
 }
 
-/// Reads the mode the worktree currently reports for `path`, or `None` when the path is gone.
-///
-/// A path that is gone has no mode, which is what makes a deletion distinguishable from an empty
-/// file. The classification itself is [`super::tree_view::worktree_mode`]: `status` and `diff` must
-/// agree on whether a file's mode changed, and two implementations would drift on the first
-/// `core.filemode` or platform-specific rule either of them learned.
-///
-/// # Errors
-///
-/// Returns [`FractalError::PolicyViolation`] for a staged path that escapes the worktree. Reporting
-/// it as `None` would render the entry as a deletion, which is exactly the silent skip a path
-/// escape relies on to stay unnoticed.
-fn worktree_mode(view: &RepoView, path: &str, staged: FileMode) -> FractalResult<Option<FileMode>> {
-    let absolute =
-        plan_worktree_path(view.work_root(), path).map_err(FractalError::PolicyViolation)?;
-    let Ok(metadata) = fs::symlink_metadata(absolute) else {
-        return Ok(None);
-    };
-    Ok(Some(super::tree_view::worktree_mode(
-        &metadata,
-        staged,
-        view.config().trust_executable_bit(),
-    )))
-}
-
 /// Maps every staged path to the tree entry it records.
-fn index_object_map(index: &GitIndex) -> BTreeMap<String, TreeEntry> {
+fn index_object_map(index: &StagingIndex) -> BTreeMap<String, TreeEntry> {
     let mut map = BTreeMap::new();
     for entry in index.entries() {
         map.insert(
@@ -722,21 +810,6 @@ fn index_object_map(index: &GitIndex) -> BTreeMap<String, TreeEntry> {
         );
     }
     map
-}
-
-/// Builds an empty index for a repository whose index file is absent.
-///
-/// # Errors
-///
-/// Returns [`FractalError::CorruptStore`] if the empty header cannot be parsed, which would mean the
-/// index decoder rejects its own canonical empty form.
-fn empty_index() -> FractalResult<GitIndex> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"DIRC");
-    bytes.extend_from_slice(&2u32.to_be_bytes());
-    bytes.extend_from_slice(&0u32.to_be_bytes());
-    bytes.extend_from_slice(&[0u8; 20]);
-    GitIndex::parse(bytes, std::path::PathBuf::from("<absent>"))
 }
 
 /// Flattens a revision to its path map.
@@ -752,7 +825,7 @@ fn resolve_tree_map(view: &RepoView, revision: &str) -> FractalResult<BTreeMap<S
     let object = view.object(&peeled)?;
     if object.kind == fg_core::models::ObjectKind::Tree {
         let mut flat = BTreeMap::new();
-        flatten_tree_for_diff(view, &peeled, "", &mut flat)?;
+        flatten_tree(view, &peeled, "", &mut flat)?;
         return Ok(flat);
     }
     flatten_commit_tree(view, &peeled)
@@ -768,7 +841,7 @@ pub(crate) fn object_id_for(payload: Option<&[u8]>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{object_id_for, parse_request, DiffScope};
+    use super::{object_id_for, parse_request, parse_request_with_mode, DiffScope};
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -833,7 +906,22 @@ mod tests {
 
     #[test]
     fn an_unknown_flag_is_rejected() {
-        assert!(parse_request(&strings(&["--word-diff"])).is_err());
+        assert!(parse_request(&strings(&["--unknown-diff-flag"])).is_err());
+    }
+
+    #[test]
+    fn advanced_diff_flags_are_parsed() {
+        let (_, moves) = parse_request_with_mode(&strings(&["--detect-moves"])).expect("moves");
+        assert!(moves.detect_moves);
+        let (_, word) = parse_request_with_mode(&strings(&["--word-diff"])).expect("word-diff");
+        assert!(word.word_diff);
+        let (_, compact_eq) =
+            parse_request_with_mode(&strings(&["--format=agent-compact"])).expect("compact=");
+        assert!(compact_eq.agent_compact);
+        let (_, compact_sp) =
+            parse_request_with_mode(&strings(&["--format", "agent-compact"])).expect("compact");
+        assert!(compact_sp.agent_compact);
+        assert!(parse_request_with_mode(&strings(&["--format", "invalid-fmt"])).is_err());
     }
 
     #[test]

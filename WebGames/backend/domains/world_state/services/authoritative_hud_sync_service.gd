@@ -174,19 +174,6 @@ static func unsubscribe_hud_channels(tokens: Array) -> void:
 		if subscription_token != null and subscription_token.has_method("unbind"):
 			subscription_token.call("unbind")
 
-static func _extract_event_channel_name(event_packet: Variant) -> String:
-	if event_packet == null:
-		return ""
-	if event_packet is Dictionary:
-		return String((event_packet as Dictionary).get("channel", ""))
-	if event_packet.get("payload_data") is Dictionary:
-		var channel_name := String((event_packet.payload_data as Dictionary).get("channel", ""))
-		if not channel_name.is_empty():
-			return channel_name
-	if "narrative_key" in event_packet:
-		return String(event_packet.narrative_key)
-	return ""
-
 ## 8. Agent 专用拉轨：从上下文快速派生标准遥测数据包
 static func get_agent_telemetry_packet(
 	context: Dictionary,
@@ -203,13 +190,16 @@ static func get_agent_telemetry_packet(
 
 static var _defaults_config_version: int = -1
 static var _cached_default_hp_max: float = 100.0
+static var _cached_default_mp_max: float = 50.0
 static var _cached_default_ap_max: float = 10.0
 
+## 按配置重载版本号同步默认生命值、法力值与行动点上限缓存
 static func _sync_hud_defaults_cache() -> void:
 	var current_version := GameConfig.config_reload_version()
 	if _defaults_config_version == current_version:
 		return
 	_cached_default_hp_max = maxf(1.0, GameConfig.get_float("domains.combat", "participant_defaults/max_hp", 100.0))
+	_cached_default_mp_max = maxf(1.0, GameConfig.get_float("domains.world_state", "hud_defaults/mp_max", 50.0))
 	_cached_default_ap_max = maxf(1.0, GameConfig.get_float("domains.world_state", "hud_defaults/ap_max", 10.0))
 	_defaults_config_version = current_version
 
@@ -226,10 +216,11 @@ static func publish_agent_telemetry_packet(packet: AgentHudTelemetryPacketDTO) -
 # 内部聚合解析函数（平铺控制流，CC <= 5，Depth <= 2）
 # ==============================================================================
 
+## 为 HUD 快照写入初始生理上限、历法环境与单人模式特性默认值
 static func _apply_safe_defaults(snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	_sync_hud_defaults_cache()
 	snapshot.hp_max = _cached_default_hp_max
-	snapshot.mp_max = 100.0
+	snapshot.mp_max = _cached_default_mp_max
 	snapshot.ap_max = _cached_default_ap_max
 	snapshot.hp_current = snapshot.hp_max
 	snapshot.mp_current = snapshot.mp_max
@@ -238,8 +229,11 @@ static func _apply_safe_defaults(snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	snapshot.quest_tracker = ActiveQuestTrackerDTO.new()
 	snapshot.mode_features = GameModeFeatureSolver.resolve_features(GameModeFeatureSolver.MODE_SINGLE_PLAYER)
 
+## 从聚合上下文解析账号、角色、位置、等级与种族标识
 static func _resolve_identity(context: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	snapshot.account_id = String(context.get("account_id", ""))
+	snapshot.world_generation = int(context.get("world_generation", 0))
+	snapshot.world_revision = int(context.get("world_revision", 0))
 	snapshot.character_id = String(context.get("character_id", ""))
 	snapshot.character_name = String(context.get("character_name", ""))
 	snapshot.current_location_id = String(context.get("current_location_id", ""))
@@ -255,6 +249,7 @@ static func _resolve_identity(context: Dictionary, snapshot: AuthoritativeHudSna
 	else:
 		snapshot.race_id = raw_race
 
+## 从聚合上下文解析角色属性字典与生命/法力/行动点当前及上限值
 static func _resolve_physiology(context: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	var physiology: Variant = context.get("physiology", null)
 	if physiology != null:
@@ -273,13 +268,14 @@ static func _resolve_physiology(context: Dictionary, snapshot: AuthoritativeHudS
 
 	_sync_hud_defaults_cache()
 	snapshot.hp_max = maxf(1.0, float(context.get("hp_max", _cached_default_hp_max)))
-	snapshot.mp_max = maxf(1.0, float(context.get("mp_max", 100.0)))
+	snapshot.mp_max = maxf(1.0, float(context.get("mp_max", _cached_default_mp_max)))
 	snapshot.ap_max = maxf(1.0, float(context.get("ap_max", _cached_default_ap_max)))
 
 	snapshot.hp_current = maxf(0.0, float(context.get("hp_current", snapshot.hp_max)))
 	snapshot.mp_current = maxf(0.0, float(context.get("mp_current", snapshot.mp_max)))
 	snapshot.ap_current = maxf(0.0, float(context.get("ap_current", snapshot.ap_max)))
 
+## 从聚合上下文解析金币、魔力单晶、账本序号、潜能点与称号段位
 static func _resolve_wallet_and_progression(context: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	var wallet: Variant = context.get("wallet", null)
 	if wallet != null:
@@ -297,6 +293,7 @@ static func _resolve_wallet_and_progression(context: Dictionary, snapshot: Autho
 	snapshot.unallocated_potential_points = maxi(0, int(context.get("unallocated_potential_points", 0)))
 	snapshot.title_rank_key = String(context.get("title_rank_key", ""))
 
+## 从聚合上下文解析世界历法环境、运营公告、未读邮件与抽卡保底计数
 static func _resolve_calendar_and_retention(context: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	var raw_calendar_environment: Variant = context.get("calendar_env", null)
 	if raw_calendar_environment is WorldCalendarEnvironmentDTO:
@@ -320,6 +317,7 @@ static func _resolve_calendar_and_retention(context: Dictionary, snapshot: Autho
 	snapshot.unread_mail_count = maxi(0, int(context.get("unread_mail_count", 0)))
 	snapshot.gacha_pity_counter = maxi(0, int(context.get("gacha_pity_counter", 0)))
 
+## 从聚合上下文解析公会阵营、红点路径、任务追踪器与模式特性清单
 static func _resolve_features_and_social(context: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	snapshot.guild_faction_id = String(context.get("guild_faction_id", ""))
 
@@ -331,6 +329,7 @@ static func _resolve_features_and_social(context: Dictionary, snapshot: Authorit
 	snapshot.quest_tracker = _resolve_quest_tracker(context)
 	snapshot.mode_features = _resolve_mode_features(context)
 
+## 从聚合上下文解析当前活跃任务追踪 DTO
 static func _resolve_quest_tracker(context: Dictionary) -> ActiveQuestTrackerDTO:
 	var raw_quest_tracker: Variant = context.get("quest_tracker", null)
 	if raw_quest_tracker is ActiveQuestTrackerDTO:
@@ -339,6 +338,7 @@ static func _resolve_quest_tracker(context: Dictionary) -> ActiveQuestTrackerDTO
 		return ActiveQuestTrackerDTO.from_dto(raw_quest_tracker as Dictionary)
 	return ActiveQuestTrackerDTO.new()
 
+## 从聚合上下文或游戏模式枚举解析模式特性清单 DTO
 static func _resolve_mode_features(context: Dictionary) -> ModeFeatureManifestDTO:
 	var raw_mode_features: Variant = context.get("mode_features", null)
 	if raw_mode_features is ModeFeatureManifestDTO:

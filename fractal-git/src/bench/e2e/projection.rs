@@ -148,7 +148,7 @@ pub fn resolve_blob_from_projected_index(
     let normalized = target_path.trim_matches('/').replace('\\', "/");
 
     // 2. Direct hit: check if the exact file path is directly staged in the index tree
-    if let Some(staged) = index_tree.entries().get(&normalized) {
+    if let Some(staged) = index_tree.get_entry(&normalized) {
         if !staged.mode.is_tree() {
             return Ok(staged.oid);
         }
@@ -157,11 +157,16 @@ pub fn resolve_blob_from_projected_index(
     // 3. Sparse directory hit: check if any staged sparse subtree prefixes the target path
     // Picks the longest matching prefix (most specific subtree envelope)
     let mut best_prefix_match: Option<(&str, Oid)> = None;
-    for (staged_path, entry) in index_tree.entries() {
+    for entry in index_tree.iter_entries() {
         if entry.is_sparse_directory() {
-            let dir_prefix = staged_path.trim_matches('/');
-            let prefix_with_slash = format!("{dir_prefix}/");
-            if normalized.starts_with(&prefix_with_slash)
+            let dir_prefix = entry.path_key;
+            let matched = if dir_prefix.is_empty() {
+                false
+            } else {
+                normalized.starts_with(dir_prefix)
+                    && normalized.as_bytes().get(dir_prefix.len()) == Some(&b'/')
+            };
+            if matched
                 && best_prefix_match
                     .as_ref()
                     .is_none_or(|(best, _)| dir_prefix.len() > best.len())

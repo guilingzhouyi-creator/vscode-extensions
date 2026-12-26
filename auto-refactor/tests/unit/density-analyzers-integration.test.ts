@@ -20,7 +20,7 @@ const { ArchitectureAnalyzer } = require('../../dist/analyzers/architecture');
 const { SimplifyAnalyzer } = require('../../dist/analyzers/simplify');
 const { ComplexityAnalyzer } = require('../../dist/analyzers/complexity');
 const { auditOrphanInlining } = require('../../dist/analyzers/simplify-inlining');
-const { computeEffectiveCodeDensity } = require('../../dist/core/scoring/effectiveDensity');
+const { computeEffectiveCodeDensity } = require('../../dist/core/scoring/effective-density');
 import type { AnalyzerContext, Issue } from '../../src/core/types';
 
 function createMockContext(filePath: string, content: string): AnalyzerContext {

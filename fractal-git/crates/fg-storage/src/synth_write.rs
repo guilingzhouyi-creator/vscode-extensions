@@ -24,7 +24,7 @@
 use std::path::Path;
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{FileMode, Oid};
+use fg_core::models::{FastOidSet, FileMode, Oid};
 use fg_core::traits::OdbStore;
 use fg_object::{GitTree, GitTreeEntry};
 
@@ -80,7 +80,7 @@ struct SynthCommitBuffers {
     dir_trees: Vec<Oid>,
     dir_dirty: Vec<bool>,
     payload_buf: Vec<u8>,
-    written: std::collections::HashSet<Oid>,
+    written: FastOidSet,
     blobs: u64,
     trees: u64,
     payload_bytes: u64,
@@ -161,7 +161,7 @@ pub fn generate(root: &Path, spec: SynthRepoSpec) -> FractalResult<SynthRepo> {
         dir_trees: vec![Oid::ZERO; DIRECTORY_FANOUT as usize],
         dir_dirty: vec![true; DIRECTORY_FANOUT as usize],
         payload_buf: vec![0u8; spec.bytes_per_file as usize],
-        written: std::collections::HashSet::new(),
+        written: FastOidSet::default(),
         blobs: 0,
         trees: 0,
         payload_bytes: 0,
@@ -194,7 +194,7 @@ pub fn generate(root: &Path, spec: SynthRepoSpec) -> FractalResult<SynthRepo> {
             root_tree = root_oid;
         }
 
-        let payload = commit_payload(root_tree, parent, commit_index, spec.seed);
+        let payload = commit_payload(root_tree, parent, (commit_index, spec.seed));
         let commit_oid = odb.write_object(COMMIT_TYPE, &payload)?;
         if state.written.insert(commit_oid) {
             state.payload_bytes += payload.len() as u64;
@@ -214,8 +214,7 @@ pub fn generate(root: &Path, spec: SynthRepoSpec) -> FractalResult<SynthRepo> {
         parent = Some(commit_oid);
     }
 
-    let mut distinct_working_blobs: std::collections::HashSet<Oid> =
-        std::collections::HashSet::new();
+    let mut distinct_working_blobs: FastOidSet = FastOidSet::default();
     let mut working_tree_bytes: u64 = 0;
     for blob in &state.slot_blobs {
         if distinct_working_blobs.insert(*blob) {
@@ -270,16 +269,17 @@ pub fn write_leaf_tree(
     slot_blobs: &[Oid],
     directory: u32,
 ) -> FractalResult<(Oid, u64)> {
+    use std::fmt::Write as _;
+
     let mut entries: Vec<GitTreeEntry> = Vec::new();
+    let mut name_buf = String::with_capacity(16);
     for (slot, blob) in slot_blobs.iter().enumerate() {
         if slot as u32 % DIRECTORY_FANOUT != directory {
             continue;
         }
-        entries.push(GitTreeEntry::new(
-            FileMode::RegularFile,
-            format!("f{slot:06}.rs"),
-            *blob,
-        ));
+        name_buf.clear();
+        let _ = write!(name_buf, "f{slot:06}.rs");
+        entries.push(GitTreeEntry::new(FileMode::RegularFile, &name_buf, *blob));
     }
     let payload = GitTree::serialize_sorted_entries(&mut entries);
     let oid = odb.write_object(TREE_TYPE, &payload)?;
@@ -292,13 +292,14 @@ pub fn write_leaf_tree(
 ///
 /// Propagates any object-store write failure.
 pub fn write_source_tree(odb: &LooseOdb, dir_trees: &[Oid]) -> FractalResult<(Oid, u64)> {
+    use std::fmt::Write as _;
+
     let mut entries: Vec<GitTreeEntry> = Vec::new();
+    let mut name_buf = String::with_capacity(16);
     for (dir, tree) in dir_trees.iter().enumerate() {
-        entries.push(GitTreeEntry::new(
-            FileMode::Directory,
-            format!("d{dir}"),
-            *tree,
-        ));
+        name_buf.clear();
+        let _ = write!(name_buf, "d{dir}");
+        entries.push(GitTreeEntry::new(FileMode::Directory, &name_buf, *tree));
     }
     let payload = GitTree::serialize_sorted_entries(&mut entries);
     let oid = odb.write_object(TREE_TYPE, &payload)?;
@@ -325,9 +326,10 @@ pub fn write_root_tree(odb: &LooseOdb, source_tree: Oid) -> FractalResult<(Oid, 
     Ok((oid, payload.len() as u64))
 }
 
-/// Renders a commit payload with a single optional parent.
+/// Renders a commit payload (`meta = (commit_index, seed)`) with a single optional parent.
 #[must_use]
-pub fn commit_payload(tree: Oid, parent: Option<Oid>, index: u32, seed: u64) -> Vec<u8> {
+pub fn commit_payload(tree: Oid, parent: Option<Oid>, meta: (u32, u64)) -> Vec<u8> {
+    let (index, seed) = meta;
     let mut text = format!("tree {tree}\n");
     if let Some(parent) = parent {
         text.push_str(&format!("parent {parent}\n"));

@@ -21,7 +21,7 @@ import * as ts from 'typescript';
 import type { Issue } from '../types';
 import { SEVERITY_WARNING } from '../types';
 import { loc } from '../../utils/ast';
-import { ANALYZER_GOVERNANCE } from '../scoring/dimensionLiterals';
+import { ANALYZER_GOVERNANCE } from '../scoring/dimension-literals';
 
 /** Canonical rule identifier for cross-generational fallback chains. */
 export const MOD_FLB_RULE_ID = 'MOD-FLB-001';
@@ -35,7 +35,7 @@ const GENERATIONAL_STRIP_RE =
  * @param filePath - Repository relative POSIX file path.
  * @returns True if path matches perimeter conventions.
  */
-export function isPerimeterPath(filePath: string): boolean {
+function isPerimeterPath(filePath: string): boolean {
     const normalized = filePath.replace(/\\/g, '/').toLowerCase();
     return (
         normalized.includes('/adapter/') ||

@@ -12,7 +12,7 @@
  */
 import type { RuleDefinition } from '../types';
 import { ALL_LANGUAGES, defineRule, SEVERITY_WARNING, RULE_FAMILY_VOLUME } from '../types';
-import { ANALYZER_ARCHITECTURE, ANALYZER_LARGE_FILE } from '../../scoring/dimensionLiterals';
+import { ANALYZER_ARCHITECTURE, ANALYZER_LARGE_FILE } from '../../scoring/dimension-literals';
 
 /** volume-density rules. */
 export const VOLUME_DENSITY_RULES: readonly RuleDefinition[] = [

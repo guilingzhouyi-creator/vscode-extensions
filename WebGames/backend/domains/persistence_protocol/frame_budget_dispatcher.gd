@@ -55,6 +55,7 @@ static var _budget_config_version: int = -1
 
 ## 单帧预算切片执行
 func pump_slice(budget_override_milliseconds: float = -1.0) -> Dictionary:
+	# 未显式指定预算时按配置重载版本读取并缓存单帧耗时上限
 	var max_budget: float = budget_override_milliseconds
 	if max_budget <= 0.0:
 		var config_version: int = GameConfig.config_reload_version()
@@ -71,6 +72,7 @@ func pump_slice(budget_override_milliseconds: float = -1.0) -> Dictionary:
 	var execution_index: int = 0
 	var initial_count: int = _submission_queue.size()
 
+	# 按预算上限与清空纪元安全推进本帧任务切片
 	while execution_index < initial_count and execution_index < _submission_queue.size() and _clear_epoch == start_epoch:
 		var current_ticks := Time.get_ticks_usec()
 		var elapsed := current_ticks - start_ticks
@@ -85,6 +87,7 @@ func pump_slice(budget_override_milliseconds: float = -1.0) -> Dictionary:
 			action.call()
 			executed += 1
 
+	# 仅当队列未被中途清空时裁除已执行前缀
 	if _clear_epoch == start_epoch and execution_index > 0:
 		if execution_index >= _submission_queue.size():
 			_submission_queue.clear()
@@ -107,7 +110,7 @@ func clear() -> int:
 	_clear_epoch += 1
 	return count
 
-## 测试重置
+## 清空待调度帧任务队列，重置实例以便测试初始化
 static func reset_for_tests() -> void:
 	if _instance != null:
 		_instance._submission_queue.clear()

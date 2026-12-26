@@ -106,7 +106,7 @@ fn test_mv_rename_log_follow_and_describe_tags() {
 
     // Rename util.rs -> engine.rs and commit
     run_taxis_ok(&repo, &["mv", "util.rs", "engine.rs"]);
-    let m2 = compliant_msg("refactor(engine): rename util.rs to engine.rs", "compute");
+    let m2 = compliant_msg("refactor(core): rename util.rs to engine.rs", "compute");
     run_taxis_ok(&repo, &["commit", "-m", &m2]);
 
     // Create lightweight tag v0.2.0-lw

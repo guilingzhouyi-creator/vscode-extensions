@@ -12,8 +12,12 @@
  *   with strict score deductions; adheres to CC <= 15 and Depth <= 4.
  */
 
-import type { CandidateStrategy, HeuristicScore } from './mcts-contracts';
-import { projectWorkspace, type ProjectedSandbox } from '../vfs/projection';
+import type {
+    CandidateStrategy,
+    CandidateVerificationStatus,
+    HeuristicScore,
+} from './mcts-contracts';
+import { projectWorkspace } from '../vfs/projection';
 import type { LayerVFSWorkspace } from '../vfs/workspace-manager';
 
 const DEFAULT_VERIFICATION_TIMEOUT_MS = 15_000;
@@ -32,6 +36,14 @@ const BASELINE_COMPOSITE_SCORE = 50.0;
 const MAX_COMPOSITE_SCORE = 100.0;
 
 const BRANCHING_TOKENS = ['if ', 'for ', 'while ', 'case ', 'catch ', '&&', '||', '?'] as const;
+
+const FORBIDDEN_DEFECT_PATTERNS: readonly RegExp[] = Object.freeze([
+    new RegExp(':\\s*any\\b'),
+    /catch\s*\([^)]*\)\s*\{\s*\}/,
+    /\bTODO\b/i,
+    /\bFIXME\b/i,
+    /console\.log\(/,
+]);
 
 /**
  * Estimates cyclomatic complexity from source code by counting branching tokens.
@@ -53,15 +65,8 @@ function estimateComplexity(content: string): number {
  */
 function countCodeDefects(content: string): number {
     let defects = 0;
-    const forbiddenPatterns = [
-        new RegExp(':\\s*any\\b'),
-        /catch\s*\([^)]*\)\s*\{\s*\}/,
-        /\bTODO\b/i,
-        /\bFIXME\b/i,
-        /console\.log\(/,
-    ];
-    for (const pat of forbiddenPatterns) {
-        if (pat.test(content)) {
+    for (let i = 0; i < FORBIDDEN_DEFECT_PATTERNS.length; i++) {
+        if (FORBIDDEN_DEFECT_PATTERNS[i].test(content)) {
             defects++;
         }
     }
@@ -69,38 +74,36 @@ function countCodeDefects(content: string): number {
 }
 
 /**
- * Executes physical verification command in an ephemeral projected sandbox if configured.
+ * Observes one verification command against the projected candidate.
+ * @param strategy - Candidate and its optional verification command.
+ * @param workspace - Workspace containing the candidate changes.
+ * @returns Verification status after projection cleanup.
  */
 async function runVerificationCommand(
     strategy: CandidateStrategy,
     workspace: LayerVFSWorkspace,
-): Promise<boolean> {
-    if (!strategy.verificationCommand) {
-        return true;
-    }
-    let projectedSandbox: ProjectedSandbox | null = null;
+): Promise<CandidateVerificationStatus> {
+    const command = strategy.verificationCommand;
+    if (!command) return 'unmeasured';
+
     try {
-        projectedSandbox = await projectWorkspace(workspace, {
+        const projectedSandbox = await projectWorkspace(workspace, {
             cleanOnClose: true,
             baseDir: strategy.baseDir,
             useSparseLinks: Boolean(strategy.baseDir),
             instantBootstrap: true,
         });
-        const executionResult = await projectedSandbox.runCommand(
-            strategy.verificationCommand.command,
-            strategy.verificationCommand.args,
-            {
-                timeoutMs:
-                    strategy.verificationCommand.timeoutMs ?? DEFAULT_VERIFICATION_TIMEOUT_MS,
-            },
-        );
-        return executionResult.success;
-    } catch {
-        return false;
-    } finally {
-        if (projectedSandbox) {
+        try {
+            const result = await projectedSandbox.runCommand(command.command, command.args, {
+                timeoutMs: command.timeoutMs ?? DEFAULT_VERIFICATION_TIMEOUT_MS,
+            });
+            if (result.outcome !== 'exited') return result.outcome;
+            return result.success ? 'passed' : 'failed';
+        } finally {
             await projectedSandbox.close();
         }
+    } catch {
+        return 'infrastructure-error';
     }
 }
 
@@ -108,12 +111,12 @@ async function runVerificationCommand(
  * Computes composite and CAI scores from component evaluation weights.
  */
 function computeScoreBreakdown(
-    testsPassed: boolean,
+    verificationStatus: CandidateVerificationStatus,
     complexityDelta: number,
     violationCount: number,
     originalViolationCount = 0,
 ): { compositeScore: number; caiScore: number; breakdown: HeuristicScore['breakdown'] } {
-    if (!testsPassed) {
+    if (verificationStatus === 'failed') {
         return {
             compositeScore: FAILED_TEST_BASE_SCORE,
             caiScore: 0.0,
@@ -129,7 +132,7 @@ function computeScoreBreakdown(
         };
     }
 
-    const testWeight = PASSED_TEST_WEIGHT;
+    const testWeight = verificationStatus === 'passed' ? PASSED_TEST_WEIGHT : 0;
     const complexityWeight =
         complexityDelta < 0
             ? Math.min(
@@ -192,7 +195,7 @@ export interface SliceEvaluationOptions {
     originalFiles?: ReadonlyMap<string, string>;
     /** Optional prior score from parent search node to accumulate deltas */
     parentScore?: HeuristicScore;
-    /** Skip physical command execution when already validated upstream */
+    /** Skip this candidate's physical command and leave verification unmeasured. */
     skipVerification?: boolean;
 }
 
@@ -213,8 +216,8 @@ export async function evaluateIncrementalSlice(
     workspace: LayerVFSWorkspace,
     options: SliceEvaluationOptions = {},
 ): Promise<HeuristicScore> {
-    const testsPassed = options.skipVerification
-        ? (options.parentScore?.testsPassed ?? true)
+    const verificationStatus = options.skipVerification
+        ? 'unmeasured'
         : await runVerificationCommand(strategy, workspace);
 
     let sliceComplexityDelta = 0;
@@ -250,7 +253,7 @@ export async function evaluateIncrementalSlice(
     const violationCount = Math.max(0, baselineViolations + sliceViolationDelta);
 
     const { compositeScore, caiScore, breakdown } = computeScoreBreakdown(
-        testsPassed,
+        verificationStatus,
         complexityDelta,
         violationCount,
         baselineViolations,
@@ -258,7 +261,8 @@ export async function evaluateIncrementalSlice(
 
     return {
         compositeScore,
-        testsPassed,
+        testsPassed: verificationStatus === 'passed',
+        verificationStatus,
         complexityDelta,
         violationCount,
         caiScore,

@@ -2,14 +2,24 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/authoritative_reincarnation_solver.gd
 # 架构定位: Domain Logic Component / Authoritative Solver
-# 依赖与触发: 上游: Gateway / WorldGateway / Orchestrator | 下游: DeterministicRNG, GameConfig | 配置: config/domains/character_creation/core.json | 信号: 无
-# 职责说明: 纯后端角色身世权威解算器；零信任清洗客户端伪造入参，依托伪随机种子、单源配置及已通过预检适配的单机命途 MOD 清单，加权或受控自选解算身世轮盘、种族、因果天赋对与 [1,6] 严格六维属性。
+# 依赖与触发: 上游: Gateway / WorldGateway / Orchestrator | 下游: DeterministicRNG, GameConfig | 配置:
+# config/domains/character_creation/core.json | 信号: 无
+# 职责说明: 纯后端角色身世权威解算器；零信任清洗客户端伪造入参，依托伪随机种子、单源配置及已通过预检适配的单机命途 MOD 清单，加权或受控自选解算身世轮盘、种族、因果天赋对与 [1,6]
+# 严格六维属性。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
 ## AuthoritativeReincarnationSolver：Domain Logic Component / Authoritative Solver
 class_name AuthoritativeReincarnationSolver
 extends RefCounted
+
+const FALLBACK_DETERMINISTIC_SEED: int = 1337
+const HP_PER_CON: int = 20
+const MANA_PER_INT: int = 15
+const STAMINA_PER_VIT: int = 10
+const BASE_CARRY_CAPACITY_KG: float = 50.0
+const CARRY_KG_PER_STR: float = 5.0
+const DEFAULT_STAT_SCORE: int = 3
 
 # ==============================================================================
 # 一、权威解算主入口 (Zero-Trust & Controlled MOD Resolution)
@@ -22,18 +32,18 @@ static func resolve_reincarnation_package(
     adapted_mod_manifest: Dictionary = {}
 ) -> Dictionary:
     if creation_request == null:
-        return { "success": false, "error_code": "INVALID_REQUEST", "message": "请求对象不可为空" }
+        return { "success": false, "error_code": "INVALID_REQUEST", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_request") }
 
     var character_name: String = creation_request.character_name.strip_edges()
     if character_name.is_empty():
-        return { "success": false, "error_code": "EMPTY_NAME", "message": "角色名称不可为空" }
+        return { "success": false, "error_code": "EMPTY_NAME", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_name") }
 
     var manifest: Dictionary = DestinyModManifestDTO.unwrap_adapted_manifest(adapted_mod_manifest)
     if manifest.is_empty() or not bool(manifest.get("has_base_content_mod", false)):
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "No active base or total-conversion content MOD mounted; character creation cannot fall back to built-in lore."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("errors.no_base_content_mod")
         }
     var ui_controls: Dictionary = manifest.get("ui_controls", {})
 
@@ -46,8 +56,8 @@ static func resolve_reincarnation_package(
     if origin_id.is_empty():
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "Active content MOD declares no valid origins_pool entries."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("protocol.character_creation.no_valid_origins")
         }
     var origin_config: Dictionary = _resolve_origin_config(origin_id, manifest)
     var race_id: String = _resolve_race_with_mod(origin_id, origin_config, manifest)
@@ -108,6 +118,7 @@ static func resolve_reincarnation_package(
 # 二、种子派生与身世/种族/区域受控解算 (CC <= 15, Depth <= 3)
 # ==============================================================================
 
+## 逐级解析生效随机种子，并在允许重随且存在 nonce 时派生重随种子
 static func _compute_effective_seed(
     creation_request: AuthoritativeCharacterCreationRequestDTO,
     character_name: String,
@@ -120,17 +131,18 @@ static func _compute_effective_seed(
     if effective_seed == 0:
         effective_seed = int((creation_request.account_id + character_name + str(creation_request.slot_id)).hash())
     if effective_seed == 0:
-        effective_seed = 1337
+        effective_seed = FALLBACK_DETERMINISTIC_SEED
 
     if bool(ui_controls.get("allow_attribute_reroll", false)):
         var reroll_nonce: int = int(creation_request.extra_custom_fields.get("reroll_nonce", 0))
         if reroll_nonce != 0:
             effective_seed = int((str(effective_seed) + "_REROLL_" + str(reroll_nonce)).hash())
             if effective_seed == 0:
-                effective_seed = 1337 + absi(reroll_nonce)
+                effective_seed = FALLBACK_DETERMINISTIC_SEED + absi(reroll_nonce)
 
     return effective_seed
 
+## 解析最终出身 ID，优先采用受控手动选择，否则从加权池抽取
 static func _resolve_origin_with_mod(
     rng: DeterministicRNG,
     creation_request: AuthoritativeCharacterCreationRequestDTO,
@@ -148,10 +160,7 @@ static func _resolve_origin_with_mod(
         pool = GameConfig.get_array("domains.character_creation", "authoritative_reincarnation/origins_pool", [])
     return _pick_origin_from_pool(rng, pool)
 
-static func _pick_origin(rng: DeterministicRNG) -> String:
-    var pool: Array = GameConfig.get_array("domains.character_creation", "authoritative_reincarnation/origins_pool", [])
-    return _pick_origin_from_pool(rng, pool)
-
+## 按权重从出身候选池抽取一条出身 ID，池为空时返回配置默认出身
 static func _pick_origin_from_pool(rng: DeterministicRNG, pool: Array) -> String:
     var fallback: String = GameConfig.get_string("domains.character_creation", "authoritative_reincarnation/fallback_origin", "")
     if pool.is_empty():
@@ -161,12 +170,14 @@ static func _pick_origin_from_pool(rng: DeterministicRNG, pool: Array) -> String
         return str((picked as Dictionary).get("origin_id", fallback))
     return fallback
 
+## 读取并合并后的出身配置目录，优先返回 MOD 清单覆盖项
 static func _get_merged_origins_catalog(manifest: Dictionary) -> Dictionary:
     var catalog_variant: Variant = manifest.get("origins_catalog", null)
     if catalog_variant is Dictionary and not (catalog_variant as Dictionary).is_empty():
         return catalog_variant as Dictionary
     return GameConfig.get_dict("domains.character_creation", "origins", {})
 
+## 按出身 ID 读取单项配置字典，未命中时回退基础配置表
 static func _resolve_origin_config(origin_id: String, manifest: Dictionary) -> Dictionary:
     var catalog: Dictionary = _get_merged_origins_catalog(manifest)
     if catalog.has(origin_id):
@@ -175,6 +186,7 @@ static func _resolve_origin_config(origin_id: String, manifest: Dictionary) -> D
             return entry as Dictionary
     return GameConfig.get_dict("domains.character_creation", "origins/" + origin_id, {})
 
+## 依次按 MOD 映射表、出身条目与创建规则解析对应种族 ID
 static func _resolve_race_with_mod(origin_id: String, origin_config: Dictionary, manifest: Dictionary) -> String:
     var race_map: Dictionary = manifest.get("origin_race_map", {})
     if race_map.has(origin_id):
@@ -190,11 +202,13 @@ static func _resolve_race_with_mod(origin_id: String, origin_config: Dictionary,
         return fallback_race
     return _resolve_race(origin_id)
 
+## 从基础创角配置读取出身到种族的映射与默认值
 static func _resolve_race(origin_id: String) -> String:
     var race_map: Dictionary = GameConfig.get_dict("domains.character_creation", "authoritative_reincarnation/origin_race_map", {})
     var fallback: String = GameConfig.get_string("domains.character_creation", "authoritative_reincarnation/fallback_race", "")
     return str(race_map.get(origin_id, fallback))
 
+## 按权重从性别候选池抽取性别标识，池为空时返回默认值
 static func _pick_gender(rng: DeterministicRNG, manifest: Dictionary = {}) -> String:
     var creation_rules: Dictionary = manifest.get("creation_rules", {})
     var pool: Array = creation_rules.get("genders_pool", GameConfig.get_array("domains.character_creation", "authoritative_reincarnation/genders_pool", []))
@@ -206,6 +220,7 @@ static func _pick_gender(rng: DeterministicRNG, manifest: Dictionary = {}) -> St
         return str((picked as Dictionary).get("gender", fallback))
     return fallback
 
+## 依次按 MOD 映射表、出身条目与创建规则解析出生地 ID
 static func _resolve_birth_region_with_mod(origin_id: String, origin_config: Dictionary, manifest: Dictionary) -> String:
     var region_map: Dictionary = manifest.get("birth_region_map", {})
     if region_map.has(origin_id):
@@ -221,11 +236,13 @@ static func _resolve_birth_region_with_mod(origin_id: String, origin_config: Dic
         return fallback_region
     return _resolve_birth_region(origin_id)
 
+## 从基础创角配置读取出身对应的默认出生地 ID
 static func _resolve_birth_region(origin_id: String) -> String:
     var region_map: Dictionary = GameConfig.get_dict("domains.character_creation", "authoritative_reincarnation/birth_region_map", {})
     var fallback: String = GameConfig.get_string("domains.character_creation", "authoritative_reincarnation/fallback_region", "")
     return str(region_map.get(origin_id, fallback))
 
+## 提取出身绑定的初始行囊配置 ID，优先读取出身自身字段
 static func _resolve_origin_starter_kit_id(origin_id: String, origin_config: Dictionary, manifest: Dictionary) -> String:
     var from_config: String = str(origin_config.get("starter_kit_id", "")).strip_edges()
     if not from_config.is_empty():
@@ -233,6 +250,7 @@ static func _resolve_origin_starter_kit_id(origin_id: String, origin_config: Dic
     var kit_map: Dictionary = manifest.get("origin_kit_map", {})
     return str(kit_map.get(origin_id, "")).strip_edges()
 
+## 提取出身绑定的序章叙事图 ID，优先读取出身自身字段
 static func _resolve_origin_prologue_dag_id(origin_id: String, origin_config: Dictionary, manifest: Dictionary) -> String:
     var from_config: String = str(origin_config.get("prologue_dag_id", "")).strip_edges()
     if not from_config.is_empty():
@@ -240,6 +258,7 @@ static func _resolve_origin_prologue_dag_id(origin_id: String, origin_config: Di
     var dag_map: Dictionary = manifest.get("origin_dag_map", {})
     return str(dag_map.get(origin_id, "")).strip_edges()
 
+## 解析种族展示名称，依次尝试直配名称、MOD 多语言与本地化目录
 static func _resolve_race_display_name(race_id: String, manifest: Dictionary = {}) -> String:
     var races_catalog: Dictionary = manifest.get("races_catalog", {})
     var race_config: Dictionary = races_catalog.get(race_id, {})
@@ -262,6 +281,7 @@ static func _resolve_race_display_name(race_id: String, manifest: Dictionary = {
 # 三、六维属性与因果天赋解算 (CC <= 15, Depth <= 3)
 # ==============================================================================
 
+## 生成角色初始六维属性：初始化基线、随机分配剩余点数、叠加出身加成并钳制区间
 static func _resolve_attributes(rng: DeterministicRNG, origin_config: Dictionary, manifest: Dictionary = {}) -> Dictionary:
     var creation_rules: Dictionary = manifest.get("creation_rules", {})
     var rule_attributes: Variant = creation_rules.get("attribute_generation", null)
@@ -300,6 +320,7 @@ static func _resolve_attributes(rng: DeterministicRNG, origin_config: Dictionary
 
     return attributes
 
+## 解析正负配对天赋特质，支持受控手动选择或加权池随机抽取
 static func _resolve_traits_with_mod(
     rng: DeterministicRNG,
     creation_request: AuthoritativeCharacterCreationRequestDTO,
@@ -334,6 +355,7 @@ static func _resolve_traits_with_mod(
 
     return _build_traits_result(positive_trait, negative_trait, all_traits_config)
 
+## 按索引或特质 ID 在预设配对列表中匹配玩家指定的正负特质组合
 static func _match_manual_trait_pair(extra_fields: Dictionary, pairs: Array) -> Dictionary:
     if extra_fields.has("selected_trait_pair_index"):
         var pair_index: int = int(extra_fields.get("selected_trait_pair_index", -1))
@@ -350,6 +372,7 @@ static func _match_manual_trait_pair(extra_fields: Dictionary, pairs: Array) -> 
             return entry as Dictionary
     return {}
 
+## 检查单条预设配对条目是否匹配玩家指定的正面与负面特质
 static func _is_matching_preset_entry(entry: Variant, selected_positive: String, selected_negative: String) -> bool:
     if not (entry is Dictionary):
         return false
@@ -360,6 +383,7 @@ static func _is_matching_preset_entry(entry: Variant, selected_positive: String,
         return false
     return true
 
+## 组装特质 ID 列表及对应的结构化详情数组
 static func _build_traits_result(
     positive_trait: String,
     negative_trait: String,
@@ -392,18 +416,19 @@ static func _build_traits_result(
 # 四、生理机能概况推导
 # ==============================================================================
 
+## 根据六维属性推导角色初始生命、法力、体力与负重上限
 static func _derive_physiology(attributes: Dictionary) -> Dictionary:
-    var constitution_stat: int = int(attributes.get("CON", 3))
-    var intelligence_stat: int = int(attributes.get("INT", 3))
-    var vitality_stat: int = int(attributes.get("VIT", 3))
-    var strength_stat: int = int(attributes.get("STR", 3))
+    var constitution_stat: int = int(attributes.get("CON", DEFAULT_STAT_SCORE))
+    var intelligence_stat: int = int(attributes.get("INT", DEFAULT_STAT_SCORE))
+    var vitality_stat: int = int(attributes.get("VIT", DEFAULT_STAT_SCORE))
+    var strength_stat: int = int(attributes.get("STR", DEFAULT_STAT_SCORE))
 
     return {
-        "max_hp": constitution_stat * 20,
-        "current_hp": constitution_stat * 20,
-        "max_mana": intelligence_stat * 15,
-        "current_mana": intelligence_stat * 15,
-        "max_stamina": vitality_stat * 10,
-        "current_stamina": vitality_stat * 10,
-        "carry_capacity_kg": 50.0 + (strength_stat * 5.0)
+        "max_hp": constitution_stat * HP_PER_CON,
+        "current_hp": constitution_stat * HP_PER_CON,
+        "max_mana": intelligence_stat * MANA_PER_INT,
+        "current_mana": intelligence_stat * MANA_PER_INT,
+        "max_stamina": vitality_stat * STAMINA_PER_VIT,
+        "current_stamina": vitality_stat * STAMINA_PER_VIT,
+        "carry_capacity_kg": BASE_CARRY_CAPACITY_KG + (strength_stat * CARRY_KG_PER_STR)
     }

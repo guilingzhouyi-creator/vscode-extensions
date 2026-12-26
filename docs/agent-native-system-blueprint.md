@@ -236,24 +236,22 @@ flowchart TD
     AgentBranch <==|"父级审查与测试断言"| SubBranch
 ```
 
-### 1. 分形工作树生命周期与物理空间回收
-1. **瞬时派生（Instant Fork）**：当父 Agent 委派 SubAgent 执行任务时，系统通过轻量 CAS 引用快速创建专属于该 SubAgent 的物理隔离工作树；
-2. **零污染提交（Zero-Pollution Commit）**：SubAgent 的所有改动仅发生在其自身的私有分支上，绝不直接碰触父级或 Cell 工作树；
-3. **完成即回收（Reclaim on Completion）**：当 SubAgent 任务完成并通过前置断言后，其改动以原子补丁形式合入父分支，底层文件系统**立即物理回收**该临时工作树目录（释放磁盘空间，仅保留 Git DAG 拓扑历史存证），杜绝瞬态垃圾文件扩散。
+### 1. 原生容器存储与五层工作树隔离
+1. **原生 `.taxis/` 布局与协议边界**：本地仓库状态收敛于单一 CRC32C 校验的 TAXC v2 二进制容器（`.taxis/repo.txc`，多进程更新经 `ContainerFileLock` 串行原子落盘）与 `.taxis/objects/`，不含 `.git`/`HEAD`/`refs/`/`index`/`config`/`hooks/` 布局文件；与外部 Git 仓库的兼容性严格限定在二进制数据协议层（57 项对象向量、Packfile v2、Bundle v2、Smart Protocol v2）；
+2. **五层 D/F 安全分支文法与工作树配额**：严格执行 `main` → `integration` → `cell/<cell>/main` → `cell/<cell>/card/<card>/main` → `.../sub/<agent>`（拒绝四段旧卡片名），配合 `taxis worktree add --mode <virtual|cow|sparse> --scope <prefix>`、Path Jail 与黑板路径租约防冲突；
+3. **显式回收与 DAG 留痕**：任务完成后删除临时工作树并执行 `taxis worktree prune` 清理 `WKTR` 登记记录，已提交对象保留于 `.taxis/objects/`。
 
 ### 2. 原位存储与磁盘受限自愈引擎 (TIPSE)
-在容器化或并发智能体密集交互的低磁盘边缘环境中，传统归档解压与仓库打包面临 $S_{\text{archive}} + S_{\text{extracted}}$ 双倍峰值空间耗尽（`ENOSPC`）风险。Taxis 内化原位存储引擎：
-1. **离散事件水位预审（SpacePlan）**：在触碰物理磁盘前，基于宽整型时序仿真计算最低槽位水位，空间不达标提前熔断；
-2. **逆向就地截断与前向打洞（In-Place Extraction）**：逆向解压并动态回收 ZIP/TAR 物理尾部，结合 POSIX/Win32 稀疏文件打洞技术，空间动态反哺；
-3. **微分型包递进轮转（Micro-Pack Slicing）**：流式切片打包松散对象，逐片校验并即时物理销毁旧对象，彻底消融 GC 死锁。
+在磁盘受限环境中，传统归档解压与仓库打包面临 $S_{\text{archive}} + S_{\text{extracted}}$ 双倍峰值空间耗尽（`ENOSPC`）风险。Taxis 内置原位存储引擎：
+1. **离散事件水位预审（SpacePlan）**：在触碰物理磁盘前，基于 `i128` 宽整型仿真计算最低槽位水位，空间不足（默认 100 MiB 余量）提前熔断；
+2. **逆向就地截断与前向打洞（In-Place Extraction）**：对 ZIP 执行逆向解压与尾部截断，对 `.tar.gz` 使用平台稀疏文件打洞释放物理块，并配合 `InPlaceJournal` 与 `ArchiveRestorer` 保障中止可恢复；
+3. **分片包递进轮转（Pack Slicing）**：`taxis repack --low-disk` 按切片上限（默认 64 MiB）分片打包并校验后即时删除已入包松散对象，降低低磁盘 GC 峰值占用。
 
-### 3. 双专属自动化预审提交区域、内核验证器与密码学遥测审计链
-为了消解高频多智能体并发测试对 Git DAG 历史的污染、大模型自觉性不可靠导致的虚假测试及无效规避代码风险，Taxis 全量落地双专属自动化提交区域与内核形式化验证体系：
-1. **Direct-Bypass 极速自动化测试缓存区**：建立基于 LayerVFS 内存分层与 Direct-Bypass Inode 直通回收机制的专用测试环境，高频测试物理回收延迟 $<20\text{ms}$，绝不向 Git ODB 写入未验证碎片；
-2. **TKCV (Taxis Kernel Correctness Verifier) 形式化推导验证器**：纯内存静态形式化推导 5 维代码不变式（AST 闭包、符号可达、纯函数等价、内存生命周期单向性、类型错误穷尽），单次增量耗时 $<5\text{ms}$，刚性拦截虚构代码；
-3. **IKCE (In-Kernel Canary Engine) 内核微变异击杀率验证**：纯内存注入金丝雀微变异体，强制要求测试用例变异击杀率 $K \ge 60\%$，彻底粉碎无效断言与指标规避行为；
-4. **Jeffreys Beta(0.5, 0.5) 动态信用评级与检疫隔离**：基于客观共轭后验动态核算 Agent 信用分，分级自适应调度门禁；严重违规时工作树瞬间剥夺写权限并物理移送至 `.taxis/quarantine/` 隔离检疫；
-5. **密码学不可篡改遥测审计链 (`refs/fractal/telemetry/*`)**：单向不可逆 SHA-256 哈希链，预审物化时双载荷锁定提交与审计块，并施加操作系统底层安全保护（Win32 只读锁 + Linux `chattr +a` 仅追加属性）。
+### 3. 内核静态检查器、质量证据契约与遥测审计链
+1. **TKCV (`KernelAstVerifier`) 与 `audit_engine` 静态检查**：纯内存词法/结构启发式检查（Path Jail、循环堆分配模式、句柄生命周期提示、形参收敛、破坏性删除守卫）与可选多语言 AST 规则集（`oxc_parser` 等），属于规则驱动的确定性静态检查而非形式化定理证明；
+2. **IKCE (`KernelCanaryEngine`) 静态诊断与实测分界**：静态生成文本变异候选并拦截恒真断言（`assert!(true)` 等）；实际变异击杀率（默认阈值 $K \ge 60\%$）必须由外部 `MutationRunner` 执行适配器提供真实试验样本，缺失执行证据时显式报告 `unmeasured` 并闭环阻断需要实测的策略；
+3. **Jeffreys $\text{Beta}(0.5, 0.5)$ 信用与检疫隔离**：零试验时均值 `0.5` 仅反映先验；触发防作伪违规（`BLOCK_GAMING_DETECTED`）或低于阈值（默认 `0.65`）时将未批准改动保存至 `.taxis/quarantine/` 供复核；
+4. **权威回执与诊断遥测链分层**：主干晋级强制校验 RFC 8785 + **SM3 / HMAC-SM3** 签名的 v1 回执（`.taxis/verify-receipt.json` 或 Sealed Audit Tree，需显式 32 字节 `AuthoritySecret`）；`refs/fractal/telemetry/*` 下的 HMAC-SHA1 紧凑 NDJSON（`< 350B`）仅作为历史诊断轨迹（配合 Windows 只读 / Linux 尽力而为 `chattr +a` 防误写），不能替代权威晋级回执。
 
 ---
 
@@ -279,10 +277,10 @@ flowchart LR
 ```
 
 ### 1. 单源规则全闭包治理
-全工作区所有规则严格收口至单源目录（SSOT <!-- METRICS:BEGIN rule-total -->**536 条规则**<!-- METRICS:END rule-total -->）：
+全工作区所有规则严格收口至单源目录（SSOT <!-- METRICS:BEGIN rule-total -->**549 条规则**<!-- METRICS:END rule-total -->）：
 - `auto-refactor` 承载 <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor -->（静态重构与 AST 切片守卫）；
 - `workspace-timing` 承载 <!-- METRICS:BEGIN rule-workspace-timing -->**49 条规则**<!-- METRICS:END rule-workspace-timing -->（VS Code 扩展分层与崩溃安全）；
-- `WebGames` 承载 <!-- METRICS:BEGIN rule-webgames -->**50 条规则**<!-- METRICS:END rule-webgames -->（配置驱动与游戏对象池）；
+- `WebGames` 承载 <!-- METRICS:BEGIN rule-webgames -->**54 条规则**<!-- METRICS:END rule-webgames -->（配置驱动与游戏对象池）；
 - 全局基础设施承载 **35 项**基础设施守卫契约（物理卫生八维与脚本同构）；
 - **防虚构红线**：严禁在提交信息、注释或审查结论中书写未经 SSOT 登记的虚构规则 ID（`RCFG-RULE-DRIFT`）。
 

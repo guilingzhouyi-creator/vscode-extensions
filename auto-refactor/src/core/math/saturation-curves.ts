@@ -79,15 +79,15 @@ export function applyLogisticSaturation(rawPoints: number, options?: LogisticCur
         return Math.min(capacityLimit, rawPoints);
     }
 
-    // Zero offset anchor: offset0 = 1 / (1 + exp(k * x0))
-    const offset0 = 1 / (1 + Math.exp(curveSteepness * inflectionPoint));
+    // C0-anchored monotone logistic scaling without flat dead zones
+    if (capacityLimit <= linearThreshold) {
+        return capacityLimit;
+    }
+    const sigAtLin = 1 / (1 + Math.exp(-curveSteepness * (linearThreshold - inflectionPoint)));
     const sigmoidX = 1 / (1 + Math.exp(-curveSteepness * (rawPoints - inflectionPoint)));
-
-    const normalized = (sigmoidX - offset0) / (1 - offset0);
-    const saturated = capacityLimit * Math.max(0, Math.min(1, normalized));
-
-    // Guarantee that smoothed curve is at least as large as linearThreshold at junction
-    const saturatedResult = Math.max(linearThreshold, saturated);
+    const span = 1 - sigAtLin;
+    const normalized = span > 0 ? Math.max(0, Math.min(1, (sigmoidX - sigAtLin) / span)) : 1;
+    const saturatedResult = linearThreshold + (capacityLimit - linearThreshold) * normalized;
     return Math.min(capacityLimit, +saturatedResult.toFixed(2));
 }
 

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/quest_causality/causality_dag_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: inventory | 配置: config/domains/quest.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: inventory | 配置: config/domains/quest.json
+# | 信号: EventBus 领域广播
 # 职责说明: 状态事实评估、因果 DAG 路径判定 (强攻/隐匿/外交/黑市)
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
@@ -39,6 +40,7 @@ static func evaluate_quest_completion(
 		"code": ""
 	}
 
+## 根据当前世界状态事实表刷新各目标节点的完成状态
 static func _evaluate_objective_nodes(objective_nodes: Dictionary, world_state_facts: Dictionary) -> void:
 	for node_id in objective_nodes:
 		var node: QuestObjectiveNode = objective_nodes[node_id]
@@ -47,6 +49,7 @@ static func _evaluate_objective_nodes(objective_nodes: Dictionary, world_state_f
 			if current_value == node.required_value:
 				node.is_completed = true
 
+## 校验单条解谜路径上的所有目标节点是否全部完成并返回末端解法类型
 static func _evaluate_solution_path(path: Array, objective_nodes: Dictionary) -> Dictionary:
 	var last_type := ""
 	for node_id in path:
@@ -63,6 +66,7 @@ static func _validate_graph(quest: QuestCausalityAggregate) -> String:
 			return "QUEST_GRAPH_INVALID"
 	return ""
 
+## 校验单条任务路径非空、无重复且全部引用已登记目标节点
 static func _validate_single_path(path: Array, objective_nodes: Dictionary) -> bool:
 	if path.is_empty():
 		return false # 空路径不得视为成功

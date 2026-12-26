@@ -31,18 +31,18 @@ pub fn is_rule_id_candidate(token: &str) -> bool {
     if token.is_empty() {
         return false;
     }
-    let parts: Vec<&str> = token.split('-').collect();
-    if parts.len() >= 2
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        })
-    {
-        return true;
+    let mut segment_count = 0usize;
+    for part in token.split('-') {
+        if part.is_empty()
+            || !part
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        {
+            return false;
+        }
+        segment_count += 1;
     }
-    false
+    segment_count >= 2
 }
 
 /// Cleans a violation string for formal terminal end users, stripping internal rule identifiers

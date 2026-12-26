@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/item_statistics/item_statistics_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/item_statistics.json | 信号: EventBus 领域广播
-# 职责说明: 物品全生命周期事件契约（获得/消耗/销毁/交易/锻造/追缴）： - 事件接入 record_item_event：更新账号 UID 物品 ID 库（递归挂载/落账）+ 旁路遥测 TelemetrySidecarEngine 落点； - 查询按账号 UID 隔离（直接操作该账号的库）；跨账号全局聚合需 RBAC 门禁； - 事件名约定 "<域>.<事件>"（与 EventBus 领域事件约定一致）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/item_statistics.json | 信号: EventBus 领域广播
+# 职责说明: 物品全生命周期事件契约（获得/消耗/销毁/交易/锻造/追缴）： - 事件接入 record_item_event：更新账号 UID 物品 ID 库（递归挂载/落账）+ 旁路遥测
+# TelemetrySidecarEngine 落点； - 查询按账号 UID 隔离（直接操作该账号的库）；跨账号全局聚合需 RBAC 门禁； - 事件名约定 "<域>.<事件>"（与
+# EventBus 领域事件约定一致）。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
@@ -85,22 +88,11 @@ static func query_account_item_stats(library: AccountItemLibrary, canonical_id: 
 		return {"found": false, "canonical_id": canonical_id}
 	return {"found": true, "canonical_id": canonical_id, "stats": found["node"]["stats"].duplicate()}
 
-## 查询指定账户特定子树层级的物品统计
-static func query_account_subtree(
-	library: AccountItemLibrary,
-	category_major: String = "",
-	category_minor: String = ""
-) -> Dictionary:
-	return library.query_subtree(category_major, category_minor)
-
-## 查询指定账户全量子树的物品统计数据
-static func query_account_all(library: AccountItemLibrary) -> Array:
-	return library.query_all_items()
-
 # ==============================================================================
 # 全局聚合（跨账号，按 canonical_id）：RBAC 门禁
 # ==============================================================================
 
+## 将单账号物品统计字典中的各事件指标累加到全局汇总字典
 static func _accumulate_library_stats(aggregated_stats: Dictionary, library_stats: Dictionary) -> void:
 	for stat_key in AccountItemLibrary.STAT_KEYS:
 		aggregated_stats[stat_key] = int(aggregated_stats[stat_key]) + int(library_stats.get(stat_key, 0))
@@ -129,5 +121,6 @@ static func query_global_item_stats(
 # 配置
 # ==============================================================================
 
+## 读取跨账号全局统计查询所需的最低管理员权限等级（默认 2）
 static func _min_global_level() -> int:
 	return GameConfig.get_int("domains.item_statistics", "global_query_min_level", 2)

@@ -2,7 +2,8 @@
 # 模块归属: 测试体系 (Tests · Integration Pipelines)
 # 文件路径: res://tests/integration/pipelines/test_plugin_mod_composition_and_isolation.gd
 # 架构定位: Integration Test Pipeline / Engine Neutrality & MOD Composition
-# 依赖与触发: 上游: TestRegistry | 下游: ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver, Tier3ContentOverrideLoader, PrologueExecutionKernel, AssetPathResolver, AntiBridgeGuard
+# 依赖与触发: 上游: TestRegistry | 下游: ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver,
+# Tier3ContentOverrideLoader, PrologueExecutionKernel, AssetPathResolver, AntiBridgeGuard
 # 职责说明: 使用与卡拉尔完全无关的纯合成异世界内容 MOD，验证可组合叠层注入、 DAG 序章推演、环依赖拒载、.kmod 二进制寻址隔离、联机摘要核验与退回归零。
 # 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 阶段验收矩阵 (TC-PMC-01 ~ TC-PMC-05)
 # ==============================================================================
@@ -37,23 +38,23 @@ static func test_non_kalar_base_plus_addon_composition() -> Dictionary:
 		if pid == "mod_chrono_spire" or pid == "mod_chrono_relics":
 			synth_packs.append(pkg)
 
-	var adapt_res := ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list(
+	var adapt_outcome := ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list(
 		synth_packs,
 		["mod_chrono_relics", "mod_chrono_spire"]
 	)
-	var override_res := Tier3ContentOverrideLoader.apply_enabled_packages(synth_packs)
+	var override_outcome := Tier3ContentOverrideLoader.apply_enabled_packages(synth_packs)
 
-	var enabled_order: Array = adapt_res.get("enabled_pack_ids", [])
-	var order_ok: bool = bool(adapt_res.get("success", false)) and enabled_order.size() == 2
-	var worlds_dict: Dictionary = GameConfig.get_dict("domains.world_gateway", "worlds_catalog", {})
+	var enabled_order: Array = adapt_outcome.get("enabled_pack_ids", [])
+	var order_passed: bool = bool(adapt_outcome.get("success", false)) and enabled_order.size() == 2
+	var worlds_mapping: Dictionary = GameConfig.get_dict("domains.world_gateway", "worlds_catalog", {})
 	var has_lens: bool = SyntheticChronoModFixture.has_override_item("CHRONO:EQUIP:FOCUS:ETHER_LENS")
 	var has_flask: bool = SyntheticChronoModFixture.has_override_item("CHRONO:CONSUM:POTION:OIL_FLASK")
-	var injection_ok: bool = bool(override_res.get("success", false)) \
+	var injection_passed: bool = bool(override_outcome.get("success", false)) \
 		and has_lens \
 		and has_flask \
-		and worlds_dict.has("WORLD_CHRONO_SP_01")
+		and worlds_mapping.has("WORLD_CHRONO_SP_01")
 
-	return make_result("TC-PMC-01: 纯异世界 TotalConversion+Addon 发现合并与内容注表", order_ok and injection_ok, {
+	return make_result("TC-PMC-01: 纯异世界 TotalConversion+Addon 发现合并与内容注表", order_passed and injection_passed, {
 		"enabled_order": enabled_order,
 		"has_items": has_lens and has_flask
 	})
@@ -65,8 +66,8 @@ static func test_synthetic_dag_prologue_progression() -> Dictionary:
 	for pkg in discovered:
 		if str(pkg.get("pack_id", "")).begins_with("mod_chrono_"):
 			synth_packs.append(pkg)
-	var adapt_res := ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list(synth_packs, ["mod_chrono_spire"])
-	var manifest: Dictionary = adapt_res.get("adapted_manifest", {})
+	var adapt_outcome := ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list(synth_packs, ["mod_chrono_spire"])
+	var manifest: Dictionary = adapt_outcome.get("adapted_manifest", {})
 
 	var opening := OpeningEventStreamDTO.new()
 	opening.account_id = "ACC_CHRONO_01"
@@ -76,26 +77,26 @@ static func test_synthetic_dag_prologue_progression() -> Dictionary:
 	opening.world_id = "WORLD_CHRONO_SP_01"
 	opening.narrative_context = {"origin_id": "CLOCKWORK_SCRIBE"}
 
-	var boot_res := PrologueExecutionKernel.boot_character_prologue(opening, "AUTOMATON", manifest)
-	var p_ctx: CharacterPrologueContext = boot_res.get("context", null)
-	var boot_packet: Variant = boot_res.get("packet", null)
-	var boot_ok: bool = bool(boot_res.get("success", false)) and p_ctx != null \
+	var boot_outcome := PrologueExecutionKernel.boot_character_prologue(opening, "AUTOMATON", manifest)
+	var path_context: CharacterPrologueContext = boot_outcome.get("context", null)
+	var boot_packet: Variant = boot_outcome.get("packet", null)
+	var boot_passed: bool = bool(boot_outcome.get("success", false)) and path_context != null \
 		and boot_packet != null and str(boot_packet.narrative_text).contains("发条七号") \
-		and p_ctx.current_dag_id == "DAG_CHRONO_AWAKEN"
+		and path_context.current_dag_id == "DAG_CHRONO_AWAKEN"
 
-	var step_res := PrologueExecutionKernel.advance_prologue_step(p_ctx, "NEXT") if p_ctx != null else {}
-	var step_packet: Variant = step_res.get("packet", null)
-	var finish_ok: bool = bool(step_res.get("success", false)) and p_ctx != null and p_ctx.is_completed \
+	var step_outcome := PrologueExecutionKernel.advance_prologue_step(path_context, "NEXT") if path_context != null else {}
+	var step_packet: Variant = step_outcome.get("packet", null)
+	var finish_passed: bool = bool(step_outcome.get("success", false)) and path_context != null and path_context.is_completed \
 		and step_packet != null and str(step_packet.narrative_text).contains("发条七号")
 
-	return make_result("TC-PMC-02: 非卡拉尔自定义 DAG 序章占位符解析与终态达成", boot_ok and finish_ok, {
-		"dag_id": p_ctx.current_dag_id if p_ctx != null else "",
-		"completed": p_ctx.is_completed if p_ctx != null else false
+	return make_result("TC-PMC-02: 非卡拉尔自定义 DAG 序章占位符解析与终态达成", boot_passed and finish_passed, {
+		"dag_id": path_context.current_dag_id if path_context != null else "",
+		"completed": path_context.is_completed if path_context != null else false
 	})
 
 ## TC-PMC-03: MOD 依赖环检测阻断加载
 static func test_cyclic_dependency_rejection() -> Dictionary:
-	var pack_a := {
+	var pack_first := {
 		"pack_id": "mod_cycle_alpha",
 		"pack_name": "Cycle Alpha",
 		"version": "1.0.0",
@@ -112,18 +113,18 @@ static func test_cyclic_dependency_rejection() -> Dictionary:
 			"edges": [{"from_node_id": "N0", "to_node_id": "N1"}]
 		}}
 	}
-	var pack_b := {
+	var pack_second := {
 		"pack_id": "mod_cycle_beta",
 		"pack_name": "Cycle Beta",
 		"version": "1.0.0",
 		"pack_profile": "CONTENT_ADDON",
 		"dependencies": ["mod_cycle_alpha"]
 	}
-	var cycle_res := ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list([pack_a, pack_b], ["*"])
-	var ok: bool = not bool(cycle_res.get("success", true)) \
-		and str(cycle_res.get("error_code", "")) == "ERR_MOD_INCOMPATIBLE_CONFLICT"
-	return make_result("TC-PMC-03: MOD 拓扑循环依赖严格检测并拦截", ok, {
-		"error_code": cycle_res.get("error_code", "")
+	var cycle_outcome := ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list([pack_first, pack_second], ["*"])
+	var is_passed: bool = not bool(cycle_outcome.get("success", true)) \
+		and str(cycle_outcome.get("error_code", "")) == "ERR_MOD_INCOMPATIBLE_CONFLICT"
+	return make_result("TC-PMC-03: MOD 拓扑循环依赖严格检测并拦截", is_passed, {
+		"error_code": cycle_outcome.get("error_code", "")
 	})
 
 ## TC-PMC-04: .kmod ZIP 归档包资产二进制读取与路径穿越攻击防御
@@ -138,14 +139,14 @@ static func test_kmod_zip_asset_resolution_and_traversal_guard() -> Dictionary:
 
 	AssetPathResolver.set_test_roots_override([SANDBOX_MODS_ROOT])
 	var loaded_bytes := AssetPathResolver.read_mod_asset_bytes("mod://mod_chrono_kmod/assets/media/chronicle.txt")
-	var content_ok: bool = loaded_bytes.get_string_from_utf8() == "CHRONO_KMOD_STREAM_OK"
+	var content_passed: bool = loaded_bytes.get_string_from_utf8() == "CHRONO_KMOD_STREAM_OK"
 
 	var escaped_path := AssetPathResolver.sanitize_sandbox_path("../../etc/passwd")
 	var uri_escaped := AssetPathResolver.resolve_unified_uri("mod://mod_chrono_kmod/../../secret.txt")
-	var guard_ok: bool = not escaped_path.contains("..") and not uri_escaped.contains("..")
+	var guard_passed: bool = not escaped_path.contains("..") and not uri_escaped.contains("..")
 	AssetPathResolver.reset_for_tests()
 
-	return make_result("TC-PMC-04: .kmod 压缩包资产流式寻址与反路径穿越守卫", content_ok and guard_ok, {
+	return make_result("TC-PMC-04: .kmod 压缩包资产流式寻址与反路径穿越守卫", content_passed and guard_passed, {
 		"bytes_text": loaded_bytes.get_string_from_utf8()
 	})
 
@@ -161,7 +162,7 @@ static func test_realm_digest_composition_and_exit_clean_isolation() -> Dictiona
 	var fake_addon := {"pack_id": "mod_unofficial_addon", "version": "1.0.0", "content_sha256": "deadbeef", "is_official": false}
 	var realm_verify := AntiBridgeGuard.verify_realm_mod_manifest([official_pkg, fake_addon], [realm_entry])
 	var forged_string_rejected: bool = not AntiBridgeGuard.is_vanilla_pack("official_forged_prefix")
-	var verify_ok: bool = bool(realm_verify.get("allowed", false)) \
+	var verify_passed: bool = bool(realm_verify.get("allowed", false)) \
 		and (realm_verify.get("authorized_pack_ids", []) as Array).has("official_kalar") \
 		and (realm_verify.get("unauthorized_local_pack_ids", []) as Array).has("mod_unofficial_addon") \
 		and forged_string_rejected
@@ -170,8 +171,8 @@ static func test_realm_digest_composition_and_exit_clean_isolation() -> Dictiona
 	fsm.enter_gateway()
 	fsm.exit_to_gateway()
 	TestCase.unmount_mod_overlay_for_test()
-	var clean_ok: bool = not GameConfig.has_active_mod_overlay() \
+	var clean_passed: bool = not GameConfig.has_active_mod_overlay() \
 		and not SyntheticChronoModFixture.has_override_item("CHRONO:EQUIP:FOCUS:ETHER_LENS") \
 		and PrologueDagRegistry.get_graph_by_id("DAG_CHRONO_AWAKEN") == null
 
-	return make_result("TC-PMC-05: 联机权威摘要鉴权校验及 exit_to_gateway 叠层全归零", verify_ok and clean_ok)
+	return make_result("TC-PMC-05: 联机权威摘要鉴权校验及 exit_to_gateway 叠层全归零", verify_passed and clean_passed)

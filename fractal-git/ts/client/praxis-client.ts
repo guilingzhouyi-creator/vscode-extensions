@@ -15,12 +15,37 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FractalRefDescriptor, MaterializeCommitResult, StagedFileEntry } from '../contracts';
 import { FRACTAL_REF, GIT_FILE_MODE } from '../constants';
-import { materializeCommitPure } from '../native-binding';
+import {
+    forwardPersistentDaemonIpc,
+    invokeTaxisDaemonRequest,
+    materializeCommitPure,
+    materializeCommitViaTaxisBridge,
+    probeTaxisDaemonBridge,
+    readTaxisDaemonMeta,
+    resolveRepositoryLocation,
+    resolveTaxcRefOid,
+    type TaxisDaemonBridgeOptions,
+    type TaxisDaemonBridgeStatus,
+} from '../native-binding';
 import { verifyPreReviewZone } from '../gate-bridge';
 
 import { hasForbiddenBranchPrefix, isValidKebabSegment, normalizeCellId } from '../cli/commands';
 
 const RE_HEX_OID = /^[0-9a-fA-F]{40}$/;
+
+function unwrapDaemonReceipt(response: Record<string, unknown>): Record<string, unknown> {
+    if (response.type !== 'DaemonReceipt') {
+        return response;
+    }
+    const payload = response.payload;
+    if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
+        const receipt = (payload as Record<string, unknown>).receipt;
+        if (receipt !== null && typeof receipt === 'object' && !Array.isArray(receipt)) {
+            return receipt as Record<string, unknown>;
+        }
+    }
+    return response;
+}
 
 function assertCanonicalCoordinate(role: string, raw: string): string {
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
@@ -33,39 +58,37 @@ function assertCanonicalCoordinate(role: string, raw: string): string {
     return trimmed;
 }
 
-function resolveGitRefOid(gitDir: string, refName: string, depth = 0): string | undefined {
-    if (depth >= 8) {
-        return undefined;
-    }
-    const cleanRef = refName.replace(/^\/+/, '');
-    const loosePath = path.join(gitDir, cleanRef);
-    if (fs.existsSync(loosePath) && fs.statSync(loosePath).isFile()) {
-        const body = fs.readFileSync(loosePath, 'utf8').trim();
-        if (body.startsWith('ref:')) {
-            return resolveGitRefOid(gitDir, body.slice(4).trim(), depth + 1);
-        }
-        if (RE_HEX_OID.test(body)) {
-            return body.toLowerCase();
-        }
-    }
+function readPackedGitRefOid(gitDir: string, cleanRef: string): string | undefined {
     const packedPath = path.join(gitDir, 'packed-refs');
-    if (fs.existsSync(packedPath) && fs.statSync(packedPath).isFile()) {
-        const lines = fs.readFileSync(packedPath, 'utf8').split(/\r?\n/);
-        for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (line.length === 0 || line.startsWith('#') || line.startsWith('^')) {
-                continue;
-            }
-            const spaceIdx = line.indexOf(' ');
-            if (spaceIdx > 0 && line.slice(spaceIdx + 1).trim() === cleanRef) {
-                const candidate = line.slice(0, spaceIdx).trim();
-                if (RE_HEX_OID.test(candidate)) {
-                    return candidate.toLowerCase();
-                }
-            }
+    if (!fs.existsSync(packedPath) || !fs.statSync(packedPath).isFile()) return undefined;
+    for (const rawLine of fs.readFileSync(packedPath, 'utf8').split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line.length === 0 || line.startsWith('#') || line.startsWith('^')) continue;
+        const spaceIdx = line.indexOf(' ');
+        if (spaceIdx > 0 && line.slice(spaceIdx + 1).trim() === cleanRef) {
+            const candidate = line.slice(0, spaceIdx).trim();
+            if (RE_HEX_OID.test(candidate)) return candidate.toLowerCase();
         }
     }
     return undefined;
+}
+
+function resolveGitRefOid(gitDir: string, refName: string, depth = 0): string | undefined {
+    if (depth >= 8) return undefined;
+    let resolvedDir = gitDir;
+    if (depth === 0) {
+        const loc = resolveRepositoryLocation(gitDir);
+        if (loc.layout === 'taxis-native') return resolveTaxcRefOid(loc.repoDir, refName);
+        resolvedDir = loc.repoDir;
+    }
+    const cleanRef = refName.replace(/^\/+/, '');
+    const loosePath = path.join(resolvedDir, cleanRef);
+    if (fs.existsSync(loosePath) && fs.statSync(loosePath).isFile()) {
+        const body = fs.readFileSync(loosePath, 'utf8').trim();
+        if (body.startsWith('ref:')) return resolveGitRefOid(resolvedDir, body.slice(4).trim(), depth + 1);
+        if (RE_HEX_OID.test(body)) return body.toLowerCase();
+    }
+    return readPackedGitRefOid(resolvedDir, cleanRef);
 }
 
 function resolveParentCommitOids(gitDir: string, targetGitRef: string): string[] {
@@ -88,7 +111,7 @@ function buildCompliantCommitMessage(
         ? files.slice(0, 5).map((entry) => entry.path).join(', ')
         : worktreeId;
     return [
-        `feat(subagent): persist verified worktree commit for ${cardId}`,
+        `feat(core): record verified worktree commit for ${cardId}`,
         '',
         '[Project / 项目归属]',
         '- fractal-git',
@@ -128,16 +151,63 @@ export interface AgentWorktreeHandle {
  */
 export class PraxisGitClient {
     private readonly gitDir: string;
+    private readonly isNativeTaxis: boolean;
+    private readonly bridgeOptions: TaxisDaemonBridgeOptions;
+    private readonly cellAliases?: Readonly<Record<string, string>>;
 
-    constructor(gitDir: string) {
-        this.gitDir = gitDir;
+    constructor(
+        gitDir: string,
+        options: TaxisDaemonBridgeOptions & { readonly cellAliases?: Readonly<Record<string, string>> } = {},
+    ) {
+        const loc = resolveRepositoryLocation(gitDir);
+        this.gitDir = loc.repoDir;
+        this.isNativeTaxis = loc.layout === 'taxis-native';
+        this.bridgeOptions = options;
+        this.cellAliases = options.cellAliases;
+    }
+
+    /** Returns the resolved metadata directory (`.taxis` or `.git`). */
+    public getGitDir(): string {
+        return this.gitDir;
+    }
+
+    /** Reports whether this client targets a native `.taxis/repo.txc` repository. */
+    public isNativeTaxisRepo(): boolean {
+        return this.isNativeTaxis;
+    }
+
+    /** Probes CLI codec and persistent daemon bridge readiness for this repository. */
+    public probeDaemonReadiness(): TaxisDaemonBridgeStatus {
+        return probeTaxisDaemonBridge(this.gitDir, this.bridgeOptions);
+    }
+
+    /** Forwards an IPC payload via live persistent daemon TCP/UDS or `--once` fallback. */
+    public async forwardDaemonRequest(
+        payload: Record<string, unknown>,
+        timeoutMs?: number,
+    ): Promise<Record<string, unknown> | null> {
+        const persistent = await forwardPersistentDaemonIpc(
+            this.gitDir,
+            payload,
+            timeoutMs ?? this.bridgeOptions.timeoutMs,
+        );
+        if (persistent !== null) {
+            return unwrapDaemonReceipt(persistent);
+        }
+        return invokeTaxisDaemonRequest(this.gitDir, payload, {
+            ...this.bridgeOptions,
+            timeoutMs: timeoutMs ?? this.bridgeOptions.timeoutMs,
+        }) as unknown as Record<string, unknown> | null;
     }
 
     /**
      * Builds the canonical Tier 3 card reference (`.../card/<cardId>/main`) preventing D/F collisions.
      */
     public buildCardRef(cellId: string, cardId: string): FractalRefDescriptor {
-        const canonicalCell = normalizeCellId(assertCanonicalCoordinate('cell', cellId));
+        const canonicalCell = normalizeCellId(
+            assertCanonicalCoordinate('cell', cellId),
+            this.cellAliases,
+        );
         const cleanCard = assertCanonicalCoordinate('card', cardId);
         return {
             tier: 'card_worktree',
@@ -155,7 +225,10 @@ export class PraxisGitClient {
         cardId: string,
         subagentId: string,
     ): AgentWorktreeHandle {
-        const canonicalCell = normalizeCellId(assertCanonicalCoordinate('cell', cellId));
+        const canonicalCell = normalizeCellId(
+            assertCanonicalCoordinate('cell', cellId),
+            this.cellAliases,
+        );
         const cleanCard = assertCanonicalCoordinate('card', cardId);
         const cleanAgent = assertCanonicalCoordinate('subagent', subagentId);
         const ref: FractalRefDescriptor = {
@@ -200,7 +273,7 @@ export class PraxisGitClient {
                     stagedFiles,
                     verdict.score,
                 );
-                return materializeCommitPure(this.gitDir, {
+                const request = {
                     targetRef: ref,
                     parentCommitOids,
                     files: stagedFiles,
@@ -214,10 +287,18 @@ export class PraxisGitClient {
                             agentUid: cleanAgent,
                         },
                         qualityScore: verdict.score,
-                        gateStatus: 'approved',
+                        gateStatus: 'approved' as const,
                         timestampMs: Date.now(),
                     },
-                });
+                };
+                const useDaemonBridge =
+                    this.isNativeTaxis ||
+                    this.bridgeOptions.taxisBinPath !== undefined ||
+                    process.env.TAXIS_BIN !== undefined ||
+                    readTaxisDaemonMeta(this.gitDir) !== null;
+                return useDaemonBridge
+                    ? materializeCommitViaTaxisBridge(this.gitDir, request, this.bridgeOptions)
+                    : materializeCommitPure(this.gitDir, request);
             },
         };
     }

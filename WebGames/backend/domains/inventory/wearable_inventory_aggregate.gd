@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/inventory/wearable_inventory_aggregate.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/inventory.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/inventory.json | 信号: EventBus 领域广播
 # 职责说明: 随身穿戴暗格动态聚合、裸身容量 0 约束、负重超标拦截。 槽位清单/负重上限/分类判定由 config/domains/inventory.json 的 wearable 段驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 穿戴背包聚合根架构规范
 # ==============================================================================
@@ -30,6 +31,7 @@ class ArmorConfigCache extends RefCounted:
 static var _armor_config_cache: ArmorConfigCache = null
 static var _armor_config_version: int = -1
 
+## 按配置版本号懒刷新护甲分类与扩展容器槽位缓存
 static func _ensure_armor_cache() -> ArmorConfigCache:
 	var config_version: int = GameConfig.config_reload_version()
 	if _armor_config_cache != null and _armor_config_version == config_version:
@@ -274,7 +276,7 @@ func snapshot() -> Dictionary:
 	}
 
 ## 快照恢复：唯一入口仅接受 snapshot() 深载荷（storage_payloads/equipped_payloads），
-## 按载荷重建全新实例（含 item_uid，保持实例可追溯性）；旧引用快照浅拷贝路径已退役
+## 按载荷重建全新实例（含 item_uid，保持实例可追溯性）
 func restore(snapshot_payload: Dictionary) -> void:
 	if snapshot_payload == null:
 		return
@@ -293,8 +295,8 @@ func restore(snapshot_payload: Dictionary) -> void:
 			rebuilt_slots[slot_key] = ItemEntity.deserialize(raw_payload) if raw_payload is Dictionary else null
 		equipped_slots = rebuilt_slots
 	else:
-		# 无深载荷：空容器恢复 + 审计警告（不静默吞掉畸形快照；旧引用路径已退役）
-		ErrorReporter.emit_warning("wearable_inventory", "RESTORE_PAYLOAD_MISSING", "Wearable inventory snapshot missing storage_payloads; recovered as empty container.")
+		# 缺失深载荷：按空容器安全恢复并上报 RESTORE_PAYLOAD_MISSING 错误码
+		ErrorReporter.emit_error("wearable_inventory", "RESTORE_PAYLOAD_MISSING", "Wearable inventory snapshot missing storage_payloads; recovered as empty container.")
 		storage_items = []
 		equipped_slots = {}
 	for stored_item in storage_items:
@@ -310,7 +312,7 @@ func restore(snapshot_payload: Dictionary) -> void:
 func serialize() -> Dictionary:
 	return snapshot()
 
-## 统一数据标准反序列化（Inv-SV-2）：静态工厂方法重构聚合
+## 统一数据标准反序列化（Inv-SV-2）：静态工厂方法重建聚合
 static func deserialize(serialized_inventory: Dictionary) -> WearableInventoryAggregate:
 	var inventory := WearableInventoryAggregate.new()
 	inventory.restore(serialized_inventory)

@@ -25,7 +25,9 @@ from gd.gd_common import (
     GDFileCache,
     get_gd_files,
     get_rules_config,
+    strip_gd_comment,
 )
+from gd.simplification_wrapper_rules import check_passthrough_trampolines
 CLS_DECL_RE = re.compile(r"^\s*class_name\s+([A-Za-z0-9_]+)")
 EXTENDS_RE = re.compile(r"^\s*extends\s+([A-Za-z0-9_]+)")
 FUNC_DEF_RE = re.compile(r"^\s*(?:static\s+)?func\s+([A-Za-z0-9_]+)\s*\(")
@@ -132,7 +134,7 @@ class SimplificationAuditor:
         """检查无意义的 pass 冗余 (SIM-DED-001)。"""
         if self.is_exempt("SIM-DED-001", rel_posix) or i <= 1:
             return
-        prev_code = lines[i - 2].split("#")[0].strip()
+        prev_code = strip_gd_comment(lines[i - 2]).strip()
         control_kw = ("func", "class", "if", "else", "elif", "for", "while", "match")
         if prev_code and not prev_code.endswith(":") and not prev_code.startswith(control_kw):
             rule = self.rules_config.get("SIM-DED-001", {})
@@ -147,13 +149,15 @@ class SimplificationAuditor:
                 )
             )
 
-    def _check_loop_alloc(self, lines: list[str], i: int, indent: int, rel: Path, rel_posix: str) -> None:
-        """检查循环内瞬态堆分配 (ADV-PRF-002)。"""
-        if self.is_exempt("ADV-PRF-002", rel_posix):
+    def _check_loop_alloc(
+        self, lines: list[str], i: int, indent: int, rel: Path, rel_posix: str, func_name: str = ""
+    ) -> None:
+        """检查循环内瞬态堆分配 (ADV-PRF-002)，豁免 _init() 构造预分配池。"""
+        if func_name == "_init" or self.is_exempt("ADV-PRF-002", rel_posix):
             return
         for j in range(i, len(lines)):
             body_raw = lines[j]
-            body_code = body_raw.split("#")[0]
+            body_code = strip_gd_comment(body_raw)
             if not body_code.strip():
                 continue
             body_indent = len(body_raw) - len(body_raw.lstrip())
@@ -295,6 +299,15 @@ class SimplificationAuditor:
             return
 
         self._check_vacuous_wrapper_class(lines, rel, rel_posix)
+        check_passthrough_trampolines(
+            lines,
+            rel,
+            rel_posix,
+            self.is_exempt,
+            self.rules_config.get("SIM-WRP-002", {}),
+            SimplificationFinding,
+            self.findings,
+        )
 
         in_func = False
         func_start_line = 0
@@ -303,7 +316,7 @@ class SimplificationAuditor:
         max_func_nesting = 0
 
         for i, ln in enumerate(lines, 1):
-            code_line = ln.split("#")[0].rstrip()
+            code_line = strip_gd_comment(ln).rstrip()
             stripped = code_line.strip()
             if not stripped:
                 continue
@@ -315,7 +328,7 @@ class SimplificationAuditor:
                 self._check_pass_redundancy(lines, i, rel, rel_posix)
 
             if LOOP_RE.match(stripped):
-                self._check_loop_alloc(lines, i, indent, rel, rel_posix)
+                self._check_loop_alloc(lines, i, indent, rel, rel_posix, func_name if in_func else "")
 
             self._check_bool_return(lines, i, stripped, rel, rel_posix)
 

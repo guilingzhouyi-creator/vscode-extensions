@@ -1,0 +1,31 @@
+name: Feature Request
+description: Propose a new capability, performance improvement, or governance refinement.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Subproject
+      options:
+        - auto-refactor
+        - workspace-timing
+        - WebGames
+        - fractal-git
+        - governance / CI
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Problem & Motivation
+      description: Explain the concrete gap or bottleneck this solves.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design & Acceptance Check
+      description: Describe the smallest clean boundary and how success will be verified.
+    validations:
+      required: true

@@ -17,7 +17,7 @@ import {
     ANALYZER_ARCHITECTURE,
     RULE_ARCH_BLR_001,
     RULE_ARCH_SKL_001,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 
 /**
  * Summary of a complex function inspected for cohesion and skeleton patterns.

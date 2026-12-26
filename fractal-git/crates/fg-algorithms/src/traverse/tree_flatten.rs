@@ -22,6 +22,9 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FileMode, Oid};
 use fg_object::GitTreeRef;
 
+/// Maximum directory nesting depth allowed during recursive Merkle tree flattening.
+pub use fg_core::constants::runtime::MAX_TREE_DEPTH;
+
 /// One flattened tree entry: mode and object id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlattenedTreeEntry {
@@ -45,7 +48,15 @@ where
 {
     let mut path_buf = String::with_capacity(prefix.len() + 128);
     path_buf.push_str(prefix);
-    flatten_tree_into(tree_oid, &mut path_buf, read_payload, flat)
+    let mut ancestors = Vec::with_capacity(16);
+    flatten_tree_into(
+        tree_oid,
+        &mut path_buf,
+        read_payload,
+        flat,
+        0,
+        &mut ancestors,
+    )
 }
 
 fn flatten_tree_into<F, P>(
@@ -53,23 +64,61 @@ fn flatten_tree_into<F, P>(
     path_buf: &mut String,
     read_payload: &F,
     flat: &mut BTreeMap<String, FlattenedTreeEntry>,
+    depth: usize,
+    ancestors: &mut Vec<Oid>,
 ) -> FractalResult<()>
 where
     F: Fn(&Oid) -> FractalResult<P>,
     P: AsRef<[u8]>,
 {
-    let payload = read_payload(tree_oid)?;
+    if depth >= MAX_TREE_DEPTH {
+        return Err(FractalError::ObjectCodec(format!(
+            "tree traversal exceeded maximum depth ({MAX_TREE_DEPTH}) at {}",
+            tree_oid.to_hex()
+        )));
+    }
+    if ancestors.contains(tree_oid) {
+        return Err(FractalError::ObjectCodec(format!(
+            "cyclic tree reference detected at {}",
+            tree_oid.to_hex()
+        )));
+    }
+    ancestors.push(*tree_oid);
+
+    let payload = match read_payload(tree_oid) {
+        Ok(loaded) => loaded,
+        Err(read_err) => {
+            ancestors.pop();
+            return Err(read_err);
+        }
+    };
     for entry in GitTreeRef::from_bytes(payload.as_ref()).iter() {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(parsed) => parsed,
+            Err(parse_err) => {
+                ancestors.pop();
+                return Err(parse_err);
+            }
+        };
         let prev_len = path_buf.len();
         if !path_buf.is_empty() {
             path_buf.push('/');
         }
         path_buf.push_str(entry.name);
         if entry.mode.is_tree() {
-            let descend_res = flatten_tree_into(&entry.oid, path_buf, read_payload, flat);
+            let descend_outcome = flatten_tree_into(
+                &entry.oid,
+                path_buf,
+                read_payload,
+                flat,
+                depth + 1,
+                ancestors,
+            );
             path_buf.truncate(prev_len);
-            descend_res?;
+            if let Err(descend_err) = descend_outcome {
+                ancestors.pop();
+                return Err(descend_err);
+            }
             continue;
         }
         flat.insert(
@@ -81,6 +130,7 @@ where
         );
         path_buf.truncate(prev_len);
     }
+    ancestors.pop();
     Ok(())
 }
 
@@ -179,5 +229,35 @@ mod tests {
         let entry = flat.get("sub/file.txt").unwrap();
         assert_eq!(entry.mode, FileMode::RegularFile);
         assert_eq!(entry.oid, blob_oid);
+    }
+
+    #[test]
+    fn test_flatten_tree_rejects_cycle_and_excessive_depth() {
+        let tree_oid = Oid::from_hex("4444444444444444444444444444444444444444").unwrap();
+        let cyclic_bytes =
+            serialize_tree(&[GitTreeEntry::new(FileMode::Directory, "loop", tree_oid)]);
+        let cyclic_reader = |oid: &Oid| -> FractalResult<Vec<u8>> {
+            if *oid == tree_oid {
+                Ok(cyclic_bytes.clone())
+            } else {
+                Err(FractalError::ObjectCodec("not found".to_string()))
+            }
+        };
+        let mut flat = BTreeMap::new();
+        assert!(flatten_tree_with(&tree_oid, "", &cyclic_reader, &mut flat).is_err());
+
+        // Distinct OIDs exceeding MAX_TREE_DEPTH (128).
+        let depth_reader = |oid: &Oid| -> FractalResult<Vec<u8>> {
+            let mut next = *oid.as_bytes();
+            let step = u16::from_be_bytes([next[0], next[1]]).wrapping_add(1);
+            next[0..2].copy_from_slice(&step.to_be_bytes());
+            Ok(serialize_tree(&[GitTreeEntry::new(
+                FileMode::Directory,
+                "d",
+                Oid::from_bytes(next),
+            )]))
+        };
+        let mut flat_deep = BTreeMap::new();
+        assert!(flatten_tree_with(&Oid::ZERO, "", &depth_reader, &mut flat_deep).is_err());
     }
 }

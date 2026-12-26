@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_world_catalog_helper.gd
 # 架构定位: Domain Support Helper / Gateway Guards, Slot Normalization & World Perturbation Assimilation
-# 依赖与触发: 上游: WorldGatewayFSM | 下游: AntiBridgeGuard, CrossWorldPerturbationBroker, WorldArchiveRepository, GameConfig | 配置: config/domains/world_gateway.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayFSM | 下游: AntiBridgeGuard, CrossWorldPerturbationBroker,
+# WorldArchiveRepository, GameConfig | 配置: config/domains/world_gateway.json | 信号: 无
 # 职责说明: 为 WorldGatewayFSM 提供模式切换安全守卫预校验、账号存档槽位归一化、世界配置目录加载与虚空扰动片段同化能力。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -19,6 +20,7 @@ static func validate_mode_entry_guards(
     active_mods: Array,
     last_probe_reports: Dictionary
 ) -> Dictionary:
+    # 提取目标模式探针报告并校验状态机阶段与模式单向冻结
     var mode_report: Variant = null
     if target_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER:
         mode_report = last_probe_reports.get("single_player", null)
@@ -48,6 +50,7 @@ static func validate_mode_entry_guards(
             "params": {"current_phase": context.current_phase}
         }
 
+    # 校验模组界域纪律与探针就绪/联机资质
     var mod_discipline_result: Dictionary = AntiBridgeGuard.validate_mod_realm_discipline(target_mode, active_mods)
     if not bool(mod_discipline_result.get("allowed", false)):
         return {
@@ -136,6 +139,76 @@ static func assimilate_perturbations(effective_world_id: String) -> void:
     archive_repository.save_world(world_instance)
 
 
+## 当联机世界待决时将状态机推进至已选模式并等待界域清单校验
+static func finalize_multiplayer_lobby_switch(
+    context: WorldGatewayContextDTO,
+    target_mode: int,
+    selection_result: Dictionary
+) -> Dictionary:
+    if str(selection_result.get("error_code", "")) != "GATEWAY_ERR_MULTIPLAYER_PENDING":
+        return selection_result
+    context.selected_mode = target_mode
+    context.current_phase = WorldGatewayModel.GatewayPhase.MODE_SELECTED
+    context.selected_world_id = ""
+    context.selected_slot_id = ""
+    return {
+        "success": true,
+        "context": context.to_dto(),
+        "mode": target_mode,
+        "awaiting_realm_verification": true
+    }
+
+
+## 检查自定义模组列表是否包含非官方核心内容包
+static func has_unofficial_custom_mod(custom_mods: Array) -> bool:
+    for mod_entry in custom_mods:
+        if not AntiBridgeGuard.is_vanilla_pack(mod_entry):
+            return true
+    return false
+
+
+## 模式切换前复位世界会话、模式闸门与网关选档上下文
+static func reset_gateway_selection_before_switch(context: WorldGatewayContextDTO) -> void:
+    WorldSessionRuntimeService.deactivate_world_session()
+    RuntimeModeGate.set_mode(RuntimeModeGate.Mode.SINGLE_PLAYER)
+    context.selected_mode = WorldGatewayModel.GameMode.UNSELECTED
+    context.selected_slot_id = ""
+    context.selected_world_id = ""
+    context.active_character_id = ""
+    context.is_first_time_creation = false
+    context.current_phase = WorldGatewayModel.GatewayPhase.GATEWAY_ENTERED
+
+
+## 从静态目录条目与持久化世界仓储汇总可用世界档案摘要列表
+static func collect_world_archive_entries(
+    worlds_catalog: Dictionary,
+    archive_repository: Variant
+) -> Array[Dictionary]:
+    var archive_entries: Array[Dictionary] = []
+    var registered_world_ids: Dictionary = {}
+    if archive_repository != null:
+        if not archive_repository.is_loaded():
+            archive_repository.load_all()
+        var empty_summary: Dictionary = {}
+        for archive_summary in archive_repository.list_worlds():
+            var has_dto: bool = archive_summary != null and archive_summary.has_method("to_dto")
+            var payload: Dictionary = archive_summary.to_dto() if has_dto else empty_summary
+            var archive_world_id := String(payload.get("world_id", ""))
+            if archive_world_id.is_empty():
+                continue
+            registered_world_ids[archive_world_id] = true
+            archive_entries.append(payload)
+    for world_id in worlds_catalog.keys():
+        if registered_world_ids.has(world_id):
+            continue
+        var world_entry: Variant = worlds_catalog[world_id]
+        var entry_has_dto: bool = world_entry != null and world_entry.has_method("to_dto")
+        var entry_dto: Dictionary = world_entry.to_dto() if entry_has_dto else {"world_id": world_id}
+        archive_entries.append(entry_dto)
+    return archive_entries
+
+
+## 向世界档案追加单条已同化的外部虚空扰动历史片段
 static func _append_single_perturbation_fragment(
     world_instance: WorldInstance,
     perturbation: CrossWorldPerturbationDTO
@@ -149,3 +222,27 @@ static func _append_single_perturbation_fragment(
         "timestamp_utc": int(Time.get_unix_time_from_system())
     }
     world_instance.append_history_fragment(fragment)
+
+
+## 按选中世界 ID 从世界仓储加载 WorldInstance 注入上下文并同步世界历法
+static func populate_world_instance_context(
+    hud_context: Dictionary,
+    selected_world_id: String,
+    should_ensure_loaded: bool
+) -> void:
+    if selected_world_id.is_empty():
+        return
+    var world_repository := WorldArchiveRepository.get_instance()
+    if world_repository == null:
+        return
+    if should_ensure_loaded and not world_repository.is_loaded():
+        world_repository.load_all()
+    var world_instance := world_repository.load_world(selected_world_id)
+    if world_instance != null:
+        hud_context["world_instance"] = world_instance
+        if world_instance.world_time is Dictionary:
+            var world_time_payload: Dictionary = world_instance.world_time as Dictionary
+            hud_context["calendar_years"] = maxi(1, int(world_time_payload.get("year", 1)))
+            hud_context["calendar_months"] = clampi(int(world_time_payload.get("month", 1)), 1, 12)
+            hud_context["calendar_days"] = clampi(int(world_time_payload.get("day", 1)), 1, 30)
+            hud_context["travel_hours"] = clampi(int(world_time_payload.get("tick", 0)) % 24, 0, 23)

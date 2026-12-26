@@ -78,10 +78,6 @@ pub enum NativeError {
         computed: u32,
     },
 
-    /// The section table lists the same tag twice.
-    #[error("duplicate section tag {tag} in section table")]
-    DuplicateSection { tag: &'static str },
-
     /// The section table is not sorted by ascending tag as the format requires.
     #[error("section table not sorted: {tag} appears after {previous}")]
     SectionTableUnsorted {
@@ -225,4 +221,42 @@ pub enum NativeError {
     /// repository identity and discard the operation log, and neither loss is recoverable.
     #[error("a repository already exists at '{path}'")]
     RepositoryExists { path: String },
+
+    /// An OID used a non-SHA-1 digest in a fixed 20-byte TAXC v2 slot.
+    #[error("unsupported OID hash algorithm '{algorithm}': TAXC v2 fixed slots only accept SHA-1")]
+    UnsupportedHashAlgorithm { algorithm: &'static str },
+
+    /// Container header or section flags carried unsupported/compressed bits.
+    #[error("unsupported flags in {context}: {flags:#010x}")]
+    UnsupportedFlags { context: &'static str, flags: u32 },
+
+    /// Two section extents in the container body overlap.
+    #[error("section {tag} at offset {offset} overlaps previous section ending at {previous_end}")]
+    SectionOverlap {
+        tag: &'static str,
+        offset: u64,
+        previous_end: u64,
+    },
+
+    /// A section payload length exceeds the bounded ceiling.
+    #[error("section {tag} payload length {length} exceeds the {ceiling}-byte ceiling")]
+    SectionPayloadExceeded {
+        tag: &'static str,
+        length: u64,
+        ceiling: u64,
+    },
+
+    /// Checked container layout arithmetic overflowed.
+    #[error("integer overflow while computing {context}")]
+    IntegerOverflow { context: &'static str },
+
+    /// Caller attempted to mutate an immutable `META` field after repository initialization.
+    #[error(
+        "immutable META field '{field}' cannot be modified after init (existing={existing}, attempted={attempted})"
+    )]
+    ImmutableMetaField {
+        field: &'static str,
+        existing: String,
+        attempted: String,
+    },
 }

@@ -84,6 +84,11 @@ interface StoredEntry {
     readonly bytes?: Buffer;
 }
 
+interface SnapshotBlobCapture {
+    readonly blobs: Map<string, Buffer>;
+    remaining: number;
+}
+
 const MAX_SNAPSHOT_PATH_LEN = 1024;
 const ALGO_GIT_SHA1 = 'git-sha1';
 const ALGO_SM3 = 'sm3';
@@ -188,7 +193,7 @@ function assertNoPathCollisions(entries: readonly SnapshotEntry[]): void {
 function buildCapturedEntry(
     input: SnapshotCaptureEntry,
     budget: SnapshotBudget,
-    remaining: number,
+    capture: SnapshotBlobCapture,
 ): StoredEntry {
     assertSnapshotPath(input.path);
     const object = copyObject(input.object);
@@ -198,15 +203,7 @@ function buildCapturedEntry(
         };
     }
     if (!BLOB_MODES.has(input.mode)) throw new Error('Unsupported snapshot file mode');
-    if (!(input.bytes instanceof Uint8Array) || input.bytes.byteLength !== input.byteLength) {
-        throw new Error('Snapshot declared byte length mismatch');
-    }
-    if (input.byteLength > budget.maxBlobBytes || input.byteLength > remaining) {
-        throw new Error('Snapshot byte budget exceeded');
-    }
-    const bytes = Buffer.from(input.bytes);
-    const digest = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-    if (digest !== object.value) throw new Error('Snapshot blob identity mismatch');
+    const bytes = loadSnapshotBlob(input, object.value, budget, capture);
     return {
         metadata: Object.freeze({
             path: input.path,
@@ -216,6 +213,30 @@ function buildCapturedEntry(
         }),
         bytes,
     };
+}
+
+function loadSnapshotBlob(
+    input: Extract<SnapshotCaptureEntry, { bytes: Uint8Array }>,
+    objectId: string,
+    budget: SnapshotBudget,
+    capture: SnapshotBlobCapture,
+): Buffer {
+    if (!(input.bytes instanceof Uint8Array) || input.bytes.byteLength !== input.byteLength) {
+        throw new Error('Snapshot declared byte length mismatch');
+    }
+    if (input.byteLength > budget.maxBlobBytes) throw new Error('Snapshot byte budget exceeded');
+    const existing = capture.blobs.get(objectId);
+    if (existing) {
+        if (!existing.equals(input.bytes)) throw new Error('Snapshot blob identity mismatch');
+        return existing;
+    }
+    if (input.byteLength > capture.remaining) throw new Error('Snapshot byte budget exceeded');
+    const bytes = Buffer.from(input.bytes);
+    const digest = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    if (digest !== objectId) throw new Error('Snapshot blob identity mismatch');
+    capture.blobs.set(objectId, bytes);
+    capture.remaining -= bytes.length;
+    return bytes;
 }
 
 function detectLineEnding(content: string): 'none' | 'lf' | 'crlf' | 'cr' | 'mixed' {
@@ -287,7 +308,7 @@ function readEntry(stored: StoredEntry): SnapshotRead {
  * @param budget - Trusted host limits; no unbounded/default capture is permitted.
  * @returns An immutable read port whose returned byte buffers are independent copies.
  */
-export function captureSourceSnapshot(
+function buildSourceSnapshot(
     descriptor: Omit<SourceSnapshotIdentity, 'manifestDigest'> & {
         readonly manifestDigest?: SnapshotDigest;
     },
@@ -302,10 +323,9 @@ export function captureSourceSnapshot(
     if (inputs.length > budget.maxEntries) throw new Error('Snapshot entry budget exceeded');
     const entryByPathMap = new Map<string, StoredEntry>();
     const entries: SnapshotEntry[] = [];
-    let total = 0;
+    const capture: SnapshotBlobCapture = { blobs: new Map(), remaining: budget.maxTotalBytes };
     for (const input of inputs) {
-        const captured = buildCapturedEntry(input, budget, budget.maxTotalBytes - total);
-        total += captured.metadata.byteLength;
+        const captured = buildCapturedEntry(input, budget, capture);
         entries.push(captured.metadata);
         entryByPathMap.set(captured.metadata.path, captured);
     }
@@ -337,25 +357,30 @@ export function captureSourceSnapshot(
         source: SOURCE_IMMUTABLE_SNAPSHOT,
         identity,
         entries: Object.freeze(entries),
-        read(path: string, expectedObject?: SnapshotGitObject): SnapshotRead {
-            assertSnapshotPath(path);
-            const captured = entryByPathMap.get(path);
-            if (!captured) {
-                if (expectedObject) throw new Error('Expected snapshot path is missing');
-                return Object.freeze({
-                    kind: KIND_MISSING,
-                    path,
-                    source: SOURCE_IMMUTABLE_SNAPSHOT,
-                });
-            }
-            if (
-                expectedObject &&
-                (expectedObject.algorithm !== ALGO_GIT_SHA1 ||
-                    expectedObject.value !== captured.metadata.object.value)
-            ) {
-                throw new Error('Requested snapshot object identity mismatch');
-            }
-            return readEntry(captured);
-        },
+        read: (path: string, expectedObject?: SnapshotGitObject) =>
+            readSnapshotPath(entryByPathMap, path, expectedObject),
     });
 }
+
+function readSnapshotPath(
+    entries: ReadonlyMap<string, StoredEntry>,
+    path: string,
+    expectedObject?: SnapshotGitObject,
+): SnapshotRead {
+    assertSnapshotPath(path);
+    const captured = entries.get(path);
+    if (!captured) {
+        if (expectedObject) throw new Error('Expected snapshot path is missing');
+        return Object.freeze({ kind: KIND_MISSING, path, source: SOURCE_IMMUTABLE_SNAPSHOT });
+    }
+    if (
+        expectedObject &&
+        (expectedObject.algorithm !== ALGO_GIT_SHA1 ||
+            expectedObject.value !== captured.metadata.object.value)
+    ) {
+        throw new Error('Requested snapshot object identity mismatch');
+    }
+    return readEntry(captured);
+}
+
+export { buildSourceSnapshot as captureSourceSnapshot };

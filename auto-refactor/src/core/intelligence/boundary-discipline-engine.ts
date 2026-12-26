@@ -18,7 +18,7 @@ import {
     ANALYZER_ARCHITECTURE,
     RULE_ARCH_UTL_001,
     RULE_ARCH_ABS_001,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 
 /**
  * 4 Canonical Destination Streams for Reusable Logic.

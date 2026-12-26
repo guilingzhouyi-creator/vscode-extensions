@@ -19,12 +19,10 @@
 //!   - `show` without a patch flag prints the patch, because that is what the command means. A
 //!     `--stat` request prints the summary instead; printing both would double-count the change.
 
-use std::collections::HashSet;
 use std::io::Write;
 
 use fg_core::error::FractalResult;
-use fg_core::models::{HorizonSpan, ObjectKind, Oid, ProjectionScope};
-use fg_topology::DiskRefStore;
+use fg_core::models::{FastOidSet, HorizonSpan, ObjectKind, Oid, ProjectionScope};
 use fractal_git::constants::cli::CliTag;
 
 use super::commit_walk::{walk_commits, walk_commits_within, CommitRecord, CommitWalk, WalkLimit};
@@ -252,7 +250,7 @@ fn load_range_log_records(view: &RepoView, revision: &str) -> Option<Vec<CommitR
         Ok(w) => w,
         Err(walk_err) => reject(CliTag::ERROR, walk_err),
     };
-    let excluded: HashSet<Oid> = walk_commits(view, &[from_oid])
+    let excluded: FastOidSet = walk_commits(view, &[from_oid])
         .unwrap_or_default()
         .into_iter()
         .map(|c| c.oid)
@@ -313,26 +311,102 @@ fn filter_log_records(
     records: Vec<CommitRecord>,
     request: &LogRequest,
 ) -> Vec<CommitRecord> {
-    if request.pathspecs.is_empty() {
-        return records;
-    }
-    if request.follow && request.pathspecs.len() == 1 {
+    let commit_graph = if !request.pathspecs.is_empty() || request.fileset.is_some() {
+        super::commit_walk::open_commit_graph(view)
+    } else {
+        None
+    };
+
+    let mut current = if request.pathspecs.is_empty() {
+        records
+    } else if request.follow && request.pathspecs.len() == 1 {
         let mut followed_path = request.pathspecs[0].clone();
-        return records
+        records
             .into_iter()
             .filter(|record| {
                 super::path_filter::commit_modifies_followed_path(view, record, &mut followed_path)
                     .unwrap_or(true)
             })
-            .collect();
+            .collect()
+    } else {
+        records
+            .into_iter()
+            .filter(|record| {
+                if record.parents.len() <= 1 {
+                    if let Some(bloom) = commit_graph.as_ref().and_then(|g| {
+                        g.find_position(&record.oid)
+                            .and_then(|p| g.changed_paths_bloom(p))
+                    }) {
+                        if !fg_storage::pathspecs_may_match_bloom(&request.pathspecs, bloom) {
+                            return false;
+                        }
+                    }
+                }
+                super::path_filter::commit_modifies_pathspecs(view, record, &request.pathspecs)
+                    .unwrap_or(true)
+            })
+            .collect()
+    };
+
+    if let Some(ref fileset) = request.fileset {
+        let read_tree =
+            |tree_oid: &Oid| -> FractalResult<Vec<u8>> { Ok(view.object(tree_oid)?.payload) };
+        current.retain(|record| {
+            if record.parents.len() <= 1 {
+                if let Some(bloom) = commit_graph.as_ref().and_then(|g| {
+                    g.find_position(&record.oid)
+                        .and_then(|p| g.changed_paths_bloom(p))
+                }) {
+                    if !super::commit_walk::fileset_may_match_bloom(fileset, bloom) {
+                        return false;
+                    }
+                }
+            }
+            commit_matches_fileset(view, record, fileset, &read_tree)
+        });
     }
-    records
-        .into_iter()
-        .filter(|record| {
-            super::path_filter::commit_modifies_pathspecs(view, record, &request.pathspecs)
-                .unwrap_or(true)
-        })
-        .collect()
+    current
+}
+
+fn commit_matches_fileset<F>(
+    view: &RepoView,
+    record: &CommitRecord,
+    fileset: &fg_algorithms::query::FilesetExpr,
+    read_tree: &F,
+) -> bool
+where
+    F: Fn(&Oid) -> FractalResult<Vec<u8>>,
+{
+    if record.parents.is_empty() {
+        return fg_algorithms::traverse::tree_diff_touches_fileset(
+            None,
+            &record.tree,
+            fileset,
+            read_tree,
+        )
+        .unwrap_or(true);
+    }
+    for parent_oid in &record.parents {
+        let parent_tree = view
+            .object(parent_oid)
+            .ok()
+            .filter(|obj| obj.kind == ObjectKind::Commit)
+            .and_then(|obj| fg_algorithms::traverse::commit_tree_oid(&obj.payload).ok());
+        if record.parents.len() == 1 && parent_tree == Some(record.tree) {
+            return false;
+        }
+        if fg_algorithms::traverse::tree_diff_touches_fileset(
+            parent_tree.as_ref(),
+            &record.tree,
+            fileset,
+            read_tree,
+        )
+        .unwrap_or(true)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Collects every commit tip reachable from the repository references for log --all.
@@ -341,9 +415,9 @@ fn filter_log_records(
 /// commits they point at and refs that name trees or blobs contribute nothing. HEAD is added even
 /// when it is detached, because a detached checkout is still a tip git log --all shows.
 pub(crate) fn collect_all_starts(view: &RepoView) -> FractalResult<Vec<Oid>> {
-    let references = DiskRefStore::new(view.git_dir()).list_all()?;
+    let references = view.list_all_refs()?;
     let mut starts: Vec<Oid> = Vec::new();
-    let mut seen: HashSet<Oid> = HashSet::new();
+    let mut seen: FastOidSet = FastOidSet::default();
     for (_name, oid) in references {
         let peeled = view.peel(&oid)?;
         let object = view.object(&peeled)?;
@@ -392,6 +466,7 @@ pub(crate) struct LogRequest {
     /// *keeps* them and marks them out of scope, because a caller of a slice needs to know that work
     /// happened elsewhere rather than believing nothing happened at all.
     pub(crate) projection: Option<ProjectionScope>,
+    pub(crate) fileset: Option<fg_algorithms::query::FilesetExpr>,
 }
 
 impl LogRequest {
@@ -415,6 +490,7 @@ impl LogRequest {
             pathspecs: Vec::new(),
             horizon: HorizonSpan::Full,
             projection: None,
+            fileset: None,
         };
         let mut cursor = 0usize;
         while cursor < options.len() {
@@ -468,6 +544,16 @@ impl LogRequest {
                 self.horizon = parse_horizon(value)?;
                 *cursor += 1;
             }
+            "--fileset" => {
+                let expr_raw = options
+                    .get(*cursor)
+                    .ok_or("--fileset requires an expression")?;
+                self.fileset = Some(
+                    fg_algorithms::query::FilesetExpr::parse(expr_raw)
+                        .map_err(|err| err.to_string())?,
+                );
+                *cursor += 1;
+            }
             other => self.apply_prefixed_log_option(other, pathspecs)?,
         }
         Ok(())
@@ -485,6 +571,10 @@ impl LogRequest {
                 .map_err(|parse_err| format!("{other} requires a count: {parse_err}"))?;
         } else if let Some(rest) = other.strip_prefix("--horizon=") {
             self.horizon = parse_horizon(rest)?;
+        } else if let Some(rest) = other.strip_prefix("--fileset=") {
+            self.fileset = Some(
+                fg_algorithms::query::FilesetExpr::parse(rest).map_err(|err| err.to_string())?,
+            );
         } else if let Some(rest) = other.strip_prefix("--format=") {
             self.format = Some(rest.to_string());
         } else if let Some(rest) = other.strip_prefix("--pretty=") {
@@ -628,13 +718,8 @@ fn parse_show_args(args: &[String]) -> ShowRequest {
                 context = other[2..].parse().unwrap_or(3);
             }
 
-            other if other.starts_with('-') => {
-                reject(
-                    CliTag::ERROR,
-                    format!("show does not support the flag '{other}'"),
-                );
-            }
-            other => revision = other.to_string(),
+            other if other.starts_with('-') => reject_unsupported_show_flag(other),
+            other => set_show_revision(&mut revision, other),
         }
     }
     ShowRequest {
@@ -642,6 +727,19 @@ fn parse_show_args(args: &[String]) -> ShowRequest {
         part,
         context,
     }
+}
+
+#[cold]
+fn reject_unsupported_show_flag(other: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("show does not support the flag '{other}'"),
+    );
+}
+
+fn set_show_revision(slot: &mut String, rev: &str) {
+    slot.clear();
+    slot.push_str(rev);
 }
 
 fn try_show_blob_spec(view: &RepoView, revision: &str) -> bool {

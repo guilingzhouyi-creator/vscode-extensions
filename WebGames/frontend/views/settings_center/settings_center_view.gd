@@ -120,11 +120,28 @@ func apply_resolution_with_countdown(resolution: String) -> void:
 	if _tabs != null:
 		_tabs.start_revert_countdown()
 
+## 返回当前活跃会话认证凭据，防止以空串回写设置
+func get_session_credentials() -> Dictionary:
+	var context_map := NavManager.get_instance().get_active_session_context()
+	if str(context_map.get("account_id", "")).is_empty():
+		var active_account := WorldSessionRuntimeService.get_active_account_id()
+		if not active_account.is_empty():
+			context_map["account_id"] = active_account
+	if str(context_map.get("token", "")).is_empty():
+		var active_token := WorldSessionRuntimeService.get_active_session_token()
+		if not active_token.is_empty():
+			context_map["token"] = active_token
+	return context_map
+
 ## 确认分辨率变更并终止回滚倒计时
 func confirm_resolution_change() -> void:
 	is_in_resolution_revert_countdown = false
-	ServiceLocator.get_instance().game_settings().confirm_resolution_async("", "", func(_confirm_reply: Dictionary) -> void:
-		pass
+	var credentials := get_session_credentials()
+	ServiceLocator.get_instance().game_settings().confirm_resolution_async(
+		str(credentials.get("account_id", "")),
+		str(credentials.get("token", "")),
+		func(_confirm_reply: Dictionary) -> void:
+			pass
 	)
 	if _tabs != null:
 		_tabs.on_confirm_resolution_pressed()
@@ -133,8 +150,13 @@ func confirm_resolution_change() -> void:
 func switch_locale(locale: String) -> void:
 	selected_locale = locale
 	UIIntermediary.switch_locale(locale)
-	ServiceLocator.get_instance().game_settings().apply_settings_async("", "", {"locale": locale}, func(_apply_reply: Dictionary) -> void:
-		pass
+	var credentials := get_session_credentials()
+	ServiceLocator.get_instance().game_settings().apply_settings_async(
+		str(credentials.get("account_id", "")),
+		str(credentials.get("token", "")),
+		{"locale": locale},
+		func(_apply_reply: Dictionary) -> void:
+			pass
 	)
 
 # ==============================================================================
@@ -147,11 +169,15 @@ func _ready() -> void:
 
 	_apply_theme()
 	_init_all_text()
-	ServiceLocator.get_instance().game_settings().get_settings_async("", "", func(settings_reply: Dictionary) -> void:
-		var data_map: Dictionary = settings_reply.get("data", {}) as Dictionary
-		var settings_map: Dictionary = data_map.get("settings", {}) as Dictionary
-		if bool(settings_reply.get("success", false)) and not settings_map.is_empty():
-			apply_snapshot(settings_map)
+	var credentials := get_session_credentials()
+	ServiceLocator.get_instance().game_settings().get_settings_async(
+		str(credentials.get("account_id", "")),
+		str(credentials.get("token", "")),
+		func(settings_reply: Dictionary) -> void:
+			var data_map: Dictionary = settings_reply.get("data", {}) as Dictionary
+			var settings_map: Dictionary = data_map.get("settings", {}) as Dictionary
+			if bool(settings_reply.get("success", false)) and not settings_map.is_empty():
+				apply_snapshot(settings_map)
 	)
 	_tabs.init_audio_tab()
 	_tabs.init_graphics_tab()

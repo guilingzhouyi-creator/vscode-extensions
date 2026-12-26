@@ -57,11 +57,13 @@ DOMAIN_COUNT_PATTERNS = (
 )
 
 CONFIG_CALL_RE = re.compile(
-  r'GameConfig\.(?:get_string|get_int|get_float|get_bool|get_dict|get_array|get_value|has)\s*\(\s*"([^"]+)"\s*,\s*"([^"]*)"'
+  r'GameConfig\.(?:get_string|get_int|get_float|get_bool|get_dict|get_array|get_value|has)\s*\(\s*(?:"([^"]+)"|(GameConfigTables\.[A-Z0-9_]+))\s*,\s*"([^"]*)"'
 )
 TOKEN_RE = re.compile(r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|#[^\r\n]*)')
 RANDOM_CALL_RE = re.compile(r"\b(randf|randi|randomize)\s*\(")
 RE_DOMAIN_LITERAL = re.compile(r'"(domains\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)"')
+RE_TABLE_CONST = re.compile(r"\bGameConfigTables\.([A-Z0-9_]+)\b")
+TABLES_CONTRACT_FILE = ROOT / "backend" / "contracts" / "constants" / "game_config_tables.gd"
 
 
 def strip_comments(source: str) -> str:
@@ -120,6 +122,15 @@ class ArchitectureAuditContext:
     self.gd_sources: dict[Path, tuple[str, str]] = {}
     self.domain_gd_files: dict[str, list[Path]] = {}
     self.table_key_cache: dict[str, dict[str, bool] | None] = {}
+    self.table_const_map: dict[str, str] = {}
+
+  def _load_table_constants(self) -> None:
+    if not TABLES_CONTRACT_FILE.exists():
+      return
+    for line in TABLES_CONTRACT_FILE.read_text(encoding="utf-8").splitlines():
+      m = re.match(r'^const\s+([A-Z0-9_]+)\s*:\s*String\s*=\s*"([^"]+)"', line.strip())
+      if m:
+        self.table_const_map[m.group(1)] = m.group(2)
 
   def _load_manifest_config(self) -> None:
     if MANIFEST_FILE.exists():
@@ -183,6 +194,7 @@ class ArchitectureAuditContext:
     self._load_manifest_config()
     self._load_cross_cutting_suites()
     self._load_router_tables()
+    self._load_table_constants()
     self._index_backend_files()
     self._index_frontend_files()
 
@@ -339,6 +351,10 @@ def _check_domain_code_literals(eid: str, ctx: ArchitectureAuditContext, violati
     _, code = ctx.gd_sources[gd_file]
     for m in RE_DOMAIN_LITERAL.finditer(code):
       scanned_literals.add(m.group(1))
+    for mc in RE_TABLE_CONST.finditer(code):
+      resolved = ctx.table_const_map.get(mc.group(1), "")
+      if resolved.startswith("domains."):
+        scanned_literals.add(resolved)
 
   for table in sorted(scanned_literals):
     exists = ctx.table_file_exists(table) or len(ctx.get_subtables_for_domain(table)) > 0
@@ -511,10 +527,16 @@ def _validate_gd_config_calls(
   rel_gd = "res://" + gd_file.relative_to(ctx.root).as_posix()
   checked = 0
   for m in CONFIG_CALL_RE.finditer(source):
-    key = m.group(2)
+    key = m.group(3)
     if is_dynamic_key(key):
       continue
-    table = m.group(1)
+    if m.group(1):
+      table = m.group(1)
+    else:
+      const_name = m.group(2).split(".", 1)[1]
+      table = ctx.table_const_map.get(const_name, "")
+      if not table:
+        continue
     checked += 1
     line = source[:m.start()].count("\n") + 1
     keys = ctx.get_table_keys(table)
@@ -626,7 +648,7 @@ def check_tc_arch_07(ctx: ArchitectureAuditContext) -> dict[str, Any]:
     if "rank_to_band(rank: int, registry: MagicTierRegistry = null)" in b_code:
       violations.append("magic_rank_band_resolver.gd: rank_to_band 必须移除 = null")
 
-  envelope_path = ctx.root / "backend/domains/world_state/dto/unified_response_envelope_dto.gd"
+  envelope_path = ctx.root / "backend/contracts/envelopes/unified_response_envelope_dto.gd"
   if envelope_path.exists():
     _, envelope_code = ctx.gd_sources.get(envelope_path, ("", ""))
     for retired_field in ("is_success", "\"payload\""):

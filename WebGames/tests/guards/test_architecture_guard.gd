@@ -2,8 +2,11 @@
 # 模块归属: 测试体系 (Tests · Architecture & Robustness Guards)
 # 文件路径: res://tests/guards/test_architecture_guard.gd
 # 架构定位: Static Guard & Architecture Verification Suite
-# 依赖与触发: 触发方: TestRegistry / audit-arch | 上游: backend/, frontend/, config/ | 下游: audit_arch / tests/reports/
-# 职责说明: 以 config/infrastructure/domains.json 为唯一事实来源，校验「领域目录 / 配置表 / 测试注册 / 确定性约定 / 文档计数 / 配置键存在性」六方一致。新增领域若漏建配置 表、漏注册测试套件、漏同步文档计数，或代码读取了表里不存在的键，本套件会立即 变红，杜绝静默通过。 设计约束（务必遵守）: 1. 所有期望值均从磁盘推导，禁止写死领域总数 / 断言总数等易变数字。 2. 断言失败时输出完整违规清单，便于一次定位全部缺口。
+# 依赖与触发: 触发方: TestRegistry / audit-arch | 上游: backend/, frontend/, config/ | 下游: audit_arch /
+# tests/reports/
+# 职责说明: 以 config/infrastructure/domains.json 为唯一事实来源，校验「领域目录 / 配置表 / 测试注册 / 确定性约定 / 文档计数 /
+# 配置键存在性」六方一致。新增领域若漏建配置 表、漏注册测试套件、漏同步文档计数，或代码读取了表里不存在的键，本套件会立即 变红，杜绝静默通过。 设计约束（务必遵守）: 1.
+# 所有期望值均从磁盘推导，禁止写死领域总数 / 断言总数等易变数字。 2. 断言失败时输出完整违规清单，便于一次定位全部缺口。
 # 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：架构护栏 (Architecture Guard)
 # ==============================================================================
 
@@ -96,6 +99,8 @@ const CROSS_CUTTING_SUITES: Array[String] = [
 	"res://tests/unit/infrastructure/test_asset_path_resolver.gd",
 	"res://tests/integration/pipelines/test_full_lifecycle_chain_and_esc_flow_pipeline.gd",
 	"res://tests/integration/pipelines/test_full_chain_backend_protocol_and_lifecycle_pipeline.gd",
+	"res://tests/integration/pipelines/test_full_chain_extended_closure_pipeline.gd",
+	"res://tests/integration/pipelines/test_session_scoped_save_pipeline.gd",
 	"res://tests/integration/pipelines/test_account_registration_and_real_reload_pipeline.gd",
 	"res://tests/integration/pipelines/test_client_protocol_space_and_boundary_pipeline.gd",
 	"res://tests/integration/pipelines/test_tier3_content_override_pipeline.gd",
@@ -108,7 +113,11 @@ const CROSS_CUTTING_SUITES: Array[String] = [
 	"res://tests/integration/pipelines/test_neutrality_sdk_and_gates_pipeline.gd",
 	"res://tests/integration/pipelines/test_real_cold_start_bootstrap_pipeline.gd",
 	"res://tests/integration/pipelines/test_kmod_audio_media_and_tier3_pipeline.gd",
-	"res://tests/integration/pipelines/test_companion_ipc_and_hot_reload_pipeline.gd"
+	"res://tests/integration/pipelines/test_companion_ipc_and_hot_reload_pipeline.gd",
+	"res://tests/unit/infrastructure/test_backend_contracts_catalog.gd",
+	"res://tests/unit/infrastructure/test_backend_i18n_error_placeholder_closure.gd",
+	"res://tests/integration/pipelines/test_full_frontend_lifecycle_closure.gd",
+	"res://tests/guards/test_frontend_presentation_purity.gd"
 ]
 
 ## 唯一允许出现全局随机字面调用的实现文件（内部为配置驱动的 LCG）
@@ -123,7 +132,9 @@ const IDENT_CHARS: String = "._0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM
 ## 配置键引用扫描：GameConfig.<getter>("表名", "键路径", ...) 的双字面量形式。
 ## 只匹配两个参数都是字符串字面量的调用——任一侧是变量/拼接表达式时静态不可推导，
 ## 正则天然不命中（拼接常量前缀如 "rates/" + metal 会命中前半段，由 _is_dynamic_key 剔除）。
-const CONFIG_CALL_RE: String = "GameConfig\\.(?:get_string|get_int|get_float|get_bool|get_dict|get_array|get_value|has)\\s*\\(\\s*\"([^\"]+)\"\\s*,\\s*\"([^\"]*)\""
+const CONFIG_CALL_RE: String = "GameConfig\\.(?:get_string|get_int|get_float|get_bool|get_dict|get_array|get_value|has)\\s*\\(\\s*(?:\"([^\"]+)\"|(GameConfigTables\\.[A-Z0-9_]+))\\s*,\\s*\"([^\"]*)\""
+const TABLES_CONTRACT_FILE: String = "res://backend/contracts/constants/game_config_tables.gd"
+static var _table_const_cache: Dictionary = {}
 
 ## 文档领域计数的校验位置：匹配到的每个数字都必须等于清单条目数
 const DOC_FILES: Array[String] = ["res://README.md", "res://config/README.md"]
@@ -151,8 +162,8 @@ static func run_all_tests() -> Dictionary:
 	results.append(test_account_slot_binding_solver_no_gameloop_stack())
 
 	var all_passed := true
-	for r in results:
-		if not r.get("passed", false):
+	for case_outcome in results:
+		if not case_outcome.get("passed", false):
 			all_passed = false
 			break
 	return {
@@ -178,24 +189,24 @@ static func test_domain_dir_matches_manifest(manifest: Array) -> Dictionary:
 	var manifest_ids: Array[String] = []
 	var duplicates: Array[String] = []
 	for entry in manifest:
-		var id := _entry_str(entry, "id")
-		if id.is_empty():
+		var identifier_key := _entry_str(entry, "id")
+		if identifier_key.is_empty():
 			violations.append("清单存在缺失 id 的条目")
 			continue
-		if manifest_ids.has(id):
-			duplicates.append(id)
+		if manifest_ids.has(identifier_key):
+			duplicates.append(identifier_key)
 		else:
-			manifest_ids.append(id)
+			manifest_ids.append(identifier_key)
 	manifest_ids.sort()
 
 	# 反向差集：磁盘有、清单无 -> 新增领域未登记
-	for id in disk_ids:
-		if not manifest_ids.has(id):
-			violations.append("目录存在但清单未登记: backend/domains/%s" % id)
+	for next_identifier_key in disk_ids:
+		if not manifest_ids.has(next_identifier_key):
+			violations.append("目录存在但清单未登记: backend/domains/%s" % next_identifier_key)
 	# 正向差集：清单有、磁盘无 -> 领域已删除但清单未清理
-	for id in manifest_ids:
-		if not disk_ids.has(id):
-			violations.append("清单已登记但目录缺失: backend/domains/%s" % id)
+	for alt_identifier_key in manifest_ids:
+		if not disk_ids.has(alt_identifier_key):
+			violations.append("清单已登记但目录缺失: backend/domains/%s" % alt_identifier_key)
 	# 清单自洽：id 唯一 + depends_on 引用完整
 	for dup in duplicates:
 		violations.append("清单 id 重复: " + dup)
@@ -218,30 +229,30 @@ static func test_config_tables_exist(manifest: Array) -> Dictionary:
 		return _result("TC-ARCH-02: 配置表与文案表齐备且代码字面量全部落地", violations)
 
 	for entry in manifest:
-		var id := _entry_str(entry, "id")
+		var identifier_key := _entry_str(entry, "id")
 		var config_table := _entry_str(entry, "config")
 		var narrative_table := _entry_str(entry, "narrative")
 
 		var sub_tables := _entry_array(entry, "sub_tables")
 		if config_table.is_empty():
-			violations.append("%s: 清单缺少 config 表名" % id)
+			violations.append("%s: 清单缺少 config 表名" % identifier_key)
 		elif not sub_tables.is_empty():
 			for sub in sub_tables:
 				if not _table_file_exists(sub):
-					violations.append("%s: 子配置表缺失 %s -> %s" % [id, sub, _table_path(sub)])
+					violations.append("%s: 子配置表缺失 %s -> %s" % [identifier_key, sub, _table_path(sub)])
 		elif not _table_file_exists(config_table):
-			violations.append("%s: 配置表缺失 %s -> %s" % [id, config_table, _table_path(config_table)])
+			violations.append("%s: 配置表缺失 %s -> %s" % [identifier_key, config_table, _table_path(config_table)])
 
 		if narrative_table.is_empty():
-			violations.append("%s: 清单缺少 narrative 表名" % id)
+			violations.append("%s: 清单缺少 narrative 表名" % identifier_key)
 		elif not _table_file_exists(narrative_table):
-			violations.append("%s: 文案表缺失 %s -> %s" % [id, narrative_table, _table_path(narrative_table)])
+			violations.append("%s: 文案表缺失 %s -> %s" % [identifier_key, narrative_table, _table_path(narrative_table)])
 
 		# 扫描本领域全部 .gd，抽取 "domains.<x>" 字面量并断言对应表存在
-		for table in _scan_domain_config_literals(id):
+		for table in _scan_domain_config_literals(identifier_key):
 			var exists: bool = _table_file_exists(table) or (ConfigRouterEngine.get_subtables_for_domain(table).size() > 0)
 			if not exists:
-				violations.append("%s: 代码引用了不存在的配置表 %s -> %s" % [id, table, _table_path(table)])
+				violations.append("%s: 代码引用了不存在的配置表 %s -> %s" % [identifier_key, table, _table_path(table)])
 
 	return _result("TC-ARCH-02: 配置表与文案表齐备且代码字面量全部落地", violations)
 
@@ -265,32 +276,32 @@ static func test_registration_complete(manifest: Array) -> Dictionary:
 	var registry_body := registry_text.substr(body_start) if body_start >= 0 else ""
 
 	for entry in manifest:
-		var id := _entry_str(entry, "id")
+		var identifier_key := _entry_str(entry, "id")
 		var test_path := _entry_str(entry, "test")
 		var symbol := _entry_str(entry, "test_symbol")
 
 		if test_path.is_empty() or symbol.is_empty():
-			violations.append("%s: 清单缺少 test 或 test_symbol" % id)
+			violations.append("%s: 清单缺少 test 或 test_symbol" % identifier_key)
 			continue
 		if not FileAccess.file_exists(test_path):
-			violations.append("%s: 测试文件缺失: %s" % [id, test_path])
+			violations.append("%s: 测试文件缺失: %s" % [identifier_key, test_path])
 			continue
 		if registry_text.find("preload(\"%s\")" % test_path) < 0:
-			violations.append("%s: 测试文件未在注册表 preload: %s" % [id, test_path])
+			violations.append("%s: 测试文件未在注册表 preload: %s" % [identifier_key, test_path])
 		if body_start >= 0 and not _contains_symbol(registry_body, symbol):
-			violations.append("%s: 测试符号 %s 未出现在 get_all_test_classes()" % [id, symbol])
+			violations.append("%s: 测试符号 %s 未出现在 get_all_test_classes()" % [identifier_key, symbol])
 
 	# 校验横切测试套件在注册表中全部 preload 登记
 	for cc_path in CROSS_CUTTING_SUITES:
 		if registry_text.find("preload(\"%s\")" % cc_path) < 0:
 			violations.append("横切测试套件未在注册表 preload: %s" % cc_path)
 
-	var cross_cutting_cnt := CROSS_CUTTING_SUITES.size()
-	var expected := manifest.size() + cross_cutting_cnt
+	var cross_cutting_count := CROSS_CUTTING_SUITES.size()
+	var expected := manifest.size() + cross_cutting_count
 	var actual := TestRegistry.get_all_test_classes().size()
 	if actual != expected:
 		violations.append("注册表条目数不匹配: 期望 %d（清单 %d + 横切 %d），实际 %d" % [
-			expected, manifest.size(), cross_cutting_cnt, actual
+			expected, manifest.size(), cross_cutting_count, actual
 		])
 
 	return _result("TC-ARCH-03: 测试套件注册完整且注册表条目数自洽", violations)
@@ -307,8 +318,8 @@ static func test_no_global_random_calls() -> Dictionary:
 			continue
 		scanned += 1
 		var source := FileAccess.get_file_as_string(file_path)
-		for fn_name in _find_bare_random_calls(source):
-			violations.append("%s: 禁用全局随机调用 %s()，请改用 DeterministicRNG" % [file_path, fn_name])
+		for callable_name in _find_bare_random_calls(source):
+			violations.append("%s: 禁用全局随机调用 %s()，请改用 DeterministicRNG" % [file_path, callable_name])
 	if scanned == 0:
 		violations.append("未扫描到任何后端脚本: " + BACKEND_DIR)
 
@@ -332,13 +343,13 @@ static func test_doc_domain_count(manifest: Array) -> Dictionary:
 		var text := FileAccess.get_file_as_string(doc)
 		var matched := 0
 		for pattern in DOMAIN_COUNT_PATTERNS:
-			var re := RegEx.create_from_string(pattern)
-			for m in re.search_all(text):
+			var compiled_regex := RegEx.create_from_string(pattern)
+			for matched_entry in compiled_regex.search_all(text):
 				matched += 1
-				var found := m.get_string(1).to_int()
+				var found := matched_entry.get_string(1).to_int()
 				if found != expected:
 					violations.append("%s: 领域计数 %d 与清单条目数 %d 不一致（片段「%s」）" % [
-						doc, found, expected, m.get_string(0).strip_edges()
+						doc, found, expected, matched_entry.get_string(0).strip_edges()
 					])
 		if matched == 0:
 			violations.append("%s: 未找到任何领域计数标记，文档已与清单脱钩" % doc)
@@ -358,35 +369,57 @@ static func test_config_keys_exist(manifest: Array) -> Dictionary:
 		violations.append("领域清单为空或解析失败: " + MANIFEST_FILE)
 		return _result("TC-ARCH-06: 代码读取的配置键在表中真实存在", violations)
 
-	var re := RegEx.create_from_string(CONFIG_CALL_RE)
+	var compiled_regex := RegEx.create_from_string(CONFIG_CALL_RE)
 	var checked := 0
 	for entry in manifest:
 		var domain_id := _entry_str(entry, "id")
-		checked += _scan_config_keys_in_files(domain_id, _collect_gd_files(DOMAINS_DIR.path_join(domain_id)), re, violations)
-	checked += _scan_config_keys_in_files("infrastructure", _collect_gd_files(INFRA_DIR), re, violations)
-	checked += _scan_config_keys_in_files("frontend", _collect_gd_files(FRONTEND_DIR), re, violations)
+		checked += _scan_config_keys_in_files(domain_id, _collect_gd_files(DOMAINS_DIR.path_join(domain_id)), compiled_regex, violations)
+	checked += _scan_config_keys_in_files("infrastructure", _collect_gd_files(INFRA_DIR), compiled_regex, violations)
+	checked += _scan_config_keys_in_files("frontend", _collect_gd_files(FRONTEND_DIR), compiled_regex, violations)
 	if checked == 0:
 		violations.append("未扫描到任何静态配置键引用: " + DOMAINS_DIR)
 
 	return _result("TC-ARCH-06: 代码读取的配置键在表中真实存在", violations)
 
 
+static func _get_table_const_map() -> Dictionary:
+	if not _table_const_cache.is_empty():
+		return _table_const_cache
+	if not FileAccess.file_exists(TABLES_CONTRACT_FILE):
+		return _table_const_cache
+	var const_re := RegEx.create_from_string("^const\\s+([A-Z0-9_]+)\\s*:\\s*String\\s*=\\s*\"([^\"]+)\"")
+	for raw_line in FileAccess.get_file_as_string(TABLES_CONTRACT_FILE).split("\n"):
+		var matched_entry := const_re.search(raw_line.strip_edges())
+		if matched_entry != null:
+			_table_const_cache[matched_entry.get_string(1)] = matched_entry.get_string(2)
+	return _table_const_cache
+
+
 static func _scan_config_keys_in_files(
 	scope_label: String,
 	files: Array[String],
-	re: RegEx,
+	compiled_regex: RegEx,
 	violations: Array[String],
 ) -> int:
+	var table_const_map := _get_table_const_map()
 	var checked := 0
 	for file_path in files:
 		var source := _strip_comments(FileAccess.get_file_as_string(file_path))
-		for m in re.search_all(source):
-			var table := m.get_string(1)
-			var key := m.get_string(2)
+		for regex_match in compiled_regex.search_all(source):
+			var literal_table := regex_match.get_string(1)
+			var const_expr := regex_match.get_string(2)
+			var table := literal_table
+			if table.is_empty() and not const_expr.is_empty():
+				var parts := const_expr.split(".")
+				if parts.size() == 2:
+					table = String(table_const_map.get(parts[1], ""))
+			if table.is_empty():
+				continue
+			var key := regex_match.get_string(3)
 			if _is_dynamic_key(key):
 				continue
 			checked += 1
-			var line := _line_of_offset(source, m.get_start())
+			var line := _line_of_offset(source, regex_match.get_start())
 			var keys: Variant = _table_keys(table)
 			if not keys is Dictionary:
 				_append_unique(violations, "%s: 配置表缺失或解析失败 %s -> %s（引用处 %s:%d）" % [
@@ -436,6 +469,7 @@ const RETIRED_COMPAT_SYMBOLS: Array[String] = [
 	"\"is_safe\"",
 ]
 
+## 执行测试断言：test_compatibility_retirement_backend_clean
 static func test_compatibility_retirement_backend_clean() -> Dictionary:
 	var violations: Array[String] = []
 
@@ -452,8 +486,8 @@ static func test_compatibility_retirement_backend_clean() -> Dictionary:
 		violations.append("backend/domains/world_state/dto/hud_status_snapshot_dto.gd 必须彻底删除")
 
 	# 3. 断言 domains.json 零 legacy_test_path 死字段残留
-	var domains_json_str := FileAccess.get_file_as_string(MANIFEST_FILE)
-	if domains_json_str.contains("legacy_test_path"):
+	var domains_json_string := FileAccess.get_file_as_string(MANIFEST_FILE)
+	if domains_json_string.contains("legacy_test_path"):
 		violations.append("domains.json 严禁残留 legacy_test_path 字段")
 
 	# 4. 断言 backend/ 与 frontend/ 全域零已退役兼容符号引用（去注释单源扫描）
@@ -474,7 +508,7 @@ static func test_compatibility_retirement_backend_clean() -> Dictionary:
 		violations.append("magic_rank_band_resolver.gd: rank_to_band 必须移除 = null")
 
 	# 6. 断言统一响应信封 DTO 零 is_success / "payload" 兼容别名残留
-	var envelope_code := _strip_comments(FileAccess.get_file_as_string("res://backend/domains/world_state/dto/unified_response_envelope_dto.gd"))
+	var envelope_code := _strip_comments(FileAccess.get_file_as_string("res://backend/contracts/envelopes/unified_response_envelope_dto.gd"))
 	for retired_field in ["is_success", "\"payload\""]:
 		if envelope_code.contains(retired_field):
 			violations.append("unified_response_envelope_dto.gd: 严禁残留已退役响应信封别名 %s" % retired_field)
@@ -517,9 +551,9 @@ static func test_account_slot_binding_solver_no_gameloop_stack() -> Dictionary:
 # ------------------------------------------------------------------------------
 
 ## 去重追加：同一缺口只报一次，避免同一处问题在多行引用时刷屏
-static func _append_unique(violations: Array[String], msg: String) -> void:
-	if not violations.has(msg):
-		violations.append(msg)
+static func _append_unique(violations: Array[String], message_text: String) -> void:
+	if not violations.has(message_text):
+		violations.append(message_text)
 
 
 ## 字符偏移 -> 行号（1 基），用于把违规定位到具体代码行
@@ -564,25 +598,25 @@ static func _table_keys(table_name: String) -> Variant:
 			for sub in subtables:
 				var sub_keys: Variant = _table_keys(String(sub))
 				if sub_keys is Dictionary:
-					for k in sub_keys:
-						flat_merged[k] = true
+					for entry_key in sub_keys:
+						flat_merged[entry_key] = true
 			keys = flat_merged
 	_table_key_cache[table_name] = keys
 	return keys
 
 
 ## 递归摊平：前缀路径本身也算一个合法键（get_dict(t, "cdkeys") 取的就是中间节点）
-static func _flatten_keys(data: Variant, prefix: String, out: Dictionary) -> void:
+static func _flatten_keys(payload_map: Variant, prefix: String, out: Dictionary) -> void:
 	if prefix != "":
 		out[prefix] = true
-	if data is Dictionary:
-		var d := data as Dictionary
-		for k in d:
-			_flatten_keys(d[k], _join_key_path(prefix, String(k)), out)
-	elif data is Array:
-		var a := data as Array
-		for i in a.size():
-			_flatten_keys(a[i], _join_key_path(prefix, str(i)), out)
+	if payload_map is Dictionary:
+		var entry_map := payload_map as Dictionary
+		for entry_key in entry_map:
+			_flatten_keys(entry_map[entry_key], _join_key_path(prefix, String(entry_key)), out)
+	elif payload_map is Array:
+		var first_operand := payload_map as Array
+		for slot_index in first_operand.size():
+			_flatten_keys(first_operand[slot_index], _join_key_path(prefix, str(slot_index)), out)
 
 
 static func _join_key_path(prefix: String, segment: String) -> String:
@@ -599,21 +633,21 @@ static func _load_manifest() -> Array:
 		push_warning("TestArchitectureGuard: 领域清单不存在: %s" % MANIFEST_FILE)
 		return []
 	var json := JSON.new()
-	var err := json.parse(FileAccess.get_file_as_string(MANIFEST_FILE))
-	if err != OK:
+	var error_code_value := json.parse(FileAccess.get_file_as_string(MANIFEST_FILE))
+	if error_code_value != OK:
 		push_warning("TestArchitectureGuard: 领域清单解析失败: %s (行 %d)" % [
 			json.get_error_message(), json.get_error_line()
 		])
 		return []
-	var data: Variant = json.get_data()
-	if not data is Dictionary:
+	var payload_map: Variant = json.get_data()
+	if not payload_map is Dictionary:
 		push_warning("TestArchitectureGuard: 领域清单顶层必须是 JSON 对象")
 		return []
-	var list: Variant = (data as Dictionary).get(MANIFEST_ROOT_KEY, [])
-	if not list is Array:
+	var local_entry: Variant = (payload_map as Dictionary).get(MANIFEST_ROOT_KEY, [])
+	if not local_entry is Array:
 		push_warning("TestArchitectureGuard: 领域清单 %s 键必须是数组" % MANIFEST_ROOT_KEY)
 		return []
-	return list as Array
+	return local_entry as Array
 
 
 ## 读取清单条目的字符串字段
@@ -630,23 +664,23 @@ static func _entry_array(entry: Variant, key: String) -> Array[String]:
 		return out
 	var raw: Variant = (entry as Dictionary).get(key, [])
 	if raw is Array:
-		for item in raw as Array:
-			out.append(String(item))
+		for entry_item in raw as Array:
+			out.append(String(entry_item))
 	return out
 
 
 ## 列出 backend/domains/ 下的全部目录名（headless 下 DirAccess 可用）
 static func _list_domain_dirs() -> Array[String]:
 	var out: Array[String] = []
-	var dir := DirAccess.open(DOMAINS_DIR)
-	if dir == null:
+	var directory_handle := DirAccess.open(DOMAINS_DIR)
+	if directory_handle == null:
 		push_warning("TestArchitectureGuard: 无法打开领域目录: %s" % DOMAINS_DIR)
 		return out
-	for sub in dir.get_directories():
-		var s := String(sub)
-		if s == "contract_registry" or s == "lifecycle" or s == "version_governance":
+	for sub in directory_handle.get_directories():
+		var text_sample := String(sub)
+		if text_sample == "contract_registry" or text_sample == "lifecycle" or text_sample == "version_governance":
 			continue # 基础设施目录豁免（与 domains.json _meta.infra_dirs_exempt 真源一致）：契约注册表、生命周期治理与版本治理为全域基础设施目录，非单一业务领域
-		out.append(s)
+		out.append(text_sample)
 	out.sort()
 	return out
 
@@ -654,13 +688,13 @@ static func _list_domain_dirs() -> Array[String]:
 ## 递归收集目录下全部 .gd 脚本
 static func _collect_gd_files(root: String) -> Array[String]:
 	var out: Array[String] = []
-	var dir := DirAccess.open(root)
-	if dir == null:
+	var directory_handle := DirAccess.open(root)
+	if directory_handle == null:
 		return out
-	for file_name in dir.get_files():
+	for file_name in directory_handle.get_files():
 		if String(file_name).ends_with(".gd"):
 			out.append(root.path_join(String(file_name)))
-	for sub in dir.get_directories():
+	for sub in directory_handle.get_directories():
 		out.append_array(_collect_gd_files(root.path_join(String(sub))))
 	return out
 
@@ -683,35 +717,41 @@ static func _table_file_exists(table_name: String) -> bool:
 ## 一起扫描会产生误报；而字符串内的字面量可能是动态表名拼接，必须保留。
 static func _scan_domain_config_literals(domain_id: String) -> Array[String]:
 	var out: Array[String] = []
-	var re := RegEx.create_from_string("\"(domains\\.[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*)\"")
+	var compiled_regex := RegEx.create_from_string("\"(domains\\.[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*)\"")
+	var const_re := RegEx.create_from_string("\\bGameConfigTables\\.([A-Z0-9_]+)\\b")
+	var table_const_map := _get_table_const_map()
 	for file_path in _collect_gd_files(DOMAINS_DIR.path_join(domain_id)):
 		var source := _strip_comments(FileAccess.get_file_as_string(file_path))
-		for m in re.search_all(source):
-			var table := m.get_string(1)
+		for matched_entry in compiled_regex.search_all(source):
+			var table := matched_entry.get_string(1)
 			if not out.has(table):
 				out.append(table)
+		for regex_capture in const_re.search_all(source):
+			var resolved := String(table_const_map.get(regex_capture.get_string(1), ""))
+			if resolved.begins_with("domains.") and not out.has(resolved):
+				out.append(resolved)
 	out.sort()
 	return out
 
 
 ## 在文本中按标识符边界查找符号（避免 TestXxx 被更长符号误命中）
 static func _contains_symbol(text: String, symbol: String) -> bool:
-	var re := RegEx.create_from_string("\\b%s\\b" % symbol)
-	return re.search(text) != null
+	var compiled_regex := RegEx.create_from_string("\\b%s\\b" % symbol)
+	return compiled_regex.search(text) != null
 
 
 ## 查出源码中的裸随机调用（已剔除注释与字符串，排除实例方法调用）
 static func _find_bare_random_calls(source: String) -> Array[String]:
 	var code := _strip_non_code(source)
 	var hits: Array[String] = []
-	for fn_name in FORBIDDEN_RANDOM_CALLS:
-		var re := RegEx.create_from_string("\\b%s\\s*\\(" % fn_name)
-		for m in re.search_all(code):
-			var start: int = m.get_start()
+	for callable_name in FORBIDDEN_RANDOM_CALLS:
+		var compiled_regex := RegEx.create_from_string("\\b%s\\s*\\(" % callable_name)
+		for matched_entry in compiled_regex.search_all(code):
+			var start: int = matched_entry.get_start()
 			if start > 0 and IDENT_CHARS.find(code.substr(start - 1, 1)) >= 0:
 				continue  # rng.randf() / my_randf() 之类，非全局裸调用
-			if not hits.has(fn_name):
-				hits.append(fn_name)
+			if not hits.has(callable_name):
+				hits.append(callable_name)
 	return hits
 
 
@@ -728,21 +768,21 @@ static func _strip_comments(source: String) -> String:
 
 
 ## 转义字符安全跳过辅助函数
-static func _skip_string_escape(buf: PackedByteArray, i: int, n: int, blank_strings: bool) -> int:
-	if i + 1 < n:
+static func _skip_string_escape(buffer_array: PackedByteArray, slot_index: int, node_entry: int, blank_strings: bool) -> int:
+	if slot_index + 1 < node_entry:
 		if blank_strings:
-			buf[i] = 0x20
-			buf[i + 1] = 0x20
-		return i + 2
+			buffer_array[slot_index] = 0x20
+			buffer_array[slot_index + 1] = 0x20
+		return slot_index + 2
 	if blank_strings:
-		buf[i] = 0x20
-	return i + 1
+		buffer_array[slot_index] = 0x20
+	return slot_index + 1
 
 
 ## 条件擦除字符串内字节
-static func _blank_char_if_needed(buf: PackedByteArray, i: int, b: int, blank_strings: bool) -> void:
-	if blank_strings and b != 0x0A:
-		buf[i] = 0x20
+static func _blank_char_if_needed(buffer_array: PackedByteArray, slot_index: int, second_operand: int, blank_strings: bool) -> void:
+	if blank_strings and second_operand != 0x0A:
+		buffer_array[slot_index] = 0x20
 
 
 ## 统一的注释/字符串剥离器。
@@ -751,40 +791,40 @@ static func _blank_char_if_needed(buf: PackedByteArray, i: int, b: int, blank_st
 ##   true  -> 注释与字符串一并清空（用于随机调用扫描，按原文偏移定位）
 ##   false -> 只清空注释，保留字符串内容（用于字面量引用扫描）
 static func _strip_by_mode(source: String, blank_strings: bool) -> String:
-	var buf := source.to_utf8_buffer()
-	var n := buf.size()
-	var i := 0
+	var buffer_array := source.to_utf8_buffer()
+	var node_entry := buffer_array.size()
+	var slot_index := 0
 	var in_line_comment := false
 	var in_string := false
 	var delim := 0
-	while i < n:
-		var b: int = buf[i]
+	while slot_index < node_entry:
+		var second_operand: int = buffer_array[slot_index]
 		if in_line_comment:
-			if b == 0x0A:  # \n
+			if second_operand == 0x0A:  # \n
 				in_line_comment = false
 			else:
-				buf[i] = 0x20
-			i += 1
+				buffer_array[slot_index] = 0x20
+			slot_index += 1
 			continue
 		if in_string:
-			if b == 0x5C:  # 反斜杠转义：连跳两个字节
-				i = _skip_string_escape(buf, i, n, blank_strings)
+			if second_operand == 0x5C:  # 反斜杠转义：连跳两个字节
+				slot_index = _skip_string_escape(buffer_array, slot_index, node_entry, blank_strings)
 				continue
-			if b == delim:
+			if second_operand == delim:
 				in_string = false
-			_blank_char_if_needed(buf, i, b, blank_strings)
-			i += 1
+			_blank_char_if_needed(buffer_array, slot_index, second_operand, blank_strings)
+			slot_index += 1
 			continue
-		if b == 0x23:  # '#' 行注释
+		if second_operand == 0x23:  # '#' 行注释
 			in_line_comment = true
-			buf[i] = 0x20
-			i += 1
+			buffer_array[slot_index] = 0x20
+			slot_index += 1
 			continue
-		if b == 0x22 or b == 0x27:  # '"' 或 "'" 字符串
+		if second_operand == 0x22 or second_operand == 0x27:  # '"' 或 "'" 字符串
 			in_string = true
-			delim = b
-			_blank_char_if_needed(buf, i, b, blank_strings)
-			i += 1
+			delim = second_operand
+			_blank_char_if_needed(buffer_array, slot_index, second_operand, blank_strings)
+			slot_index += 1
 			continue
-		i += 1
-	return buf.get_string_from_utf8()
+		slot_index += 1
+	return buffer_array.get_string_from_utf8()

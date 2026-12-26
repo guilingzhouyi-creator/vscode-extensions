@@ -2,7 +2,8 @@
 # 模块归属: 前端领域边界层 (Frontend · Domain Boundary Services)
 # 文件路径: res://frontend/domain_boundary/services/real_protocol_bridge.gd
 # 架构定位: Domain Boundary Shared Protocol Helper
-# 依赖与触发: 上游: Real*Service 适配器 | 下游: UnifiedProtocolFactory, UnifiedProtocolDispatcher, WorldSessionRuntimeService
+# 依赖与触发: 上游: Real*Service 适配器 | 下游: UnifiedProtocolFactory, UnifiedProtocolDispatcher,
+# WorldSessionRuntimeService
 # 职责说明: 单源收敛人类 UI 统一协议请求信封构造、活跃凭据注入与异步回调分发，消除各服务适配器重复路由样板。
 # 退出语义与设计依据: 卡拉尔领域边界单一路由原则与零逻辑重复规范
 # ==============================================================================

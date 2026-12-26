@@ -119,6 +119,19 @@ const EMPIRICAL_ADMISSION_POLICY = Object.freeze({
     ...DIFF_BOUNDS_CONTRACT.empiricalAdmission,
 });
 
+/** Zero-reference whole-file retirement policy from SSOT contract. */
+const RETIREMENT_POLICY = Object.freeze({
+    enabled: Boolean(DIFF_BOUNDS_CONTRACT.retirementPolicy && DIFF_BOUNDS_CONTRACT.retirementPolicy.enabled),
+    requireWholeFileDeletion: Boolean(
+        !DIFF_BOUNDS_CONTRACT.retirementPolicy ||
+        DIFF_BOUNDS_CONTRACT.retirementPolicy.requireWholeFileDeletion !== false,
+    ),
+    requireZeroLiveReferences: Boolean(
+        !DIFF_BOUNDS_CONTRACT.retirementPolicy ||
+        DIFF_BOUNDS_CONTRACT.retirementPolicy.requireZeroLiveReferences !== false,
+    ),
+});
+
 /**
  * Point above which the payload ratio vouches for the density band.
  *
@@ -292,6 +305,43 @@ function describeBand(band) {
     return parts.join(' / ');
 }
 
+/**
+ * Reports whether a staged source diff is exclusively structured doc-comment backfill (`##`, `///`,
+ * `//!`, `/**`, `"""`) with zero executable or trampoline lines touched and negligible blanks.
+ *
+ * @param metrics - Per-file diff metrics.
+ * @returns True when the file diff qualifies as a pure doc-comment backfill.
+ */
+function isDocCommentBackfillFile(metrics) {
+    if (!metrics || metrics.physAdd <= 0) return false;
+    if ((metrics.elocAdd || 0) !== 0 || (metrics.nonCommentNonBlankAdd || 0) !== 0) return false;
+    if ((metrics.executableDel || 0) !== 0) return false;
+    const blankAdd = metrics.blankAdd || 0;
+    if (blankAdd > Math.max(1, Math.floor(metrics.physAdd * 0.25))) return false;
+    const docAdd = metrics.docCommentAdd || 0;
+    return docAdd > 0 && docAdd >= Math.ceil(metrics.physAdd * 0.5);
+}
+
+/**
+ * Reports whether an entire staged batch is a pure doc-comment backfill with zero executable
+ * additions or deletions and at least half of all added lines serving as docstrings.
+ *
+ * @param fileMetricsList - Per-file diff metrics across the staged batch.
+ * @param totals - Aggregated batch totals.
+ * @returns True when the batch has zero code turnover and qualifies on the doc-comment track.
+ */
+function isPureDocCommentBackfillBatch(fileMetricsList, totals) {
+    if (!Array.isArray(fileMetricsList) || fileMetricsList.length === 0) return false;
+    if (!totals || totals.physAdd <= 0) return false;
+    if ((totals.elocAdd || 0) !== 0 || (totals.elocDel || 0) !== 0) return false;
+    if ((totals.nonCommentNonBlankAdd || 0) !== 0 || (totals.executableDel || 0) !== 0) return false;
+    const docAdd = totals.docCommentAdd || 0;
+    if (docAdd <= 0 || docAdd < Math.ceil(totals.physAdd * 0.5)) return false;
+    const blankAdd = totals.blankAdd || 0;
+    if (blankAdd > Math.max(2, Math.floor(totals.physAdd * 0.25))) return false;
+    return fileMetricsList.every((m) => m.physAdd < DENSITY_MIN_PHYS_ADD || isDocCommentBackfillFile(m));
+}
+
 /** Exported rule identifiers, so the gate never spells them as literals. */
 const DIFF_RULES = Object.freeze({
     bound: RULE_BOUND,
@@ -304,6 +354,7 @@ const DIFF_RULES = Object.freeze({
 module.exports = {
     DIFF_BOUNDS_CONTRACT,
     EMPIRICAL_ADMISSION_POLICY,
+    RETIREMENT_POLICY,
     DIFF_RULES,
     FILE_ADD_BANDS,
     TEST_FILE_ADD_BANDS,
@@ -328,6 +379,8 @@ module.exports = {
     classifyDensity,
     isNonExemptible,
     isTestFilePath,
+    isDocCommentBackfillFile,
+    isPureDocCommentBackfillBatch,
     hasCrossFileRefactorWitness,
     listBands,
     findBandIncoherence,

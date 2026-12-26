@@ -2,83 +2,297 @@
   "engine": "taxis",
   "version": "0.1.0",
   "timestamp_ms": 1700000000000,
+  "profile": "release",
   "metrics": [
     {
       "name": "canonical_tree_diff_streaming",
       "iterations": 500,
-      "total_duration_us": 1771,
-      "avg_latency_ns": 3542,
-      "ops_per_sec": 282262.6171389861
+      "total_duration_us": 836,
+      "avg_latency_ns": 1672,
+      "ops_per_sec": 598014.5915560339,
+      "sample_count": 5,
+      "observed_min_ns": 1672,
+      "observed_max_ns": 2392
     },
     {
       "name": "myers_diff_swar_tokens",
       "iterations": 500,
-      "total_duration_us": 3401,
-      "avg_latency_ns": 6803,
-      "ops_per_sec": 146989.65192850423
+      "total_duration_us": 744,
+      "avg_latency_ns": 1488,
+      "ops_per_sec": 671952.694530305,
+      "sample_count": 5,
+      "observed_min_ns": 1488,
+      "observed_max_ns": 2238
     },
     {
       "name": "dag_generation_cutoff_o1",
       "iterations": 2500,
-      "total_duration_us": 6,
-      "avg_latency_ns": 2,
-      "ops_per_sec": 416666666.6666666
+      "total_duration_us": 4,
+      "avg_latency_ns": 1,
+      "ops_per_sec": 609756097.5609757,
+      "sample_count": 5,
+      "observed_min_ns": 1,
+      "observed_max_ns": 3
     },
     {
       "name": "corrected_commit_date_cutoff_o1",
       "iterations": 2500,
-      "total_duration_us": 4,
+      "total_duration_us": 3,
       "avg_latency_ns": 1,
-      "ops_per_sec": 520833333.3333334
+      "ops_per_sec": 641025641.0256411,
+      "sample_count": 5,
+      "observed_min_ns": 1,
+      "observed_max_ns": 1
     },
     {
       "name": "bloom_filter_path_query",
       "iterations": 5000,
-      "total_duration_us": 0,
-      "avg_latency_ns": 0,
-      "ops_per_sec": 0.0
+      "total_duration_us": 83,
+      "avg_latency_ns": 16,
+      "ops_per_sec": 60168471.72081829,
+      "sample_count": 5,
+      "observed_min_ns": 16,
+      "observed_max_ns": 16
     },
     {
       "name": "buffer_pool_thread_local_freelist",
       "iterations": 10000,
-      "total_duration_us": 227,
-      "avg_latency_ns": 22,
-      "ops_per_sec": 43956043.95604396
+      "total_duration_us": 170,
+      "avg_latency_ns": 17,
+      "ops_per_sec": 58685446.009389676,
+      "sample_count": 5,
+      "observed_min_ns": 17,
+      "observed_max_ns": 19
     },
     {
       "name": "byte_lru_cache_budget_eviction",
       "iterations": 5000,
-      "total_duration_us": 659,
-      "avg_latency_ns": 131,
-      "ops_per_sec": 7586102.260658474
+      "total_duration_us": 252,
+      "avg_latency_ns": 50,
+      "ops_per_sec": 19825535.289452814,
+      "sample_count": 5,
+      "observed_min_ns": 50,
+      "observed_max_ns": 77
     },
     {
       "name": "bit_parallel_myers_64_lines",
       "iterations": 5000,
-      "total_duration_us": 7086,
-      "avg_latency_ns": 1417,
-      "ops_per_sec": 705556.9666694889
+      "total_duration_us": 1234,
+      "avg_latency_ns": 246,
+      "ops_per_sec": 4049566.696363489,
+      "sample_count": 5,
+      "observed_min_ns": 246,
+      "observed_max_ns": 319
     },
     {
       "name": "fossil_rolling_hash_window",
       "iterations": 500,
-      "total_duration_us": 933,
-      "avg_latency_ns": 1866,
-      "ops_per_sec": 535905.6806002144
+      "total_duration_us": 381,
+      "avg_latency_ns": 763,
+      "ops_per_sec": 1309929.2638197537,
+      "sample_count": 5,
+      "observed_min_ns": 763,
+      "observed_max_ns": 1987
     },
     {
       "name": "fast_cdc_streaming_chunking",
       "iterations": 500,
-      "total_duration_us": 6421,
-      "avg_latency_ns": 12843,
-      "ops_per_sec": 77861.00253826869
+      "total_duration_us": 6497,
+      "avg_latency_ns": 12995,
+      "ops_per_sec": 76947.93702580834,
+      "sample_count": 5,
+      "observed_min_ns": 12995,
+      "observed_max_ns": 13930
     },
     {
       "name": "roaring_bitmap_set_ops",
       "iterations": 2500,
-      "total_duration_us": 16769,
-      "avg_latency_ns": 6707,
-      "ops_per_sec": 149077.50837815597
+      "total_duration_us": 20071,
+      "avg_latency_ns": 8028,
+      "ops_per_sec": 124554.09633512028,
+      "sample_count": 5,
+      "observed_min_ns": 8028,
+      "observed_max_ns": 9450
+    },
+    {
+      "name": "commit_message_guard_full",
+      "iterations": 10000,
+      "total_duration_us": 243890,
+      "avg_latency_ns": 24389,
+      "ops_per_sec": 41001.97342498095,
+      "sample_count": 5,
+      "observed_min_ns": 24389,
+      "observed_max_ns": 25737
+    },
+    {
+      "name": "elias_fano_random_access_32k",
+      "iterations": 2500,
+      "total_duration_us": 21,
+      "avg_latency_ns": 8,
+      "ops_per_sec": 115207373.2718894,
+      "sample_count": 5,
+      "observed_min_ns": 8,
+      "observed_max_ns": 11
+    },
+    {
+      "name": "ignore_glob_adversarial_many_stars",
+      "iterations": 1000,
+      "total_duration_us": 113,
+      "avg_latency_ns": 113,
+      "ops_per_sec": 8787346.221441125,
+      "sample_count": 5,
+      "observed_min_ns": 113,
+      "observed_max_ns": 182
+    },
+    {
+      "name": "pack_window_reader_64k_lru",
+      "iterations": 1000,
+      "total_duration_us": 156,
+      "avg_latency_ns": 156,
+      "ops_per_sec": 6410256.41025641,
+      "sample_count": 5,
+      "observed_min_ns": 156,
+      "observed_max_ns": 233
+    },
+    {
+      "name": "odb_router_packed_cold_read",
+      "iterations": 500,
+      "total_duration_us": 394,
+      "avg_latency_ns": 788,
+      "ops_per_sec": 1268713.524486171,
+      "sample_count": 5,
+      "observed_min_ns": 788,
+      "observed_max_ns": 1068
+    },
+    {
+      "name": "dag_walker_merge_base_deep_history",
+      "iterations": 500,
+      "total_duration_us": 1313,
+      "avg_latency_ns": 2627,
+      "ops_per_sec": 380662.3524933384,
+      "sample_count": 5,
+      "observed_min_ns": 2627,
+      "observed_max_ns": 3395
+    },
+    {
+      "name": "ignore_matcher_reverse_eval",
+      "iterations": 2500,
+      "total_duration_us": 142,
+      "avg_latency_ns": 56,
+      "ops_per_sec": 17568517.217146873,
+      "sample_count": 5,
+      "observed_min_ns": 56,
+      "observed_max_ns": 70
+    },
+    {
+      "name": "repo_path_validate_batch",
+      "iterations": 5000,
+      "total_duration_us": 653,
+      "avg_latency_ns": 130,
+      "ops_per_sec": 7653451.706719731,
+      "sample_count": 5,
+      "observed_min_ns": 130,
+      "observed_max_ns": 195
+    },
+    {
+      "name": "fat_teddy_16bucket_scan_64k",
+      "iterations": 1000,
+      "total_duration_us": 4875,
+      "avg_latency_ns": 4875,
+      "ops_per_sec": 205102.96168676676,
+      "sample_count": 5,
+      "observed_min_ns": 4875,
+      "observed_max_ns": 7085
+    },
+    {
+      "name": "revset_dag_range_poset_cone_2000",
+      "iterations": 20,
+      "total_duration_us": 47946,
+      "avg_latency_ns": 2397300,
+      "ops_per_sec": 417.13594460434655,
+      "sample_count": 5,
+      "observed_min_ns": 2397300,
+      "observed_max_ns": 2595210
+    },
+    {
+      "name": "elias_fano_successor_select0_32k",
+      "iterations": 2500,
+      "total_duration_us": 67,
+      "avg_latency_ns": 26,
+      "ops_per_sec": 37257824.14307004,
+      "sample_count": 5,
+      "observed_min_ns": 26,
+      "observed_max_ns": 33
+    },
+    {
+      "name": "pack_delta_window_sketch_search",
+      "iterations": 10,
+      "total_duration_us": 6651,
+      "avg_latency_ns": 665170,
+      "ops_per_sec": 1503.3750770479728,
+      "sample_count": 5,
+      "observed_min_ns": 665170,
+      "observed_max_ns": 788390
+    },
+    {
+      "name": "bit_parallel_wide_256_lines_avx2",
+      "iterations": 1000,
+      "total_duration_us": 4557,
+      "avg_latency_ns": 4557,
+      "ops_per_sec": 219432.9851663302,
+      "sample_count": 5,
+      "observed_min_ns": 4557,
+      "observed_max_ns": 4694
+    },
+    {
+      "name": "audit_engine_lpt_parallel_slices",
+      "iterations": 10,
+      "total_duration_us": 37233,
+      "avg_latency_ns": 3723310,
+      "ops_per_sec": 268.57822743741457,
+      "sample_count": 5,
+      "observed_min_ns": 3723310,
+      "observed_max_ns": 4021880
+    },
+    {
+      "name": "dag_poset_scale_traversal_2000_nodes",
+      "iterations": 500,
+      "total_duration_us": 24397,
+      "avg_latency_ns": 48795,
+      "ops_per_sec": 20493.567069296947,
+      "sample_count": 5,
+      "observed_min_ns": 48795,
+      "observed_max_ns": 51476
+    },
+    {
+      "name": "bloom_filter_dense_history_500_commits",
+      "iterations": 12500,
+      "total_duration_us": 165,
+      "avg_latency_ns": 13,
+      "ops_per_sec": 75392038.60072377,
+      "sample_count": 5,
+      "observed_min_ns": 13,
+      "observed_max_ns": 15
+    },
+    {
+      "name": "monorepo_10k_sparse_tree_diff",
+      "iterations": 250,
+      "total_duration_us": 1613,
+      "avg_latency_ns": 6452,
+      "ops_per_sec": 154971.4852467146,
+      "sample_count": 5,
+      "observed_min_ns": 6452,
+      "observed_max_ns": 10030
+    },
+    {
+      "name": "concurrent_agent_worktree_transactions",
+      "iterations": 500,
+      "total_duration_us": 305,
+      "avg_latency_ns": 610,
+      "ops_per_sec": 1637733.3770062234,
+      "sample_count": 5,
+      "observed_min_ns": 610,
+      "observed_max_ns": 890
     }
   ]
 }

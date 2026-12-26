@@ -79,29 +79,73 @@ START_TIME=$("$NODE_BIN" -e 'process.stdout.write(Date.now().toString())')
 GATE_SUPPRESS=$([[ "$JSON_MODE" -eq 1 || "$AGENT_MODE" -eq 1 ]] && echo 1 || echo 0)
 gate_init audit-all
 
-# 1. 物理卫生八维刚性公理与全域巡检
-LOG_HYGIENE=""
-GUARDS_JSON=""
-LOG_WT=""
-LOG_WG=""
-LOG_AR=""
-LOG_AR_SELF=""
-LOG_FG=""
+# 1~6. 并发 DAG 调度：物理卫生(5检查)、规则守卫(Pillar-2) 与四大项目同时并行拉起
+LOG_HYGIENE=$(mktemp)
+GUARDS_JSON=$(mktemp)
+LOG_WT=$(mktemp)
+LOG_WG=$(mktemp)
+LOG_AR=$(mktemp)
+LOG_AR_LIVE=$(mktemp)
+LOG_AR_SELF=$(mktemp)
+LOG_FG=$(mktemp)
 SUMMARY_INPUT=""
-trap 'rm -f "${LOG_HYGIENE:-}" "${GUARDS_JSON:-}" "${LOG_WT:-}" "${LOG_WG:-}" "${LOG_AR:-}" "${LOG_AR_SELF:-}" "${LOG_FG:-}" "${SUMMARY_INPUT:-}"' EXIT
+trap 'rm -f "${LOG_HYGIENE:-}" "${GUARDS_JSON:-}" "${LOG_WT:-}" "${LOG_WG:-}" "${LOG_AR:-}" "${LOG_AR_LIVE:-}" "${LOG_AR_SELF:-}" "${LOG_FG:-}" "${SUMMARY_INPUT:-}"' EXIT
 
 write_step_banner "WORKSPACE-AUDIT-01"
-LOG_HYGIENE=$(mktemp)
-CODE_HYGIENE=0
-"$NODE_BIN" scripts/common/validate-physical-hygiene.js --json >"$LOG_HYGIENE" 2>&1 || CODE_HYGIENE=$?
-CODE_ISO=0
-"$NODE_BIN" scripts/common/validate-script-isomorphism.js >/dev/null 2>&1 || CODE_ISO=$?
-CODE_GI=0
-"$NODE_BIN" scripts/common/validate-gitignore-governance.js >/dev/null 2>&1 || CODE_GI=$?
-CODE_DENSITY=0
-"$NODE_BIN" scripts/common/validate-code-density.js --all >/dev/null 2>&1 || CODE_DENSITY=$?
-CODE_ELOC=0
-"$NODE_BIN" scripts/common/evaluate-eloc-budget.js --all >/dev/null 2>&1 || CODE_ELOC=$?
+write_step_banner "RULE-AUDIT-02"
+write_step_banner "EXTENSION-AUDIT-03"
+write_step_banner "DOMAIN-AUDIT-04"
+write_step_banner "ENGINE-AUDIT-05"
+write_step_banner "RUST-AUDIT-06"
+
+"$NODE_BIN" scripts/common/validate-physical-hygiene.js --json >"$LOG_HYGIENE" 2>&1 &
+PID_HYGIENE=$!
+"$NODE_BIN" scripts/common/validate-script-isomorphism.js >/dev/null 2>&1 &
+PID_ISO=$!
+"$NODE_BIN" scripts/common/validate-gitignore-governance.js >/dev/null 2>&1 &
+PID_GI=$!
+"$NODE_BIN" scripts/common/validate-code-density.js --all >/dev/null 2>&1 &
+PID_DENSITY=$!
+"$NODE_BIN" scripts/common/evaluate-eloc-budget.js --all >/dev/null 2>&1 &
+PID_ELOC=$!
+
+"$NODE_BIN" scripts/common/run-workspace-guards.js --group pillar2 --json >"$GUARDS_JSON" 2>/dev/null &
+PID_GUARDS=$!
+
+(cd workspace-timing && "$NPM_BIN" run review:strict) >"$LOG_WT" 2>&1 &
+PID_WT=$!
+
+if [[ "$FAST_MODE" -eq 1 ]]; then
+    ("$PYTHON_BIN" WebGames/scripts/py/audit_runner.py --diff) >"$LOG_WG" 2>&1 &
+else
+    ("$PYTHON_BIN" WebGames/scripts/py/audit_runner.py) >"$LOG_WG" 2>&1 &
+fi
+PID_WG=$!
+
+if [[ "$FAST_MODE" -eq 1 ]]; then
+    (cd auto-refactor && "$NODE_BIN" scripts/dist/validate-self-multidimensional-audit.js) >"$LOG_AR" 2>&1 &
+else
+    (cd auto-refactor && "$NPM_BIN" test) >"$LOG_AR" 2>&1 &
+fi
+PID_AR=$!
+
+(cd auto-refactor && "$NODE_BIN" dist/cli/run-self-audit.js --check --reports-only --baseline-out "$ROOT_DIR/.audit-logs/auto-refactor-latest.json" --aas-out "$ROOT_DIR/.audit-logs/auto-refactor-latest.aas.json") >"$LOG_AR_LIVE" 2>&1 &
+PID_AR_LIVE=$!
+
+FG_CARGO="${CARGO_BIN:-cargo}"
+if [[ "$FAST_MODE" -eq 1 ]]; then
+    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --features dev-ops --bin taxis-dev -- --git-dir fractal-git/.taxis audit kernel --quality-report --fast --project-root fractal-git) >"$LOG_FG" 2>&1 &
+else
+    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --features dev-ops --bin taxis-dev -- --git-dir fractal-git/.taxis audit kernel --quality-report --project-root fractal-git) >"$LOG_FG" 2>&1 &
+fi
+PID_FG=$!
+
+CODE_HYGIENE=0; wait "$PID_HYGIENE" || CODE_HYGIENE=$?
+CODE_ISO=0; wait "$PID_ISO" || CODE_ISO=$?
+CODE_GI=0; wait "$PID_GI" || CODE_GI=$?
+CODE_DENSITY=0; wait "$PID_DENSITY" || CODE_DENSITY=$?
+CODE_ELOC=0; wait "$PID_ELOC" || CODE_ELOC=$?
+
 if [[ "$CODE_HYGIENE" -ne 0 || "$CODE_ISO" -ne 0 || "$CODE_GI" -ne 0 || "$CODE_DENSITY" -ne 0 || "$CODE_ELOC" -ne 0 ]]; then
     STATUS_HYGIENE="BLOCK"
     write_step_verdict "WORKSPACE-AUDIT-01" BLOCK "物理卫生、同构脚本、.gitignore、代码密度或体积审查未通过"
@@ -111,11 +155,8 @@ else
     write_step_verdict "WORKSPACE-AUDIT-01" PASS "物理卫生八维、同构脚本、.gitignore、代码密度与体积合规"
 fi
 
-# 2. 单源规则注册表与目录一致性及技能集规范 (有界并发调度 Pillar-2 守卫)
-write_step_banner "RULE-AUDIT-02"
-GUARDS_JSON=$(mktemp)
 GUARDS_EXIT=0
-"$NODE_BIN" scripts/common/run-workspace-guards.js --group pillar2 --json >"$GUARDS_JSON" 2>/dev/null || GUARDS_EXIT=$?
+wait "$PID_GUARDS" || GUARDS_EXIT=$?
 GUARDS_ALL_PASS=$("$NODE_BIN" -e '
 const fs = require("fs");
 try {
@@ -137,44 +178,6 @@ else
     STATUS_RULES="PASS"
     write_step_verdict "RULE-AUDIT-02" PASS "单源规则目录、闭包、可达性、文档一致性、引用锚点、指标覆盖、规则族契约、文档可达性与提交历史冻结清单合规"
 fi
-
-LOG_WT=$(mktemp)
-LOG_WG=$(mktemp)
-LOG_AR=$(mktemp)
-LOG_AR_SELF=$(mktemp)
-LOG_FG=$(mktemp)
-
-# 3~6. 并行并发调度 workspace-timing、WebGames、auto-refactor 与 fractal-git 四大项目审查
-write_step_banner "EXTENSION-AUDIT-03"
-write_step_banner "DOMAIN-AUDIT-04"
-write_step_banner "ENGINE-AUDIT-05"
-write_step_banner "RUST-AUDIT-06"
-
-# 并发拉起四大项目审查任务 (后台异步派发)
-(cd workspace-timing && "$NPM_BIN" run review:strict) >"$LOG_WT" 2>&1 &
-PID_WT=$!
-
-if [[ "$FAST_MODE" -eq 1 ]]; then
-    ("$PYTHON_BIN" WebGames/scripts/py/audit_runner.py --diff) >"$LOG_WG" 2>&1 &
-else
-    ("$PYTHON_BIN" WebGames/scripts/py/audit_runner.py) >"$LOG_WG" 2>&1 &
-fi
-PID_WG=$!
-
-if [[ "$FAST_MODE" -eq 1 ]]; then
-    (cd auto-refactor && "$NODE_BIN" scripts/validate-self-multidimensional-audit.js) >"$LOG_AR" 2>&1 &
-    PID_AR=$!
-else
-    (cd auto-refactor && "$NODE_BIN" scripts/test-parallel.js) >"$LOG_AR" 2>&1 &
-    PID_AR=$!
-fi
-
-if [[ "$FAST_MODE" -eq 1 ]]; then
-    ("$NODE_BIN" fractal-git/scripts/common/run-audit-report.js --fast) >"$LOG_FG" 2>&1 &
-else
-    ("$NODE_BIN" fractal-git/scripts/common/run-audit-report.js) >"$LOG_FG" 2>&1 &
-fi
-PID_FG=$!
 
 # 看门狗超时守卫：防止子进程挂起导致审查无限阻塞
 TIMEOUT_WT=$([[ "$FAST_MODE" -eq 1 ]] && echo 90 || echo 180)
@@ -207,8 +210,11 @@ fi
 STATUS_AR="PASS"
 CODE_AR=0
 wait_with_timeout "$PID_AR" "$TIMEOUT_AR" "auto-refactor" "$LOG_AR" || CODE_AR=$?
-if [[ "$CODE_AR" -ne 0 ]] || [[ ! -f "auto-refactor/reports/self-audit-baseline.json" && ! -f "auto-refactor/reports/self-audit-baseline.aas.json" ]]; then
+CODE_AR_LIVE=0
+wait_with_timeout "$PID_AR_LIVE" "$TIMEOUT_AR" "auto-refactor-live" "$LOG_AR_LIVE" || CODE_AR_LIVE=$?
+if [[ "$CODE_AR" -ne 0 || "$CODE_AR_LIVE" -ne 0 ]] || [[ ! -f ".audit-logs/auto-refactor-latest.json" && ! -f "auto-refactor/reports/self-audit-baseline.json" && ! -f "auto-refactor/reports/self-audit-baseline.aas.json" ]]; then
     STATUS_AR="BLOCK"
+    [[ "$CODE_AR_LIVE" -ne 0 && -s "$LOG_AR_LIVE" ]] && cat "$LOG_AR_LIVE" >> "$LOG_AR"
     FAILED=1
 fi
 
@@ -227,19 +233,28 @@ else
 fi
 
 if [[ "$FAST_MODE" -eq 0 && "$STATUS_AR" == "PASS" ]]; then
-    for ar_gate_script in "scripts/gate-self.js" "scripts/gate-comments.js" "scripts/gate-rust.js"; do
+    for ar_subcmd in "self" "comments"; do
         [[ "$STATUS_AR" != "PASS" ]] && break
         CODE_GATE_AR=0
-        (cd auto-refactor && "$NODE_BIN" "$ar_gate_script") >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
+        (cd auto-refactor && "$NODE_BIN" dist/index.js self-gate "$ar_subcmd") >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
         if [[ "$CODE_GATE_AR" -ne 0 ]]; then
             STATUS_AR="BLOCK"
             FAILED=1
             cat "$LOG_AR_SELF" >> "$LOG_AR"
         fi
     done
+    if [[ "$STATUS_AR" == "PASS" ]]; then
+        CODE_GATE_AR=0
+        bash auto-refactor/scripts/sh/gate-rust.sh >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
+        if [[ "$CODE_GATE_AR" -ne 0 ]]; then
+            STATUS_AR="BLOCK"
+            FAILED=1
+            cat "$LOG_AR_SELF" >> "$LOG_AR"
+        fi
+    fi
 elif [[ "$FAST_MODE" -eq 1 && "$STATUS_AR" == "PASS" ]]; then
     CODE_GATE_AR=0
-    (cd auto-refactor && "$NODE_BIN" scripts/gate-self-slice.js) >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
+    (cd auto-refactor && "$NODE_BIN" dist/index.js self-gate slice) >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
     if [[ "$CODE_GATE_AR" -ne 0 ]]; then
         STATUS_AR="BLOCK"
         FAILED=1
@@ -301,8 +316,10 @@ rm -f "$LOG_AR" "$LOG_WT" "$LOG_WG" "$LOG_AR_SELF" "$LOG_FG"
 # 全量扫描必然重写 governance-supervisor.json 的 lastUpdated，若不归口会让工作树永久脏，
 # 进而锁死 release-tag.sh 的干净树门禁。此处只判定与回滚，绝不代替操作者提交。
 SNAPSHOT_NOTE=""
-if [[ -f "$ROOT_DIR/auto-refactor/scripts/lib/trajectory-ledger-redact.js" ]]; then
-    SNAPSHOT_NOTE=$("$NODE_BIN" "$ROOT_DIR/auto-refactor/scripts/lib/trajectory-ledger-redact.js" --revert-timestamp 2>&1) || true
+if [[ -f "$ROOT_DIR/auto-refactor/dist/cli/trajectory-ledger-redact.js" ]]; then
+    SNAPSHOT_NOTE=$("$NODE_BIN" "$ROOT_DIR/auto-refactor/dist/cli/trajectory-ledger-redact.js" --root "$ROOT_DIR" --revert-timestamp 2>&1) || true
+else
+    SNAPSHOT_NOTE="治理快照清理已跳过：Auto-refactor 尚未构建。"
 fi
 
 # 统一合并执行报告、十维质量看板与步骤摘要生成（经结构化 JSON 契约移交，消除位置参数漂移）

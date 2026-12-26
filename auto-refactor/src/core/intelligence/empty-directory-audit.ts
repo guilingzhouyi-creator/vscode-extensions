@@ -21,7 +21,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Issue, Severity } from '../types';
-import { ANALYZER_HYGIENE } from '../scoring/dimensionLiterals';
+import { ANALYZER_HYGIENE } from '../scoring/dimension-literals';
 
 /** Rule identifier for a lingering empty directory inside the active tree. */
 export const RULE_HYG_DIR_001 = 'HYG-DIR-001';

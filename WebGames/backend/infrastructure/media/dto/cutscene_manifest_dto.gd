@@ -4,7 +4,7 @@
 # 架构定位: Infrastructure Data Transfer Object (DTO) / Media Manifest
 # 依赖与触发: 上游: GameConfig, CutsceneRegistry | 下游: CutsceneHookRegistry, CutsceneOrchestrator
 # 职责说明: 描述单个 CG 视频资产静态元数据规格（路径、时长、默认音轨、字幕映射及文字演播信息）；
-#           对齐配置驱动规范，为 MOD 扩展与全域无硬编码调用提供资产清单真源；
+#           对齐配置驱动规范，为 MOD 扩展与全域配置驱动调用提供资产清单真源；
 #           天然兼容艺术资源尚未就位时的文字演播与演示描述。
 # 退出语义与设计依据: 业务领域第一性原理与媒体资产元数据清单规约 (Inv-ZERO-HARDCODE-1)
 # ==============================================================================
@@ -59,6 +59,7 @@ static func from_dict(manifest_payload: Dictionary) -> CutsceneManifestDTO:
 	if manifest_payload.is_empty():
 		return manifest
 
+	# 提取基础媒体规格、音频总线与占位回退标量字段
 	manifest.cutscene_id = str(manifest_payload.get("cutscene_id", ""))
 	manifest.mod_id = str(manifest_payload.get("mod_id", ""))
 	manifest.title_key = str(manifest_payload.get("title_key", ""))
@@ -72,6 +73,7 @@ static func from_dict(manifest_payload: Dictionary) -> CutsceneManifestDTO:
 	manifest.placeholder_title = str(manifest_payload.get("placeholder_title", ""))
 	manifest.placeholder_text = str(manifest_payload.get("placeholder_text", ""))
 
+	# 规范化拷贝标签数组，仅保留字符串条目
 	manifest.tags.clear()
 	var raw_tags: Variant = manifest_payload.get("tags", [])
 	if raw_tags is Array:

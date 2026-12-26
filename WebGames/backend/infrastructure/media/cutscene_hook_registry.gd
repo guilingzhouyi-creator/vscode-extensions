@@ -4,10 +4,10 @@
 # 架构定位: Hook Rule Routing & Config-Driven Interceptor Engine
 # 依赖与触发: 上游: GameConfig, EventBusCore | 下游: CutsceneRequestDTO, CutsceneManifestDTO
 # 职责说明: 提供全域剧情、任务与生命周期 CG 播放 Hook 规则动态匹配与参数解算；
-#           负责将松耦合事件转化为强类型参数化请求信封，杜绝任何业务逻辑内的硬编码；
+#           负责将松耦合事件转化为强类型参数化请求信封，避免业务逻辑内固定配置参数；
 #           管理播放记录与防重复放映判定（play_once_per_save）；
 #           对齐通用解析契约，兼顾无艺术资源下的文字回退描述与参数覆盖。
-# 退出语义与设计依据: 零硬编码配置驱动与事件拦截器拓扑契约 (Inv-ZERO-HARDCODE-1)
+# 退出语义与设计依据: 全配置驱动与事件拦截器拓扑契约 (Inv-ZERO-HARDCODE-1)
 # ==============================================================================
 
 ## CutsceneHookRegistry：全域 CG 播放 Hook 路由拦截注册表
@@ -66,6 +66,7 @@ func initialize_from_config() -> void:
 			_append_and_index_hook(hook_entry as Dictionary)
 	_synced_config_version = GameConfig.config_reload_version()
 
+## 从 cutscene_registry 配置条目的原始字典构造 CutsceneManifestDTO
 func _build_manifest_dto(cutscene_id: String, manifest_entry: Dictionary) -> CutsceneManifestDTO:
 	var manifest := CutsceneManifestDTOClass.new()
 	manifest.cutscene_id = cutscene_id
@@ -86,6 +87,7 @@ func _build_manifest_dto(cutscene_id: String, manifest_entry: Dictionary) -> Cut
 			manifest.tags.append(str(raw_tag))
 	return manifest
 
+## 深拷贝 Hook 配置条目并登记至分类哈希索引
 func _append_and_index_hook(raw_hook: Dictionary) -> void:
 	var copied := raw_hook.duplicate(true)
 	_hooks.append(copied)
@@ -123,12 +125,14 @@ func clear_for_tests() -> void:
 func clear_viewed_records() -> void:
 	_viewed_records.clear()
 
+## 清空全部已加载 Hook 规则列表及其多维快速查找索引
 func _clear_hook_indices() -> void:
 	_hooks.clear()
 	_narrative_hooks_index.clear()
 	_quest_hooks_index.clear()
 	_lifecycle_hooks_index.clear()
 
+## 按 trigger_type 与 target_filter 将单条 Hook 写入对应 O(1) 哈希索引
 func _index_hook(hook_entry: Dictionary) -> void:
 	var trigger_type: String = str(hook_entry.get("trigger_type", ""))
 	var raw_filter: Variant = hook_entry.get("target_filter", null)
@@ -153,6 +157,7 @@ func _index_hook(hook_entry: Dictionary) -> void:
 # 四、Hook 规则匹配与参数解算
 # ==============================================================================
 
+## 若 GameConfig 发生热重载且先前已加载过配置，则自动重建清单与 Hook 索引
 func _sync_hooks_if_config_changed() -> void:
 	if _synced_config_version >= 0 and _synced_config_version != GameConfig.config_reload_version():
 		initialize_from_config()
@@ -232,6 +237,7 @@ func resolve_request(cutscene_id: String, override_parameters: Dictionary = {}) 
 
 	return request_dto
 
+## 依据命中的 Hook 规则装配请求信封（若配置了单档仅播一次且已播则拦截返回 null）
 func _assemble_request_from_hook(hook_entry: Dictionary) -> CutsceneRequestDTO:
 	var cutscene_id: String = str(hook_entry.get("cutscene_id", ""))
 	var overrides: Dictionary = hook_entry.get("override_params", {})

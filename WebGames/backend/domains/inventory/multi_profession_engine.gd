@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/inventory/multi_profession_engine.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/inventory.json | 信号: EventBus 领域广播
-# 职责说明: 掌握技能图云特征聚类、动态授予 Sword Master / Holy Archmage / Spellblade 位格。 阈值/符号表/职业称号与叙述文案由 config/domains/inventory.json、 config/narratives/inventory.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/inventory.json | 信号: EventBus 领域广播
+# 职责说明: 掌握技能图云特征聚类、动态授予 Sword Master / Holy Archmage / Spellblade 位格。 阈值/符号表/职业称号与叙述文案由
+# config/domains/inventory.json、 config/narratives/inventory.json 驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 多职业引擎规范
 # ==============================================================================
 
@@ -34,6 +36,7 @@ class ProfessionArchetype extends RefCounted:
 # 二、技能图云聚类评估与职业同步
 # ==============================================================================
 
+## 统计单个技能图云 AST 节点中的物理与魔法特征符号数量
 static func _count_ast_symbols(
 	ast: Variant,
 	physical_node_type: String,
@@ -61,6 +64,7 @@ static func evaluate_active_professions(mastered_asts: Array) -> Array[Professio
 	var physical_count: int = 0
 	var magic_count: int = 0
 
+	# 1. 从 domains.inventory 读取符号表、判定阈值与职业称号配置
 	var physical_symbols: Array = GameConfig.get_array("domains.inventory", "profession/symbols/physical", ["STAB", "SLASH", "PARRY", "BLOCK", "LUNGE", "CLEAVE"])
 	var magic_symbols: Array = GameConfig.get_array("domains.inventory", "profession/symbols/magic", ["FLAME", "FROST", "ARCANE", "BOLT", "HEAL"])
 	var physical_node_type := GameConfig.get_string("domains.inventory", "profession/node_types/physical", "PHYSICAL_VERB")
@@ -75,11 +79,13 @@ static func evaluate_active_professions(mastered_asts: Array) -> Array[Professio
 	var archmage: Dictionary = GameConfig.get_dict("domains.inventory", "profession/titles/archmage", {})
 	var spellblade: Dictionary = GameConfig.get_dict("domains.inventory", "profession/titles/spellblade", {})
 
+	# 2. 累加全部已掌握技能图云的物理/魔法符号数
 	for ast in mastered_asts:
 		var counts := _count_ast_symbols(ast, physical_node_type, magic_node_type, physical_symbols, magic_symbols)
 		physical_count += counts.x
 		magic_count += counts.y
 
+	# 3. 依据阈值授予剑圣、大法师或魔剑士位格及对应阶位
 	if physical_count >= physical_threshold:
 		var archetype := ProfessionArchetype.new()
 		archetype.profession_id = sword_master.get("id", "SWORD_MASTER")

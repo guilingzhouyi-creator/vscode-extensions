@@ -1,7 +1,7 @@
 # 03. 规范文件头与有效注释密度 (ECD-C) 规范
 
 > **所属层级**：L5 规范、三平面质量度量与性能基准 (`docs/05-specs-and-benchmarks/`)  
-> **对应代码真源**：[`comments`](../../src/core/comments/)、[`comments.ts`](../../src/analyzers/comments.ts)、[`gate-comments.js`](../../scripts/gate-comments.js)、[`validate-comment-hygiene.js`](../../scripts/validate-comment-hygiene.js)
+> **对应代码真源**：[`comments`](../../src/core/comments/)、[`comments.ts`](../../src/analyzers/comments.ts)、[`self-gate-cmd.ts`](../../src/cli/self-gate-cmd.ts)、[`validate-comment-hygiene.test.ts`](../../tests/unit/quality/validate-comment-hygiene.test.ts)
 
 ---
 
@@ -61,7 +61,7 @@
 
 ## 4. 注释门禁棘轮 (`npm run gate:comments`)
 
-在持续集成流水线中，[`scripts/gate-comments.js`](../../scripts/gate-comments.js) 作为 `npm run gate` 的必经硬门禁执行：
+在持续集成流水线中，[`src/cli/self-gate-cmd.ts`](../../src/cli/self-gate-cmd.ts)（`npm run gate:comments`）作为 `npm run gate` 的必经硬门禁执行：
 
 1. **新增文件全量检验**：任何新加入的代码文件若缺少六字段模块头，立即以非零退出码阻断；
 2. **符号文档覆盖率看守**：公共导出类型与接口必须具备 JSDoc 契约；

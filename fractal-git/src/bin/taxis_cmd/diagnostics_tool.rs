@@ -12,9 +12,14 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use fg_core::constants::cli::CliTag;
-use fg_core::diagnostics::{active_subcommand, trace_id, DiagnosticRecord};
+use fg_core::diagnostics::{
+    active_subcommand, stats as diagnostics_stats, trace_id, DiagnosticRecord,
+};
 
 use super::common::{print_json, reject, CliContext};
+
+#[path = "diagnostics_log_gc.rs"]
+mod log_gc;
 
 /// Bytes read from the end of the log when serving `tail`.
 ///
@@ -44,7 +49,7 @@ fn read_tail_window(mut file: fs::File, window_bytes: u64) -> std::io::Result<Ve
 
 /// Resolves the diagnostic log file path for the active repository.
 fn resolve_log_path(ctx: &CliContext) -> PathBuf {
-    if let Ok(custom) = std::env::var("TAXIS_LOG_FILE") {
+    if let Ok(custom) = std::env::var(fg_core::constants::env::ENV_LOG_FILE) {
         return PathBuf::from(custom);
     }
     ctx.git_dir.join("diagnostics/taxis.jsonl")
@@ -63,6 +68,7 @@ pub fn handle_diagnostics(ctx: &CliContext) {
             } else {
                 0
             };
+            let diag_stats = diagnostics_stats();
             if ctx.json_mode {
                 print_json(&serde_json::json!({
                     "engine": "taxis",
@@ -71,7 +77,8 @@ pub fn handle_diagnostics(ctx: &CliContext) {
                     "active_subcommand": active_subcommand(),
                     "log_path": log_path.display().to_string(),
                     "exists": exists,
-                    "size_bytes": size
+                    "size_bytes": size,
+                    "stats": diag_stats
                 }));
             } else {
                 println!("=== Taxis Commercial Diagnostics System ===");
@@ -86,6 +93,14 @@ pub fn handle_diagnostics(ctx: &CliContext) {
                     if exists { "present" } else { "absent" }
                 );
                 println!("Current Size        : {} bytes", size);
+                println!(
+                    "Stream Stats        : schema={} level={} emitted={} dropped={} rotations={}",
+                    diag_stats.schema,
+                    diag_stats.level,
+                    diag_stats.emitted,
+                    diag_stats.dropped,
+                    diag_stats.rotations
+                );
             }
         }
         "path" => {
@@ -146,9 +161,15 @@ pub fn handle_diagnostics(ctx: &CliContext) {
                 }
             }
         }
+        "timeline" => log_gc::handle_diagnostics_timeline(ctx),
+        "anomalies" => log_gc::handle_diagnostics_anomalies(ctx),
+        "gc" => log_gc::handle_diagnostics_gc(ctx),
+        "config" => log_gc::handle_diagnostics_config(ctx),
         _ => reject(
             CliTag::ERROR,
-            format!("unknown diagnostics action '{action}'. Valid: status, path, tail"),
+            format!(
+                "unknown diagnostics action '{action}'. Valid: status, path, tail, timeline, anomalies, gc, config"
+            ),
         ),
     }
 }

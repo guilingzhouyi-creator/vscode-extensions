@@ -399,20 +399,14 @@ function renderPosition(roles, primaryChain) {
 function renderSkillLinks(registry, skillName) {
     const linkage = buildLinkage(registry, skillName);
     const isUniversal = linkage.chains.length === 0;
-    const predecessor = renderLinkList(linkage.predecessors, isUniversal ? '无（通用方法论）' : '—');
-    const successor = renderLinkList(linkage.successors, isUniversal ? '无（通用方法论）' : '—');
+    const predecessor = renderLinkList(linkage.predecessors, isUniversal ? '通用' : '—');
+    const successor = renderLinkList(linkage.successors, isUniversal ? '通用' : '—');
     const parallel = renderConstraintList(linkage.parallel, '—');
-    const chainTail = linkage.chains.length > 1 ? `；其余 ${linkage.chains.length - 1} 条领域链见 \`docs/skill-catalog.md\`` : '';
+    const chainTail = linkage.chains.length > 1 ? `；余 ${linkage.chains.length - 1} 链见 docs/skill-catalog.md` : '';
     return [
         LINKS_BLOCK.begin,
-        LINKS_BLOCK.heading,
-        '',
-        '> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。',
-        '',
-        `- **链路**：${predecessor} → **本技能** → ${successor}；并行支援 ${parallel}。`,
-        `- **领域**：${renderPosition(linkage.roles, linkage.chains[0] || null)}${chainTail}`,
-        `- **协作专员**：${renderSubagents(registry, skillName, linkage)}`,
-        `- **何时联动**：${renderScenarios(linkage.roles, skillName)}`,
+        `- **联动**：${predecessor} → **本技能** → ${successor}（并行 ${parallel}；${renderPosition(linkage.roles, linkage.chains[0] || null)}${chainTail}）`,
+        `- **专员**：${renderSubagents(registry, skillName, linkage)}`,
         LINKS_BLOCK.end,
     ].join('\n');
 }
@@ -434,7 +428,10 @@ function renderSkillLinks(registry, skillName) {
 function renderSubagents(registry, skillName, linkage) {
     const skill = (registry.skills || {})[skillName];
     if (skillName === 'subagent-orchestration') {
-        return '全领域调度总枢（7 原型 × 5 姿态 × 27 预置）';
+        const byArch = presetsByArchetype();
+        const archCount = Object.keys(byArch).length;
+        const presetCount = Object.values(byArch).reduce((sum, list) => sum + list.length, 0);
+        return `全领域调度（${archCount} 原型 × ${presetCount} 预置）`;
     }
     if (skill && skill.layer === 'universal-methodology') {
         return '不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）';

@@ -23,9 +23,18 @@
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_native::checksum::crc32c;
-use std::fs::OpenOptions;
+use std::cell::RefCell;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+thread_local! {
+    static WAL_FRAME_SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(4096));
+}
+
+/// Maximum scratch capacity retained in thread-local WAL frame buffer after large batches.
+const WAL_MAX_RETAINED_SCRATCH: usize = 64 * 1024;
 
 /// Frame magic, ASCII `TAXW`.
 pub const WAL_MAGIC: [u8; 4] = *b"TAXW";
@@ -87,29 +96,39 @@ const KIND_UPDATE_REF: u8 = 2;
 const KIND_COMMIT_TX: u8 = 3;
 const KIND_ABORT_TX: u8 = 4;
 
+fn push_sha1_oid(target: &mut Vec<u8>, oid: &Oid) -> FractalResult<()> {
+    let sha1 = oid.as_sha1_bytes().ok_or_else(|| {
+        FractalError::ObjectCodec(format!(
+            "WAL records only support 20-byte SHA-1 OIDs, got {}",
+            oid.algorithm().as_str()
+        ))
+    })?;
+    target.extend_from_slice(sha1);
+    Ok(())
+}
+
 impl WalRecord {
-    /// Renders the record as its canonical byte body.
+    /// Appends the canonical byte body of this record onto `body`.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::CorruptStore`] when a field exceeds the frame ceiling or carries an
-    /// interior NUL, both of which the format forbids.
-    fn to_body(&self) -> FractalResult<Vec<u8>> {
-        let mut body = Vec::with_capacity(64);
+    /// interior NUL, or [`FractalError::ObjectCodec`] when an OID is not SHA-1.
+    fn encode_body_into(&self, body: &mut Vec<u8>) -> FractalResult<()> {
         match self {
             Self::BeginTx {
                 tx_id,
                 timestamp_ms,
             } => {
                 body.push(KIND_BEGIN_TX);
-                push_string(&mut body, tx_id)?;
+                push_string(body, tx_id)?;
                 body.extend_from_slice(&timestamp_ms.to_le_bytes());
             }
             Self::StageFile { tx_id, path, oid } => {
                 body.push(KIND_STAGE_FILE);
-                push_string(&mut body, tx_id)?;
-                push_string(&mut body, path)?;
-                body.extend_from_slice(oid.as_bytes());
+                push_string(body, tx_id)?;
+                push_string(body, path)?;
+                push_sha1_oid(body, oid)?;
             }
             Self::UpdateRef {
                 tx_id,
@@ -117,22 +136,22 @@ impl WalRecord {
                 new_oid,
             } => {
                 body.push(KIND_UPDATE_REF);
-                push_string(&mut body, tx_id)?;
-                push_string(&mut body, git_ref)?;
-                body.extend_from_slice(new_oid.as_bytes());
+                push_string(body, tx_id)?;
+                push_string(body, git_ref)?;
+                push_sha1_oid(body, new_oid)?;
             }
             Self::CommitTx { tx_id, commit_oid } => {
                 body.push(KIND_COMMIT_TX);
-                push_string(&mut body, tx_id)?;
-                body.extend_from_slice(commit_oid.as_bytes());
+                push_string(body, tx_id)?;
+                push_sha1_oid(body, commit_oid)?;
             }
             Self::AbortTx { tx_id, reason } => {
                 body.push(KIND_ABORT_TX);
-                push_string(&mut body, tx_id)?;
-                push_string(&mut body, reason)?;
+                push_string(body, tx_id)?;
+                push_string(body, reason)?;
             }
         }
-        Ok(body)
+        Ok(())
     }
 
     /// Rebuilds a record from its canonical byte body.
@@ -184,7 +203,7 @@ impl WalRecord {
 ///
 /// Returns [`FractalError::CorruptStore`] when the text contains a NUL or exceeds the ceiling.
 fn push_string(target: &mut Vec<u8>, value: &str) -> FractalResult<()> {
-    if value.as_bytes().contains(&0) {
+    if fg_core::contains_zero_byte_simd(value.as_bytes()) {
         return Err(FractalError::CorruptStore(
             "WAL string field contains an interior NUL".into(),
         ));
@@ -284,6 +303,7 @@ impl WalReplay {
 /// Append-only WAL journal manager.
 pub struct WalJournal {
     journal_path: PathBuf,
+    append_file: Mutex<Option<File>>,
 }
 
 impl WalJournal {
@@ -297,12 +317,65 @@ impl WalJournal {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Ok(Self { journal_path: path })
+        Ok(Self {
+            journal_path: path,
+            append_file: Mutex::new(None),
+        })
     }
 
     /// Returns the journal file path.
     pub fn path(&self) -> &Path {
         &self.journal_path
+    }
+
+    /// Appends one framed record into `frame_buf`, returning its payload byte length.
+    fn encode_frame_into(record: &WalRecord, frame_buf: &mut Vec<u8>) -> FractalResult<usize> {
+        let frame_start = frame_buf.len();
+        frame_buf.extend_from_slice(&[0u8; WAL_FRAME_HEADER_LEN]);
+        let body_start = frame_start + WAL_FRAME_HEADER_LEN;
+        if let Err(err) = record.encode_body_into(frame_buf) {
+            frame_buf.truncate(frame_start);
+            return Err(err);
+        }
+        let body_len = frame_buf.len() - body_start;
+        if body_len > WAL_MAX_RECORD_LEN {
+            frame_buf.truncate(frame_start);
+            return Err(FractalError::CorruptStore(format!(
+                "WAL record of {body_len} bytes exceeds the {WAL_MAX_RECORD_LEN}-byte ceiling"
+            )));
+        }
+        let crc = crc32c(&frame_buf[body_start..]);
+        frame_buf[frame_start..frame_start + 4].copy_from_slice(&WAL_MAGIC);
+        frame_buf[frame_start + 4..frame_start + 8]
+            .copy_from_slice(&(body_len as u32).to_le_bytes());
+        frame_buf[frame_start + 8..frame_start + 12].copy_from_slice(&crc.to_le_bytes());
+        Ok(body_len)
+    }
+
+    /// Writes assembled frame buffer using the cached append descriptor and `sync_all`.
+    fn flush_frame_buffer(&self, frame_buf: &[u8]) -> FractalResult<()> {
+        let mut guard = self
+            .append_file
+            .lock()
+            .map_err(|_| FractalError::CorruptStore("WAL append file mutex poisoned".into()))?;
+        if guard.is_none() {
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.journal_path)?;
+            *guard = Some(file);
+        }
+        let Some(file) = guard.as_mut() else {
+            return Err(FractalError::CorruptStore(
+                "WAL append file handle unavailable".into(),
+            ));
+        };
+
+        if let Err(err) = file.write_all(frame_buf).and_then(|()| file.sync_all()) {
+            *guard = None;
+            return Err(FractalError::Io(err));
+        }
+        Ok(())
     }
 
     /// Appends one framed record and flushes it to durable storage.
@@ -311,35 +384,58 @@ impl WalJournal {
     ///
     /// Propagates record-encoding and I/O failures.
     pub fn append(&self, record: &WalRecord) -> FractalResult<()> {
-        let body = record.to_body()?;
-        if body.len() > WAL_MAX_RECORD_LEN {
-            return Err(FractalError::CorruptStore(format!(
-                "WAL record of {} bytes exceeds the {WAL_MAX_RECORD_LEN}-byte ceiling",
-                body.len()
-            )));
+        WAL_FRAME_SCRATCH.with(|cell| {
+            let mut frame_buf = cell.borrow_mut();
+            frame_buf.clear();
+            let body_len = Self::encode_frame_into(record, &mut frame_buf)?;
+            self.flush_frame_buffer(&frame_buf)?;
+            if frame_buf.capacity() > WAL_MAX_RETAINED_SCRATCH {
+                frame_buf.clear();
+                frame_buf.shrink_to(WAL_MAX_RETAINED_SCRATCH);
+            }
+            fg_core::diag_trace!(
+                "fg_storage::wal",
+                "wal append fsynced {} bytes at {}",
+                body_len,
+                self.journal_path.display()
+            );
+            Ok(())
+        })
+    }
+
+    /// Appends a batch of framed records in a single contiguous write and `sync_all`.
+    ///
+    /// Every record is encoded and validated before touching the file so an invalid entry never
+    /// leaves a partial batch on disk, while preserving exact per-record torn-tail framing.
+    ///
+    /// # Errors
+    ///
+    /// Propagates record-encoding and I/O failures.
+    pub fn append_batch(&self, records: &[WalRecord]) -> FractalResult<()> {
+        if records.is_empty() {
+            return Ok(());
         }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.journal_path)?;
-
-        file.write_all(&WAL_MAGIC)?;
-        file.write_all(&(body.len() as u32).to_le_bytes())?;
-        file.write_all(&crc32c(&body).to_le_bytes())?;
-        file.write_all(&body)?;
-        // The only durable point in the append. Recording the record identity *after* `sync_all`
-        // returns is what makes the log trustworthy after a crash: an entry present in the log is
-        // known to be on disk, and an entry absent was never fsynced. Logging before the sync would
-        // make every record look committed, which is the opposite of what recovery needs.
-        file.sync_all()?;
-        fg_core::diag_trace!(
-            "fg_storage::wal",
-            "wal append fsynced {} bytes at {}",
-            body.len(),
-            self.journal_path.display()
-        );
-        Ok(())
+        WAL_FRAME_SCRATCH.with(|cell| {
+            let mut frame_buf = cell.borrow_mut();
+            frame_buf.clear();
+            for record in records {
+                Self::encode_frame_into(record, &mut frame_buf)?;
+            }
+            let total_bytes = frame_buf.len();
+            self.flush_frame_buffer(&frame_buf)?;
+            if frame_buf.capacity() > WAL_MAX_RETAINED_SCRATCH {
+                frame_buf.clear();
+                frame_buf.shrink_to(WAL_MAX_RETAINED_SCRATCH);
+            }
+            fg_core::diag_trace!(
+                "fg_storage::wal",
+                "wal append_batch fsynced {} records ({} bytes) at {}",
+                records.len(),
+                total_bytes,
+                self.journal_path.display()
+            );
+            Ok(())
+        })
     }
 
     /// Replays every intact record in chronological order.
@@ -366,7 +462,18 @@ impl WalJournal {
                 discarded_tail_bytes: 0,
             });
         }
-        if bytes.len() < WAL_MAGIC.len() || bytes[..WAL_MAGIC.len()] != WAL_MAGIC {
+        if bytes.len() < WAL_MAGIC.len() {
+            if WAL_MAGIC.starts_with(&bytes) {
+                return Ok(WalReplay {
+                    records: Vec::new(),
+                    discarded_tail_bytes: bytes.len(),
+                });
+            }
+            return Err(FractalError::CorruptStore(
+                "WAL journal does not start with the TAXW frame magic".into(),
+            ));
+        }
+        if bytes[..WAL_MAGIC.len()] != WAL_MAGIC {
             return Err(FractalError::CorruptStore(
                 "WAL journal does not start with the TAXW frame magic".into(),
             ));
@@ -445,12 +552,17 @@ impl WalJournal {
         Ok(self.replay()?.records)
     }
 
-    /// Removes the journal after a successful checkpoint.
+    /// Closes any cached append handle and removes the journal after a successful checkpoint.
     ///
     /// # Errors
     ///
     /// Propagates removal failures other than absence.
     pub fn checkpoint(&self) -> FractalResult<()> {
+        let mut guard = self
+            .append_file
+            .lock()
+            .map_err(|_| FractalError::CorruptStore("WAL append file mutex poisoned".into()))?;
+        *guard = None;
         match std::fs::remove_file(&self.journal_path) {
             Ok(()) => Ok(()),
             Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -623,6 +735,121 @@ mod tests {
             })
             .expect_err("interior NUL must fail");
         assert!(error.to_string().contains("NUL"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn append_batch_roundtrips_and_validates_atomically() {
+        let path = scratch_path("batch");
+        let journal = WalJournal::open(&path).expect("open");
+        journal.append_batch(&[]).expect("empty batch succeeds");
+        assert!(!path.exists(), "empty batch must not create journal file");
+
+        let batch = vec![
+            WalRecord::BeginTx {
+                tx_id: "tx-b".to_owned(),
+                timestamp_ms: 42,
+            },
+            WalRecord::StageFile {
+                tx_id: "tx-b".to_owned(),
+                path: "src/main.rs".to_owned(),
+                oid: oid_from(0x44),
+            },
+            WalRecord::CommitTx {
+                tx_id: "tx-b".to_owned(),
+                commit_oid: oid_from(0x55),
+            },
+        ];
+        journal.append_batch(&batch).expect("append batch");
+        assert_eq!(journal.read_all().expect("replay"), batch);
+
+        let invalid_batch = vec![
+            WalRecord::BeginTx {
+                tx_id: "tx-c".to_owned(),
+                timestamp_ms: 43,
+            },
+            WalRecord::AbortTx {
+                tx_id: "tx\0bad".to_owned(),
+                reason: "bad".to_owned(),
+            },
+        ];
+        assert!(journal.append_batch(&invalid_batch).is_err());
+        assert_eq!(journal.read_all().expect("unchanged"), batch);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rejects_non_sha1_oids_without_truncating() {
+        let path = scratch_path("non_sha1");
+        let journal = WalJournal::open(&path).expect("open");
+        let sha256_record = WalRecord::StageFile {
+            tx_id: "tx-s256".to_owned(),
+            path: "a.rs".to_owned(),
+            oid: Oid::from_sha256([0xAB; 32]),
+        };
+        assert!(journal.append(&sha256_record).is_err());
+
+        let sm3_record = WalRecord::CommitTx {
+            tx_id: "tx-sm3".to_owned(),
+            commit_oid: Oid::from_sm3([0xCD; 32]),
+        };
+        assert!(journal.append(&sm3_record).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn torn_leading_header_replays_cleanly_without_error() {
+        for partial in [
+            b"T".as_slice(),
+            b"TA".as_slice(),
+            b"TAX".as_slice(),
+            b"TAXW\x10\x00".as_slice(),
+        ] {
+            let path = scratch_path("torn_head");
+            std::fs::write(&path, partial).expect("write partial");
+            let journal = WalJournal::open(&path).expect("open");
+            let replay = journal.replay().expect("torn header must replay cleanly");
+            assert!(replay.records.is_empty());
+            assert_eq!(replay.discarded_tail_bytes, partial.len());
+            assert!(replay.had_torn_tail());
+            let _ = std::fs::remove_file(&path);
+        }
+
+        let bad_path = scratch_path("bad_head");
+        std::fs::write(&bad_path, b"BA").expect("write bad magic");
+        assert!(WalJournal::open(&bad_path).expect("open").replay().is_err());
+        let _ = std::fs::remove_file(&bad_path);
+    }
+
+    #[test]
+    fn checkpoint_releases_cached_handle_for_reopen_and_append() {
+        let path = scratch_path("reuse_handle");
+        let journal = WalJournal::open(&path).expect("open");
+        journal
+            .append(&WalRecord::BeginTx {
+                tx_id: "tx-1".to_owned(),
+                timestamp_ms: 10,
+            })
+            .expect("append 1");
+        journal
+            .append(&WalRecord::CommitTx {
+                tx_id: "tx-1".to_owned(),
+                commit_oid: oid_from(0x77),
+            })
+            .expect("append 2");
+        journal
+            .checkpoint()
+            .expect("checkpoint must drop handle and delete");
+        assert!(!path.exists());
+
+        journal
+            .append(&WalRecord::BeginTx {
+                tx_id: "tx-2".to_owned(),
+                timestamp_ms: 20,
+            })
+            .expect("append after checkpoint reopens cleanly");
+        assert_eq!(journal.read_all().expect("read").len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/dto/agent_action_directive_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: HomeActionSpaceSolver | 下游: AgentHudTelemetryPacketDTO | 配置: config/domains/world_state.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: HomeActionSpaceSolver | 下游: AgentHudTelemetryPacketDTO | 配置:
+# config/domains/world_state.json | 信号: EventBus 领域广播
 # 职责说明: 动态行动空间离散指令描述传输对象，面向 LLM 声明操作语义、代价载荷、前置依赖与当前可执行性。
 # 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎设计规范 (Inv-ACTION-SPACE-PRUNING-6)
 # ==============================================================================
@@ -32,6 +33,7 @@ func reset_state() -> void:
 	is_executable = true
 	blocked_reason = ""
 
+## 原位清空可写字典（遇到只读共享空字典时返回新的可写空字典）
 static func _reset_dict(target_dictionary: Dictionary) -> Dictionary:
 	if target_dictionary.is_read_only():
 		return {}

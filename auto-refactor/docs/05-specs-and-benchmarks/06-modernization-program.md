@@ -78,7 +78,7 @@ flowchart TD
 
 魔法数与散落的重复字面量是代码可维护性的首要杀手。`auto-refactor` 建立了**三位一体的常量治理架构**：
 
-1. **语义字面量智能提纯 (`classifyLiterals: true`, `semanticLiterals.ts`)**：
+1. **语义字面量智能提纯 (`classifyLiterals: true`, `semantic-literals.ts`)**：
    - 自动识别并放行良性常量（如 `'utf-8'` 编码名、`'\n'` 换行符、标准 HTTP 状态码 200/404、常用端口号字典），避免形式主义过度提取。
 2. **严禁局部遮蔽与嵌套重复定义 (`nested-constant`, `CST-NST-001`)**：
    - 严禁在函数体内部重复声明与模块级常量同值或同名的局部 `UPPER_SNAKE_CASE` 常量，由 `validate-nested-constant-cleanliness.js` 门禁持续看守。

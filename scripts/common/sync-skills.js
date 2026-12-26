@@ -2,7 +2,7 @@
  * Module: Governance Tooling — Workspace Skills Synchronization & Parity Utility
  * File Path: scripts/common/sync-skills.js
  * Architecture Role: Single source of truth sync utility ensuring 100% byte parity
- *   between the root `.agents/skills/` catalog and `.agents/plugins/workspace-governance/skills/`.
+ *   between the root `.agents/skills/` catalog and `.agents/plugin-packages/workspace-governance/skills/`.
  * Dependencies & Triggers: Node.js standard libraries (fs, path);
  *   invoked manually, by pre-commit hooks, or by validation workflows.
  * Responsibilities:
@@ -115,6 +115,20 @@ function syncDirectories(srcDir, destDir) {
 }
 
 /**
+ * Remove legacy runtime duplicates under `.agents/plugins/workspace-governance/` (`skills/`, `rules/`)
+ * so Antigravity does not double-inject root `AGENTS.md` and `.agents/skills/`.
+ *
+ * @param {string} runtimeDir - Runtime plugin root directory.
+ * @returns {void}
+ */
+function pruneRuntimeDuplicateSkills(runtimeDir) {
+  const legacySkills = path.join(runtimeDir, 'skills');
+  if (fs.existsSync(legacySkills)) {
+    fs.rmSync(legacySkills, { recursive: true, force: true });
+  }
+}
+
+/**
  * Main command line runner.
  *
  * @returns {number} Exit code.
@@ -122,7 +136,8 @@ function syncDirectories(srcDir, destDir) {
 function main() {
   const repoRoot = path.resolve(__dirname, '../..');
   const srcDir = path.join(repoRoot, '.agents/skills');
-  const destDir = path.join(repoRoot, '.agents/plugins/workspace-governance/skills');
+  const runtimeDir = path.join(repoRoot, '.agents/plugins/workspace-governance');
+  const destDir = path.join(repoRoot, '.agents/plugin-packages/workspace-governance/skills');
   const isCheckMode = process.argv.includes('--check') || process.argv.includes('--check-only');
 
   if (!fs.existsSync(srcDir)) {
@@ -130,33 +145,35 @@ function main() {
     return 1;
   }
 
-  // Agent definitions and the rulebook mirror live in the same derived bundle and drift for the
-  // same reason (nobody remembers the second copy). Delegating keeps one heal command for the
-  // operator instead of two that must both be run in the right order.
   const agentMirror = require('./sync-agents-mirror');
   const agentCode = agentMirror.run({ checkOnly: isCheckMode });
   if (agentCode !== 0) return agentCode;
 
   if (isCheckMode) {
+    if (fs.existsSync(path.join(runtimeDir, 'skills'))) {
+      process.stderr.write('[sync-skills] Runtime plugin contains duplicate skills/; run `node scripts/common/sync-skills.js` to prune.\n');
+      return 1;
+    }
     if (!fs.existsSync(destDir)) {
-      process.stderr.write(`[sync-skills] Destination plugin directory not found: ${destDir}\n`);
+      process.stderr.write(`[sync-skills] Export bundle directory not found: ${destDir}\n`);
       return 1;
     }
     const diff = compareDirectories(srcDir, destDir);
     const totalDrift = diff.missing.length + diff.modified.length + diff.extra.length;
     if (totalDrift > 0) {
-      process.stderr.write(`[sync-skills] Detected drift between root skills and plugin bundle (${totalDrift} items):\n`);
-      if (diff.missing.length > 0) process.stderr.write(`  - Missing in plugin: ${diff.missing.join(', ')}\n`);
-      if (diff.modified.length > 0) process.stderr.write(`  - Modified in plugin: ${diff.modified.join(', ')}\n`);
-      if (diff.extra.length > 0) process.stderr.write(`  - Extra in plugin: ${diff.extra.join(', ')}\n`);
+      process.stderr.write(`[sync-skills] Detected drift between root skills and export bundle (${totalDrift} items):\n`);
+      if (diff.missing.length > 0) process.stderr.write(`  - Missing in bundle: ${diff.missing.join(', ')}\n`);
+      if (diff.modified.length > 0) process.stderr.write(`  - Modified in bundle: ${diff.modified.join(', ')}\n`);
+      if (diff.extra.length > 0) process.stderr.write(`  - Extra in bundle: ${diff.extra.join(', ')}\n`);
       return 1;
     }
-    process.stdout.write(`✔ Skills parity verified: root and plugin skills are 100% identical.\n`);
+    process.stdout.write(`✔ Skills parity verified: root and export bundle skills are 100% identical.\n`);
     return 0;
   }
 
+  pruneRuntimeDuplicateSkills(runtimeDir);
   const updated = syncDirectories(srcDir, destDir);
-  process.stdout.write(`✔ Synced skills to plugin bundle (${updated} files copied/updated).\n`);
+  process.stdout.write(`✔ Synced skills to export bundle (${updated} files copied/updated).\n`);
   return 0;
 }
 

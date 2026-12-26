@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/item_namespace_registry/item_instance_factory.gd
 # 架构定位: Domain Factory / Entity Assembler
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
-# 职责说明: 统一发放入口：注册表原型 → 实例 + 权威 UID（发放来源前缀隔离）。 GM give / CDKey / 邮件礼物 / 抽卡 / 服务器发放一律经本工厂， 杜绝各调用路径自造实例 ID 漂移；item_id 兼容保留（item_id_prefix 非空时沿用）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
+# 职责说明: 统一发放入口：注册表原型 → 实例 + 权威 UID（发放来源前缀隔离）。 GM give / CDKey / 邮件礼物 / 抽卡 / 服务器发放一律经本工厂，
+# 杜绝各调用路径自造实例 ID 漂移；item_id 兼容保留（item_id_prefix 非空时沿用）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -15,10 +17,9 @@ class_name ItemInstanceFactory extends RefCounted
 # ==============================================================================
 
 ## 构建实例：prototype 原型 + 显示名 + UID 前缀（必为已登记前缀）+ 兼容 item_id 前缀
-## 品质透传：prototype 声明 quality_tier 时经统一基线解析写入快照；未声明零影响。
-## 新增可选参 quality_registry——发放热循环（十连/批量邮件/任务奖励）可传入
-## 装配期单例复用，缺省经 GameBootstrap.quality_tier_registry() 懒装配安全回退，杜绝每实例
-## new()+reload_configuration() 整表重建（调用方既有签名零破坏）。
+## 品质透传：prototype 声明 quality_tier 时经统一基线解析写入快照；未声明时保持默认。
+## 可选传入 quality_registry（供批量发放热路径复用装配期单例）；缺省时经 GameBootstrap 懒装配，
+## 避免每次调用新建 QualityTierRegistry 整表重建（向后兼容既有调用签名）。
 static func build_instance(
 	prototype: ItemRegistryCatalog.ItemPrototypeTemplate,
 	display_name: String,

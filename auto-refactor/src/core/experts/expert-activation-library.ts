@@ -27,7 +27,6 @@ import {
     CATEGORY_GENERAL_CODE,
 } from '../router/sliceTypes';
 import type { MoEExpertProfile } from './expert-types';
-import type { LegacyExpertManifestEntry } from './expert-catalog';
 import { EXPERT_CATALOG, EXPERT_BY_ID, EXPERT_BY_BIT } from './expert-catalog';
 
 // ============================================================================
@@ -292,20 +291,18 @@ export function getLanguageExclusiveBitmask(language: string): number {
 }
 
 // ============================================================================
-// 3. Backward-Compatible Matrix Derivation & Validation Shims
+// 3. Matrix Derivation & Catalog Integrity Validation
 // ============================================================================
 
 /**
  * Dynamically derive the category-to-analyzer mapping matrix.
  *
- * Fully backward-compatible with legacy deriveCategoryMatrix(manifest).
- *
- * @param _manifest - Legacy manifest argument, accepted for signature compatibility only. The
- *   catalog is now compiled in, so the value is ignored and passing it changes nothing.
+ * @param _catalog - Optional expert catalog argument; the compiled catalog projection is always
+ *   authoritative.
  * @returns The frozen category-to-analyzer map.
  */
 export function deriveCategoryMatrix(
-    _manifest?: readonly LegacyExpertManifestEntry[],
+    _catalog?: readonly MoEExpertProfile[],
 ): Record<DiffSemanticCategory, readonly string[]> {
     return CATEGORY_ANALYZER_MAP;
 }
@@ -313,45 +310,43 @@ export function deriveCategoryMatrix(
 /**
  * Dynamically derive the archetype-to-analyzer mapping matrix.
  *
- * Fully backward-compatible with legacy deriveArchetypeMatrix(manifest).
- *
- * @param _manifest - Legacy manifest argument, accepted for signature compatibility only. The
- *   catalog is now compiled in, so the value is ignored and passing it changes nothing.
+ * @param _catalog - Optional expert catalog argument; the compiled catalog projection is always
+ *   authoritative.
  * @returns The frozen archetype-to-analyzer map.
  */
 export function deriveArchetypeMatrix(
-    _manifest?: readonly LegacyExpertManifestEntry[],
+    _catalog?: readonly MoEExpertProfile[],
 ): Record<ProjectArchetype, readonly string[]> {
     return ARCHETYPE_ANALYZER_MAP;
 }
 
 /**
- * Validate manifest integrity and normative constraints (C-01, C-02, C-04, N-08).
+ * Validate expert catalog integrity and normative constraints (C-01, C-02, C-04, N-08).
  *
- * @param manifest - List of expert manifests to validate.
+ * @param catalog - List of MoE expert profiles to validate.
  */
-export function validateExpertManifest(manifest: readonly LegacyExpertManifestEntry[]): void {
+export function validateExpertManifest(catalog: readonly MoEExpertProfile[]): void {
     const ids = new Set<string>();
-    for (const entry of manifest) {
+    for (const entry of catalog) {
         if (ids.has(entry.id)) {
             throw new Error(`[DUPLICATE_EXPERT_ID] Duplicate expert id: ${entry.id}`);
         }
         ids.add(entry.id);
 
-        if (!entry.signals || entry.signals.length === 0) {
+        if (!entry.affinities.signals || entry.affinities.signals.length === 0) {
             throw new Error(`[EMPTY_SIGNALS] Expert ${entry.id} must declare at least one signal`);
         }
 
-        if (entry.steadyCostUs < 0) {
+        if (entry.serving.steadyCostUs < 0) {
             throw new Error(`[INVALID_COST] Expert ${entry.id} steadyCostUs must be non-negative`);
         }
 
-        if (entry.weight <= 0) {
+        if (entry.serving.weight <= 0) {
             throw new Error(`[INVALID_WEIGHT] Expert ${entry.id} weight must be positive`);
         }
 
         // C-04: Security family strictly prohibited from fallback 'skip'
-        if (entry.isSecurityFamily && entry.fallback === 'skip') {
+        if (entry.governance.isSecurityFamily && entry.serving.fallback === 'skip') {
             throw new Error(
                 `[SECURITY_FALLBACK_VIOLATION] Security expert ${entry.id} cannot declare fallback 'skip'`,
             );

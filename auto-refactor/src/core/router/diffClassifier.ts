@@ -15,6 +15,8 @@
  *   general code falls back to GENERAL_CODE, keeping downstream routing fail-open.
  */
 
+import * as path from 'path';
+import { defaultLanguageRegistry } from '../ast/language-registry';
 import { computeEditRangesWithOps, linesOf } from '../diff/edit-diff';
 import { DIFF_OP_DELETE, DIFF_OP_INSERT } from '../diff/myers-algorithm';
 import type { MutationSignal } from '../experts';
@@ -148,37 +150,13 @@ function inspectLines(lines: string[]): DiffLineObservation {
     };
 }
 
-const PATH_EXTENSION_LANGUAGE_MAP: Record<string, string> = {
-    '.ts': 'typescript',
-    '.tsx': 'typescript',
-    '.mts': 'typescript',
-    '.cts': 'typescript',
-    '.js': 'javascript',
-    '.jsx': 'javascript',
-    '.mjs': 'javascript',
-    '.cjs': 'javascript',
-    '.py': 'python',
-    '.rs': 'rust',
-    '.go': 'go',
-    '.gd': 'gdscript',
-    '.sh': 'shell',
-    '.bash': 'shell',
-    '.zsh': 'shell',
-    '.ps1': 'shell',
-    '.psm1': 'shell',
-    '.psd1': 'shell',
-    '.md': 'markdown',
-};
-
-/**
- * Infer source language from file path extension.
- */
+/** Infer the routing language, including legacy TS aliases and shared shell routing. */
 function inferLanguageFromPath(filePath?: string): string | undefined {
     if (!filePath) return undefined;
-    const dot = filePath.lastIndexOf('.');
-    if (dot < 0) return undefined;
-    const ext = filePath.slice(dot).toLowerCase();
-    return PATH_EXTENSION_LANGUAGE_MAP[ext];
+    const extension = path.extname(filePath).toLowerCase();
+    if (extension === '.mts' || extension === '.cts') return 'typescript';
+    const language = defaultLanguageRegistry.getLanguageByExtension(extension)?.id;
+    return language === 'powershell' ? 'shell' : language;
 }
 
 /**

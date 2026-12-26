@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "defaults": {
+    "miriFlags": "-Zmiri-disable-isolation -Zmiri-strict-provenance -Zmiri-symbolic-alignment-check",
+    "kaniOutputFormat": "terse",
+    "kaniHarnessTimeoutSec": 90,
+    "kaniMaxJobs": 4,
+    "kaniWslDistro": "Ubuntu",
+    "kaniCacheRoot": "$HOME/.cache/formal-kani-target"
+  },
+  "scopes": {
+    "fractal-git": {
+      "manifest": "fractal-git/Cargo.toml",
+      "dst": [
+        { "package": "fg-storage", "test": "dst_crash_recovery" }
+      ],
+      "proptest": [
+        { "test": "proptest_kernel_invariants" }
+      ],
+      "loom": [
+        { "package": "fg-pools", "test": "loom_morsel_and_sieve" }
+      ],
+      "miri": [
+        { "package": "fg-core", "target": "lib", "filter": "simd" },
+        { "package": "fg-index", "target": "lib", "filter": "dense_index" }
+      ],
+      "kani": [
+        { "package": "fg-core" },
+        { "package": "fg-index" },
+        { "package": "fg-native" }
+      ]
+    },
+    "auto-refactor": {
+      "manifest": "auto-refactor/crates/Cargo.toml",
+      "dst": [],
+      "proptest": [],
+      "loom": [],
+      "miri": [
+        { "package": "ops-pattern", "target": "lib", "filter": "" }
+      ],
+      "kani": []
+    }
+  }
+}

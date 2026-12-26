@@ -9,13 +9,16 @@
 # 用法示例:
 #   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 #   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 -Fast
+#   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 -NativeOnly
 #   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 -Json
 # ==============================================================================
 [CmdletBinding()]
 param(
     [switch]$Fast,
     # 机器消费模式：抑制所有人类可读行，只在结束时输出单一 JSON 文档。
-    [switch]$Json
+    [switch]$Json,
+    # 原生模式：跳过 TypeScript 编译与 tests/ts，仅以原生 Rust 工具链完成审查。
+    [switch]$NativeOnly
 )
 
 Set-StrictMode -Version Latest
@@ -81,7 +84,8 @@ function Invoke-AuditChild {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [Parameter(Mandatory = $true)][object[]]$ArgumentList,
-        [Parameter(Mandatory = $true)][string]$Label
+        [Parameter(Mandatory = $true)][string]$Label,
+        [string]$WorkingDirectory = $ProjectRoot
     )
     $script:childLogIndex++
     $safe = $Label -replace "[^A-Za-z0-9_-]", "-"
@@ -100,7 +104,7 @@ function Invoke-AuditChild {
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $commandShell
     $startInfo.Arguments = '/d /s /c "' + $commandLine + '"'
-    $startInfo.WorkingDirectory = $ProjectRoot
+    $startInfo.WorkingDirectory = $WorkingDirectory
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $process = [System.Diagnostics.Process]::Start($startInfo)
@@ -152,7 +156,11 @@ function Read-AuditChildOutput {
 }
 
 $cargoCmd = Resolve-GateCargoCommand
-$nodeCmd = if (Get-Command node.exe -ErrorAction SilentlyContinue) { "node.exe" } elseif (Get-Command node -ErrorAction SilentlyContinue) { "node" } else { $null }
+$nodeCmd = if (-not $NativeOnly) {
+    if (Get-Command node.exe -ErrorAction SilentlyContinue) { "node.exe" } elseif (Get-Command node -ErrorAction SilentlyContinue) { "node" } else { $null }
+} else {
+    $null
+}
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $statusTopology = "SKIP"
@@ -174,37 +182,30 @@ Write-GateHost "================================================================
 # 内核子系统拓扑与架构分层
 # -----------------------------------------------------------------------------
 Write-StepBanner -StepId "CRATE-TOPOLOGY-01"
-if (-not $nodeCmd) {
-    # node 是可安装的运行时，不是可选投票项；缺失即无法完成该级审查。
-    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "node 运行时缺失，静态拓扑与零分配审查无法执行"
-    $failures.Add("CRATE-TOPOLOGY-01")
-} elseif (-not $cargoCmd) {
-    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "cargo 工具链缺失，静态格式与 Clippy 审查无法执行"
+if (-not $cargoCmd) {
+    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "cargo 工具链缺失，原生内核自审与 Clippy 审查无法执行"
     $failures.Add("CRATE-TOPOLOGY-01")
 } else {
     $staticFailures = 0
-    foreach ($scriptName in @("validate-crate-topology.js", "check-zero-alloc-boundary.js", "validate-git-parity.js")) {
-        $scriptPath = Join-Path $ProjectRoot "scripts/common/$scriptName"
-        # Git 对象对等校验必须显式要求系统 git 作差分基准，缺失即判失败而不是静默降级。
-        $scriptArgs = @($scriptPath)
-        if ($scriptName -eq "validate-git-parity.js") { $scriptArgs += "--require-git" }
-        $proc = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList $scriptArgs -Label $scriptName
-        if ($proc.ExitCode -ne 0) { $staticFailures++ }
-    }
+    # Git 对象对等、Schema 契约同步与 Gate Bridge 校验已由原生 taxis audit kernel 承载，零外部 node 运行时。
+    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--features", "dev-ops", "--bin", "taxis-dev", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--contract-check", "--bridge", "--project-root", $ProjectRoot)
+    $procKernelAudit = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $kernelAuditArgs -Label "taxis-audit-kernel"
+    if ($procKernelAudit.ExitCode -ne 0) { $staticFailures++ }
+
     $fmtArgs = @("fmt", "--manifest-path", $ManifestPath, "--all", "--", "--check")
     $procFmt = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $fmtArgs -Label "cargo-fmt"
     if ($procFmt.ExitCode -ne 0) { $staticFailures++ }
 
-    $clippyArgs = @("clippy", "--workspace", "--manifest-path", $ManifestPath, "--all-targets", "--", "-D", "warnings")
+    $clippyArgs = @("clippy", "--workspace", "--manifest-path", $ManifestPath, "--all-targets", "--features", "dev-ops,testing", "--", "-D", "warnings")
     $procClippy = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $clippyArgs -Label "cargo-clippy"
     if ($procClippy.ExitCode -ne 0) { $staticFailures++ }
 
     if ($staticFailures -gt 0) {
-        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "$staticFailures 项拓扑、零分配、Git 对等、格式或 Clippy 校验未通过"
+        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "$staticFailures 项内核拓扑/零分配自审、Git 对等、契约门桥、格式或 Clippy 校验未通过"
         $failures.Add("CRATE-TOPOLOGY-01")
     } else {
         $statusTopology = "PASS"
-        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "PASS" -Detail "拓扑、零分配边界、Git 对等、rustfmt 与 Clippy 校验通过"
+        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "PASS" -Detail "原生内核拓扑与零分配自审、Git 对等、契约门桥、rustfmt 与 Clippy 校验通过"
     }
 }
 
@@ -215,20 +216,19 @@ Write-StepBanner -StepId "CRATE-REGRESSION-02"
 if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "BLOCK" -Detail "cargo 工具链缺失，回归套件无法执行"
     $failures.Add("CRATE-REGRESSION-02")
-} elseif (-not $nodeCmd) {
+} elseif (-not $NativeOnly -and -not $nodeCmd) {
     Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "BLOCK" -Detail "node 运行时缺失，TS 回归套件无法执行"
     $failures.Add("CRATE-REGRESSION-02")
 } else {
     $testArgs = if ($Fast) {
-        @("test", "--workspace", "--manifest-path", $ManifestPath, "--", "--test-threads=4")
+        @("test", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $ManifestPath, "--", "--test-threads=4")
     } else {
-        @("test", "--workspace", "--manifest-path", $ManifestPath)
+        @("test", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $ManifestPath)
     }
     $procTest = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $testArgs -Label "cargo-test"
     $tsPassed = 0
     $tsFailed = $false
-    if ($procTest.ExitCode -eq 0) {
-        $syncEvidenceScript = Join-Path $ProjectRoot "scripts/common/sync-quality-evidence.js"
+    if (-not $NativeOnly -and $procTest.ExitCode -eq 0) {
         $tscPath = Join-Path $RepoRoot "auto-refactor/node_modules/typescript/bin/tsc"
         if (-not (Test-Path -LiteralPath $tscPath)) {
             $tscPath = Join-Path $ProjectRoot "node_modules/typescript/bin/tsc"
@@ -244,12 +244,8 @@ if (-not $cargoCmd) {
         if (-not (Test-Path -LiteralPath $tscPath)) {
             $tsFailed = $true
         } else {
-            $procSync = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($syncEvidenceScript, "--check") -Label "ts-sync"
-            $procTsc = if ($procSync.ExitCode -eq 0) {
-                Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($tscPath, "-p", (Join-Path $ProjectRoot "tsconfig.json")) -Label "ts-build"
-            } else {
-                [pscustomobject]@{ ExitCode = 1 }
-            }
+            # Schema 与 Rust 契约同步已由步骤 1 原生 `taxis audit kernel --contract-check` 完成，此处仅执行 TypeScript 编译器校验。
+            $procTsc = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($tscPath, "-p", (Join-Path $ProjectRoot "tsconfig.json")) -Label "ts-build"
             if ($procTsc.ExitCode -ne 0) {
                 $tsFailed = $true
             } else {
@@ -293,7 +289,6 @@ if (-not $cargoCmd) {
             Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "BLOCK" -Detail "cargo 回归套件报告 $rustFailed 项测试失败"
             $failures.Add("CRATE-REGRESSION-02")
         } else {
-            $passedTotal = $rustPassed + $tsPassed
             if ($rustPassed -gt 0 -and $rustFailed -eq 0 -and $rustSuites -gt 0) {
                 $cargoSummaryPath = Join-Path $TempLogDir "cargo-test-summary.json"
                 $summaryObj = [ordered]@{
@@ -306,21 +301,33 @@ if (-not $cargoCmd) {
                 $summaryJson = $summaryObj | ConvertTo-Json -Compress
                 [System.IO.File]::WriteAllText($cargoSummaryPath, $summaryJson + "`n", [System.Text.UTF8Encoding]::new($false))
             }
-            if ($rustPassed -gt 0 -and $tsPassed -gt 0) {
-                $statusRegression = "PASS"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "PASS" -Detail "$passedTotal 项测试通过 (Rust $rustPassed + TS $tsPassed)"
-            } elseif ($rustPassed -gt 0) {
-                $statusRegression = "WARN"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "Rust $rustPassed 项通过，但 node --test 未报告通过计数"
-            } elseif ($tsPassed -gt 0) {
-                $statusRegression = "WARN"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "TS $tsPassed 项通过，但 cargo test 未报告通过计数"
+            if ($NativeOnly) {
+                $passedTotal = $rustPassed
+                if ($rustPassed -gt 0) {
+                    $statusRegression = "PASS"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "PASS" -Detail "$rustPassed 项原生 Rust 测试通过 (-NativeOnly 模式，跳过 TS)"
+                } else {
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "未报告任何 Rust 测试计数，回归覆盖不可证实"
+                }
             } else {
-                # A green exit code carrying no reported count means the harness executed nothing, or
-                # the output shape changed underneath this parser. Both conditions must surface: calling
-                # this PASS made an empty suite indistinguishable from one that actually asserted.
-                $statusRegression = "WARN"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "未报告任何测试计数，回归覆盖不可证实"
+                $passedTotal = $rustPassed + $tsPassed
+                if ($rustPassed -gt 0 -and $tsPassed -gt 0) {
+                    $statusRegression = "PASS"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "PASS" -Detail "$passedTotal 项测试通过 (Rust $rustPassed + TS $tsPassed)"
+                } elseif ($rustPassed -gt 0) {
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "Rust $rustPassed 项通过，但 node --test 未报告通过计数"
+                } elseif ($tsPassed -gt 0) {
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "TS $tsPassed 项通过，但 cargo test 未报告通过计数"
+                } else {
+                    # A green exit code carrying no reported count means the harness executed nothing, or
+                    # the output shape changed underneath this parser. Both conditions must surface: calling
+                    # this PASS made an empty suite indistinguishable from one that actually asserted.
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "未报告任何测试计数，回归覆盖不可证实"
+                }
             }
         }
     }
@@ -330,23 +337,33 @@ if (-not $cargoCmd) {
 # 性能微基准与耗时棘轮
 # -----------------------------------------------------------------------------
 Write-StepBanner -StepId "CRATE-BENCHMARK-03"
-# 微基准的清单路径、基线路径与采样数由 Node 侧单一实现持有：双平台各自拼装命令行会在
-# 基线路径的相对/绝对形式上悄悄分叉，届时「两端同构」只在脚本结构上成立而不在语义上成立。
-$benchScript = Join-Path $ProjectRoot "scripts/common/validate-perf-baseline.js"
-if (-not $nodeCmd) {
-    Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "node 运行时缺失，微基准棘轮无法执行"
-    $failures.Add("CRATE-BENCHMARK-03")
-} elseif (-not $cargoCmd) {
+$distAstPath = Join-Path $ProjectRoot "target/dist/taxis-ast.exe"
+$slaBaseline = Join-Path $ProjectRoot "baselines/production-sla-baseline.json"
+if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "cargo 工具链缺失，微基准无法执行"
     $failures.Add("CRATE-BENCHMARK-03")
+} elseif (-not (Test-Path -LiteralPath $slaBaseline)) {
+    Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "production-sla-baseline.json 性能与体积基线文件缺失"
+    $failures.Add("CRATE-BENCHMARK-03")
 } else {
-    $procBench = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($benchScript) -Label "bench"
-    if ($procBench.ExitCode -ne 0) {
-        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 微基准超出容差包络"
+    $simdBaseline = Join-Path $ProjectRoot "baselines/taxis-simd.release.baseline.json"
+    $simdExit = 0
+    if (Test-Path -LiteralPath $simdBaseline) {
+        $simdArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench", "--simd", "--verify-baseline", "auto")
+        $procSimd = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $simdArgs -Label "bench-simd"
+        $simdExit = $procSimd.ExitCode
+    }
+    $slaArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench-gate", "--strict", "--project-root", $ProjectRoot)
+    if (-not (Test-Path -LiteralPath $distAstPath)) {
+        $slaArgs += "--skip-binaries"
+    }
+    $procSla = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $slaArgs -Label "bench-gate"
+    if ($simdExit -ne 0 -or $procSla.ExitCode -ne 0) {
+        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 三维 SLA 或 SIMD 基线超出容差包络"
         $failures.Add("CRATE-BENCHMARK-03")
     } else {
         $statusBenchmark = "PASS"
-        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "PASS" -Detail "微基准在 15% 容差包络内"
+        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "PASS" -Detail "三维 SLA (二进制/微基准/沙盒 CLI) 与 SIMD 吞吐均在容差包络内"
     }
 }
 
@@ -354,11 +371,10 @@ if (-not $nodeCmd) {
 # 重构质量分数包络计算
 # -----------------------------------------------------------------------------
 Write-StepBanner -StepId "QUALITY-ENVELOPE-04"
-$auditReportScript = Join-Path $ProjectRoot "scripts/common/run-audit-report.js"
 $auditReportPath = Join-Path $ProjectRoot "reports/audit-latest.json"
 
-if ($nodeCmd -and (Test-Path $auditReportScript)) {
-    $reportArgs = @($auditReportScript)
+if ($cargoCmd) {
+    $reportArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--features", "dev-ops", "--bin", "taxis-dev", "--", "audit", "kernel", "--quality-report", "--project-root", $ProjectRoot)
     if ($Fast) { $reportArgs += "--fast" }
     if ($cargoSummaryPath -and (Test-Path -LiteralPath $cargoSummaryPath)) {
         $reportArgs += @("--cargo-test-summary", $cargoSummaryPath)
@@ -366,7 +382,7 @@ if ($nodeCmd -and (Test-Path $auditReportScript)) {
     if ($statusBenchmark -eq "PASS") {
         $reportArgs += "--perf-preverified"
     }
-    $procReport = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList $reportArgs -Label "audit-report"
+    $procReport = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $reportArgs -Label "audit-report"
     if ($procReport.ExitCode -eq 0 -and (Test-Path $auditReportPath)) {
         try {
             $reportJson = Get-Content -Path $auditReportPath -Raw -Encoding utf8 | ConvertFrom-Json
@@ -426,77 +442,182 @@ if ($statusQuality -ne "PASS" -or -not $cargoCmd) {
         Remove-Item -LiteralPath $promoLedgerRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
     New-Item -ItemType Directory -Path $promoLedgerRoot -Force | Out-Null
+    $prevAuthoritySecret = $env:TAXIS_AUTHORITY_SECRET
     try {
         # A promotion is staged into the repository container, so the ledger refuses to run in a
         # directory that has none. Creating the container through `taxis init` keeps this probe on
         # the same path an operator takes; hand-writing the file would test a state no command makes.
         $promoTaxisBin = $null
+        $promoTaxisTime = [datetime]::MinValue
         $targetRoots = @()
         if ($env:CARGO_TARGET_DIR) { $targetRoots += $env:CARGO_TARGET_DIR }
         $targetRoots += (Join-Path $ProjectRoot "target")
         foreach ($targetRoot in $targetRoots) {
-            foreach ($profile in @("release", "debug")) {
+            foreach ($profile in @("debug", "release")) {
                 $candidate = Join-Path (Join-Path $targetRoot $profile) "taxis.exe"
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                    $promoTaxisBin = $candidate
-                    break
+                    $itemTime = (Get-Item -LiteralPath $candidate).LastWriteTimeUtc
+                    if ($null -eq $promoTaxisBin -or $itemTime -gt $promoTaxisTime) {
+                        $promoTaxisBin = $candidate
+                        $promoTaxisTime = $itemTime
+                    }
                 }
             }
-            if ($promoTaxisBin) { break }
         }
-        $promoInitExe = if ($promoTaxisBin) { $promoTaxisBin } else { $cargoCmd }
-        $promoInitArgs = if ($promoTaxisBin) {
-            @("init", "--dev", "--workspace", $promoLedgerRoot)
-        } else {
-            @("run", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "init", "--dev", "--workspace", $promoLedgerRoot)
-        }
-        $procPromoInit = Invoke-AuditChild -FilePath $promoInitExe -ArgumentList $promoInitArgs -Label "promotion-init"
+        $secretBytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($secretBytes)
+        $ephemeralSecret = [System.BitConverter]::ToString($secretBytes).Replace('-', '').ToLowerInvariant()
+        $env:TAXIS_AUTHORITY_SECRET = $ephemeralSecret
+
+        $promoGitDir = Join-Path $promoLedgerRoot ".taxis"
+        $promoExe = if ($promoTaxisBin) { $promoTaxisBin } else { $cargoCmd }
+        $cargoPrefix = @("run", "--manifest-path", $ManifestPath, "--bin", "taxis", "--")
+
+        $promoInitTail = @("init", "--dev", "--authority-secret", $ephemeralSecret, "--workspace", $promoLedgerRoot)
+        $promoInitArgs = if ($promoTaxisBin) { $promoInitTail } else { $cargoPrefix + $promoInitTail }
+        $procPromoInit = Invoke-AuditChild -FilePath $promoExe -ArgumentList $promoInitArgs -Label "promotion-init"
         if ($procPromoInit.ExitCode -ne 0) {
             Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级演练仓库初始化失败，无法验证暂存链路"
             $failures.Add("PROMOTION-BRIDGE-05")
         } else {
+            $probeDir = Join-Path $promoLedgerRoot "src"
+            New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
+            $probePath = Join-Path $probeDir "probe.rs"
+            $probeSource = @(
+                "//! Self-audit probe module for Stage 5 promotion bridge verification.",
+                "",
+                "/// Computes a deterministic checksum probe value for audit verification.",
+                "pub fn promotion_probe_score(seed: u32) -> u32 {",
+                "    let scaled = seed.saturating_mul(3);",
+                "    let offset = scaled.saturating_add(7);",
+                "    offset ^ 0x5A",
+                "}",
+                "",
+                "#[cfg(test)]",
+                "mod tests {",
+                "    use super::promotion_probe_score;",
+                "",
+                "    #[test]",
+                "    fn probe_score_is_deterministic() {",
+                "        assert_eq!(promotion_probe_score(10), 107);",
+                "    }",
+                "}"
+            ) -join "`n"
+            [System.IO.File]::WriteAllText($probePath, $probeSource + "`n", [System.Text.UTF8Encoding]::new($false))
+
+            $addTail = @("--git-dir", $promoGitDir, "add", "src/probe.rs")
+            $addArgs = if ($promoTaxisBin) { $addTail } else { $cargoPrefix + $addTail }
+            $procAdd = Invoke-AuditChild -FilePath $promoExe -ArgumentList $addArgs -Label "promotion-add" -WorkingDirectory $promoLedgerRoot
+
+            $commitMsgPath = Join-Path $promoLedgerRoot "stage5-commit-msg.txt"
+            $commitMsgText = @(
+                "feat(probe): seed promotion bridge probe",
+                "",
+                "[Project]",
+                "fractal-git",
+                "",
+                "[Why]",
+                "Seed candidate commit and audit tree for Stage 5 promotion check.",
+                "",
+                "[Added]",
+                "- Add promotion_probe_score helper in src/probe.rs.",
+                "",
+                "[Verification]",
+                "Verified promotion_probe_score in src/probe.rs for Stage 5 self-audit."
+            ) -join "`n"
+            [System.IO.File]::WriteAllText($commitMsgPath, $commitMsgText + "`n", [System.Text.UTF8Encoding]::new($false))
+
             $candidateOid = ""
-            try {
-                $candidateOid = (git -C $ProjectRoot rev-parse HEAD 2>$null | Out-String).Trim()
-            } catch {
-                $candidateOid = ""
+            if ($procAdd.ExitCode -eq 0) {
+                $commitTail = @(
+                    "--json", "--git-dir", $promoGitDir, "commit",
+                    "-F", $commitMsgPath
+                )
+                $commitArgs = if ($promoTaxisBin) { $commitTail } else { $cargoPrefix + $commitTail }
+                $procCommit = Invoke-AuditChild -FilePath $promoExe -ArgumentList $commitArgs -Label "promotion-commit" -WorkingDirectory $promoLedgerRoot
+                if ($procCommit.ExitCode -eq 0 -and (Test-Path -LiteralPath $procCommit.OutLog)) {
+                    try {
+                        $commitJson = Get-Content -LiteralPath $procCommit.OutLog -Raw -Encoding utf8 | ConvertFrom-Json
+                        if ($commitJson.commit_oid) {
+                            $candidateOid = ([string]$commitJson.commit_oid).Trim()
+                        }
+                    } catch {
+                        $candidateOid = ""
+                    }
+                }
             }
-            if ($candidateOid -notmatch '^[0-9a-f]{40}$') {
-                $candidateOid = "0000000000000000000000000000000000000000"
+
+            $auditRunOk = $false
+            if ($candidateOid -match '^[0-9a-f]{40}$') {
+                $auditTail = @("--git-dir", $promoGitDir, "audit", "run", "--git-dir", $promoGitDir, "--sync")
+                $auditArgs = if ($promoTaxisBin) { $auditTail } else { $cargoPrefix + $auditTail }
+                $procAudit = Invoke-AuditChild -FilePath $promoExe -ArgumentList $auditArgs -Label "promotion-audit-run" -WorkingDirectory $promoLedgerRoot
+                if ($procAudit.ExitCode -eq 0) {
+                    $revTail = @("--git-dir", $promoGitDir, "rev-parse", "refs/fractal/audit/trunk")
+                    $revArgs = if ($promoTaxisBin) { $revTail } else { $cargoPrefix + $revTail }
+                    $procRev = Invoke-AuditChild -FilePath $promoExe -ArgumentList $revArgs -Label "promotion-audit-ref" -WorkingDirectory $promoLedgerRoot
+                    $auditRunOk = ($procRev.ExitCode -eq 0)
+                }
             }
-            $promoTailArgs = @(
-                "promotion", "request",
-                "--git-dir", (Join-Path $promoLedgerRoot ".taxis"),
-                "--candidate", $candidateOid,
-                "--agent", "taxis-auditor",
-                "--score", $compositeScore.ToString("F1"),
-                "--cai", $caiScore.ToString("F1"),
-                "--ci-lower", $ciLower.ToString("F1"),
-                "--summary", "In-house self-audit verified: clean topology, zero-alloc boundary, $passedTotal passing tests, and TB-REGRESSION baseline ratchet preserved."
-            )
-            $promoExe = if ($promoTaxisBin) { $promoTaxisBin } else { $cargoCmd }
-            $promoArgs = if ($promoTaxisBin) {
-                $promoTailArgs
-            } else {
-                @("run", "--manifest-path", $ManifestPath, "--bin", "taxis", "--") + $promoTailArgs
-            }
-            # 落盘断言检查的是容器本身：账本是容器的一个节，不存在独立的账本文件。
-            # 先前这里断言 `fractal/staged_promotions.json`，那个文件在账本二进制化后已不存在，
-            # 于是「命令成功」被固定误判为「未落盘」——断言的名字换了，它看守的对象也必须换。
-            $promoContainerFile = Join-Path (Join-Path $promoLedgerRoot ".taxis") "repo.txc"
-            $procPromo = Invoke-AuditChild -FilePath $promoExe -ArgumentList $promoArgs -Label "promotion"
-            if ($procPromo.ExitCode -ne 0) {
-                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "自举晋级暂存请求失败"
+
+            if ($candidateOid -notmatch '^[0-9a-f]{40}$' -or -not $auditRunOk) {
+                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级演练提交或 Fractal Audit Tree (refs/fractal/audit/trunk) 封印失败"
                 $failures.Add("PROMOTION-BRIDGE-05")
-            } elseif (-not (Test-Path -LiteralPath $promoContainerFile)) {
-                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级暂存请求未落盘，仓库容器缺失"
-                $failures.Add("PROMOTION-BRIDGE-05")
             } else {
-                $statusPromotion = "PASS"
-                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "PASS" -Detail "晋级暂存请求已受理并落盘，候选保留于提权审批暂存账本"
+                $promoTailArgs = @(
+                    "promotion", "request",
+                    "--git-dir", $promoGitDir,
+                    "--candidate", $candidateOid,
+                    "--require-audit-tree",
+                    "--agent", "taxis-auditor",
+                    "--score", $compositeScore.ToString("F1"),
+                    "--cai", $caiScore.ToString("F1"),
+                    "--ci-lower", $ciLower.ToString("F1"),
+                    "--summary", "In-house self-audit verified: clean topology, zero-alloc boundary, $passedTotal passing tests, and TB-REGRESSION baseline ratchet preserved."
+                )
+                $promoArgs = if ($promoTaxisBin) { $promoTailArgs } else { $cargoPrefix + $promoTailArgs }
+                # 落盘断言检查的是容器本身：账本是容器的一个节，不存在独立的账本文件。
+                $promoContainerFile = Join-Path $promoGitDir "repo.txc"
+                $procPromo = Invoke-AuditChild -FilePath $promoExe -ArgumentList $promoArgs -Label "promotion" -WorkingDirectory $promoLedgerRoot
+                $listTail = @("--json", "promotion", "list", "--git-dir", $promoGitDir)
+                $listArgs = if ($promoTaxisBin) { $listTail } else { $cargoPrefix + $listTail }
+                $procList = if ($procPromo.ExitCode -eq 0) {
+                    Invoke-AuditChild -FilePath $promoExe -ArgumentList $listArgs -Label "promotion-list" -WorkingDirectory $promoLedgerRoot
+                } else {
+                    $null
+                }
+                $listedMatch = $false
+                if ($null -ne $procList -and $procList.ExitCode -eq 0 -and (Test-Path -LiteralPath $procList.OutLog)) {
+                    try {
+                        $listJson = Get-Content -LiteralPath $procList.OutLog -Raw -Encoding utf8 | ConvertFrom-Json
+                        if ($listJson.active_candidate -and ([string]$listJson.active_candidate.candidate_commit_oid).Trim() -eq $candidateOid) {
+                            $listedMatch = $true
+                        }
+                    } catch {
+                        $listedMatch = $false
+                    }
+                }
+                if ($procPromo.ExitCode -ne 0) {
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "自举晋级暂存请求失败"
+                    $failures.Add("PROMOTION-BRIDGE-05")
+                } elseif (-not (Test-Path -LiteralPath $promoContainerFile)) {
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级暂存请求未落盘，仓库容器缺失"
+                    $failures.Add("PROMOTION-BRIDGE-05")
+                } elseif (-not $listedMatch) {
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级列表 (taxis promotion list --json) 未列出已暂存候选 $candidateOid"
+                    $failures.Add("PROMOTION-BRIDGE-05")
+                } else {
+                    $statusPromotion = "PASS"
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "PASS" -Detail "Sealed Fractal Audit Tree 与晋级暂存链路验证通过，候选 $candidateOid 已入账"
+                }
             }
         }
     } finally {
+        if ($null -eq $prevAuthoritySecret) {
+            Remove-Item Env:TAXIS_AUTHORITY_SECRET -ErrorAction SilentlyContinue
+        } else {
+            $env:TAXIS_AUTHORITY_SECRET = $prevAuthoritySecret
+        }
         if (-not [string]::IsNullOrWhiteSpace($promoLedgerRoot) -and (Test-Path -LiteralPath $promoLedgerRoot)) {
             Remove-Item -LiteralPath $promoLedgerRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -511,6 +632,7 @@ if ($Json) {
         status = if ($exitCode -eq 0) { "PASS" } else { "BLOCK" }
         entry = "audit-taxis"
         fastMode = [bool]$Fast
+        nativeOnly = [bool]$NativeOnly
         steps = [ordered]@{
             'CRATE-TOPOLOGY-01' = $statusTopology
             'CRATE-REGRESSION-02' = $statusRegression

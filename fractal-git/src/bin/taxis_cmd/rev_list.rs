@@ -13,8 +13,7 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
-use std::collections::{HashMap, HashSet};
-
+use fg_core::models::{FastOidMap, FastOidSet};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{
     CommitCountVerdict, CommitCounter, CommitTelemetryConfig, FractalRef, Oid, TelemetryCommitNode,
@@ -59,7 +58,7 @@ pub fn handle_rev_list(ctx: &CliContext) {
         .unwrap_or_else(|resolve_err| reject(CliTag::ERROR, resolve_err));
 
     let records = collect_filtered_records(&view, &parsed);
-    let node_index: HashMap<Oid, TelemetryCommitNode> = records
+    let node_index: FastOidMap<TelemetryCommitNode> = records
         .iter()
         .map(|record| (record.oid, record.to_telemetry_node()))
         .collect();
@@ -115,10 +114,7 @@ fn parse_rev_list_args(args: &[String]) -> RevListArgs {
                 let digits = other.strip_prefix("-n").unwrap_or(&other[1..]);
                 match digits.parse::<usize>() {
                     Ok(val) => parsed.limit = Some(val),
-                    Err(_) => reject(
-                        CliTag::ERROR,
-                        format!("rev-list does not support the flag '{other}'"),
-                    ),
+                    Err(_) => reject_unknown_rev_list_flag(other),
                 }
             }
             spec => classify_revision(
@@ -129,6 +125,14 @@ fn parse_rev_list_args(args: &[String]) -> RevListArgs {
         }
     }
     parsed
+}
+
+#[cold]
+fn reject_unknown_rev_list_flag(other: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("rev-list does not support the flag '{other}'"),
+    )
 }
 
 /// Parses a numeric limit flag value or exits with an error.
@@ -160,8 +164,8 @@ fn collect_filtered_records(view: &RepoView, parsed: &RevListArgs) -> Vec<Commit
     }
 
     let walked = walk_commits(view, &include_oids).unwrap_or_else(|err| fail_fatal(err));
-    let excluded_oids: HashSet<Oid> = if exclude_oids.is_empty() {
-        HashSet::new()
+    let excluded_oids: FastOidSet = if exclude_oids.is_empty() {
+        FastOidSet::default()
     } else {
         walk_commits(view, &exclude_oids)
             .unwrap_or_else(|err| fail_fatal(err))

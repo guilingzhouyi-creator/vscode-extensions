@@ -27,7 +27,7 @@ export { extractMorphemeTokens, getIdentifierTokens };
  * loop counters, and explicit discards.
  */
 export const ALLOWED_SHORT_NAMES: ReadonlySet<string> = new Set(
-    'x y z dx dy w h id ip i j k _'.split(' '),
+    'x y z dx dy w h id ip i j k t _'.split(' '),
 );
 
 /**

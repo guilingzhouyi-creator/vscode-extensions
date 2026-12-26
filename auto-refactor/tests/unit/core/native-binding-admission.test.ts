@@ -13,18 +13,37 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { findUnsatisfiedBindingFields } from '../../../src/core/native/native-bridge';
+import {
+    findUnsatisfiedBindingFields,
+    getNativeCoreStatus,
+} from '../../../src/core/native/native-bridge';
 
-/** Members the assembly layer calls without a shim fallback; mirrored here to pin the contract. */
+/** Members required by the fail-closed Rust N-API kernel facade; mirrored here to pin the contract. */
 const ADMITTED_CONTRACT = [
     'computeHistogramDiff',
     'analyzeDependencyGraph',
     'fastPatternMatch',
+    'hasAnyPattern',
     'countDuplicateLines',
     'detectCloneBlocks',
+    'computeMinHash',
     'findClonePairs',
     'computeDominatorTree',
     'solveDataflow',
+    'computeBitParallelDistance',
+    'computeSimHash64',
+    'calculateSimHashHammingSimilarity',
+    'calculateTrigramCosineSimilarity',
+    'computeTemporalCoupling',
+    'evaluateBumpyRoad',
+    'batchProbeTriggers',
+    'scanBuiltinPreflight',
+    'computeShannonEntropy',
+    'computeStatisticalMoments',
+    'calculatePopoviciuDispersionPenalty',
+    'countBracesDetailed',
+    'computeWarshallTransitiveClosure',
+    'scanSecretsNative',
 ] as const;
 
 type Candidate = Record<string, unknown>;
@@ -60,5 +79,13 @@ describe('Native binding admission contract', () => {
         const candidate = candidateWith(ADMITTED_CONTRACT);
         candidate.findClonePairs = 'not-a-function';
         expect(findUnsatisfiedBindingFields(candidate)).toEqual(['findClonePairs']);
+    });
+
+    it('excludes pruned mask, scope, and vector capabilities from the 5-crate contract', () => {
+        const status = getNativeCoreStatus();
+        expect(status.capabilities).not.toContain('source-mask');
+        expect(status.capabilities).not.toContain('source-mask-compact');
+        expect(status.capabilities).not.toContain('scope-shadowing');
+        expect(status.capabilities).not.toContain('vector-math');
     });
 });

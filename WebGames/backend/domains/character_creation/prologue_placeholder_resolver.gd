@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/prologue_placeholder_resolver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/character_creation.json | 信号: EventBus 领域广播
-# 职责说明: 统一占位符格式 {VARIABLE_NAME} 的高可靠运行时解析与安全替换： - 从 CharacterPrologueContext 动态收集事实来源（严禁写死角色名/出生点/道具名） - 遇缺失占位符平稳降级为 [UNKNOWN:KEY] 并返回 missing_placeholders 清单 - 文案/地理名/道具名/NPC 名全部经后端剧情 i18n 表解析 关联细则: 阶段2 §二（占位符解析引擎算法实现）
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/character_creation.json | 信号: EventBus 领域广播
+# 职责说明: 统一占位符格式 {VARIABLE_NAME} 的高可靠运行时解析与安全替换： - 从 CharacterPrologueContext
+# 动态收集事实来源（严禁写死角色名/出生点/道具名） - 遇缺失占位符平稳降级为 [UNKNOWN:KEY] 并返回 missing_placeholders 清单 -
+# 文案/地理名/道具名/NPC 名全部经后端剧情 i18n 表解析 关联细则: 阶段2 §二（占位符解析引擎算法实现）
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -15,8 +18,8 @@ extends RefCounted
 # 一、状态与依赖
 # ==============================================================================
 
-## 占位符正则：{大写/小写字母/数字/下划线} 形式（静态编译一次，全局复用零重建开销）
-static var _regex: RegEx = RegEx.create_from_string(r"\{([a-zA-Z0-9_]+)\}")
+## 占位符解析全部委托至 TemplateFormatter 预编译缓存引擎
+
 
 # ==============================================================================
 # 二、占位符提取（上下文事实收集）
@@ -24,7 +27,7 @@ static var _regex: RegEx = RegEx.create_from_string(r"\{([a-zA-Z0-9_]+)\}")
 
 ## 从角色序章上下文动态收集运行时占位符字典。
 ## 契约：prologue_context 为空返回空字典；起始地点/初始装备/NPC 名经 narratives.prologue_i18n
-##       表解析，键缺失回退各自原始 ID（杜绝硬编码地理名/道具名）。
+##       表解析，键缺失回退各自原始 ID（严禁静态写入地理名或道具名）。
 static func extract_placeholders(
 	prologue_context: CharacterPrologueContext,
 	adapted_mod_manifest: Dictionary = {},
@@ -75,7 +78,6 @@ static func extract_placeholders(
 	else:
 		placeholders["INITIAL_EQUIPMENT"] = ""
 
-	# 序章接引人（由 MOD i18n 或已加载叙事表决定，严禁硬编码 Kalar NPC）
 	var npc_target: String = str(custom_i18n.get("npcs/default_guide", GameConfig.get_string("narratives.prologue_i18n", "npcs/default_guide", "")))
 	if not npc_target.is_empty():
 		placeholders["NPC_TARGET"] = str(custom_i18n.get("npcs/" + npc_target, GameConfig.get_string("narratives.prologue_i18n", "npcs/" + npc_target, npc_target)))
@@ -94,6 +96,7 @@ static func extract_placeholders(
 
 	return placeholders
 
+## 从上下文与清单填充身世、出生点、特质与金币等衍生占位符
 static func _populate_extended_placeholders(
 	prologue_context: CharacterPrologueContext,
 	manifest: Dictionary,
@@ -133,47 +136,13 @@ static func _populate_extended_placeholders(
 	placeholders["INITIAL_GOLD"] = str(gold_value)
 
 # ==============================================================================
-# 三、模板解析与安全降级替换
 # ==============================================================================
 
-## 将模板中的 {KEY} 替换为运行时实值；未匹配占位符注入安全降级标记并返回清单。
+## 将模板中的 {KEY} 替换为运行时实值；未匹配占位符注入 [UNKNOWN:KEY] 安全回退标记。
 ## 契约：空模板返回成功空文本；缺失占位符替换为 [UNKNOWN:KEY]（不抛异常），
-##       success 取 missing 是否为空；替换为单遍顺序执行（确定性）。
+##       success 取 missing 是否为空；委托 TemplateFormatter 预编译缓存单遍执行。
 static func resolve_template(template_text: String, placeholders: Dictionary) -> Dictionary:
-	if template_text.is_empty():
-		return { "success": true, "text": "", "missing_placeholders": [] }
-
-	var missing: Array[String] = []
-	var result_text := template_text
-
-	var matches := _regex.search_all(template_text)
-	for regex_match in matches:
-		var key := regex_match.get_string(1)
-		var is_value_found: bool = false
-		var value_text: String = ""
-
-		if placeholders.has(key):
-			is_value_found = true
-			value_text = str(placeholders[key])
-		elif placeholders.has(key.to_upper()):
-			is_value_found = true
-			value_text = str(placeholders[key.to_upper()])
-		elif placeholders.has(key.to_lower()):
-			is_value_found = true
-			value_text = str(placeholders[key.to_lower()])
-
-		if is_value_found:
-			result_text = result_text.replace("{%s}" % key, value_text)
-		else:
-			if not missing.has(key):
-				missing.append(key)
-			result_text = result_text.replace("{%s}" % key, "[UNKNOWN:%s]" % key)
-
-	return {
-		"success": missing.is_empty(),
-		"text": result_text,
-		"missing_placeholders": missing
-	}
+	return TemplateFormatter.format_strict(template_text, placeholders, "[UNKNOWN:", "]")
 
 ## 多级解析叙事键：优先查 adapted_mod_manifest.custom_i18n，次查内置 i18n 表，再次回退 inline_fallback
 static func resolve_narrative_key(

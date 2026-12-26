@@ -1,7 +1,7 @@
 # Trajectory Recipe Learning & `ReviewGateChain` (`GAT-*`) Specification
 
 > **Parent Skill**: [praxis-vfs-and-trajectory-learning](../SKILL.md)  
-> **Source of Truth**: `scripts/common/diff-bounds-contract.json`, `auto-refactor/src/core/trajectory/recipeExtractor.ts`, `auto-refactor/src/core/praxis/trajectoryLearningService.ts`, `auto-refactor/src/core/praxis/diffGovernance.ts`, `auto-refactor/src/core/review/`
+> **Source of Truth**: `scripts/common/diff-bounds-contract.json`, `auto-refactor/src/core/trajectory/recipe-extractor.ts`, `auto-refactor/src/core/praxis/trajectory-learning-service.ts`, `auto-refactor/src/core/praxis/diffGovernance.ts`, `auto-refactor/src/core/review/`
 
 ---
 
@@ -19,10 +19,10 @@
 
 ## 2. Trajectory Recipe Extraction & Bayesian Calibration
 
-1. **Recipe Extraction Pipeline (`recipeExtractor.ts`)**:
+1. **Recipe Extraction Pipeline (`recipe-extractor.ts`)**:
    - Observes before/after file pairs from accepted commits and MCTS tournament winners.
    - Extracts structural AST diff signatures, eliminated rule IDs (`resolvedRules`), 5D ELOC churn, and net quality gain ($\Delta Q > 0$).
 2. **Bayesian Prior Recalibration (`review-verdicts.json`)**:
    - True-positive / false-positive verdicts from `auto-refactor review` update Jeffreys $\text{Beta}(s + 0.5, f + 0.5)$ posterior weights for both rule confidence and recipe ranking.
 3. **Compact Ledger Storage (`.refactor-trajectory/`)**:
-   - Every trajectory record is capped at `< 350 bytes` with `*Ms` nominal timestamps (`validate-compact-ledger.js`).
+   - Every trajectory record is capped at `< 350 bytes` with `*Ms` nominal timestamps ([Compact Ledger tests](../../../../auto-refactor/tests/unit/trajectory/compact-ledger.test.ts)).

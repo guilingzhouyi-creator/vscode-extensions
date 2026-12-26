@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/game_settings/settings_apply_driver.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/game_settings.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/game_settings.json | 信号: EventBus 领域广播
 # 职责说明: 校验音画配置合法性、即时热应用参数、提供 15 秒黑屏安全回滚机制
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -77,6 +78,7 @@ func tick_revert_timer(delta: float, settings: GameSettingsAggregate) -> bool:
 # 配置读取（全部阈值由 config/domains/game_settings.json 驱动）
 # ==============================================================================
 
+## 分辨率未确认自动回滚超时秒数（apply/revert_timeout_seconds 配置，默认 15.0）
 static func _revert_timeout_seconds() -> float:
 	return GameConfig.get_float("domains.game_settings", "apply/revert_timeout_seconds", 15.0)
 

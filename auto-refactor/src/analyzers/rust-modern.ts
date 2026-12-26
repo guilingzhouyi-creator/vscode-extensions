@@ -24,7 +24,7 @@
 import type { Analyzer, AnalyzerContext, Issue, AgentActionType } from '../core/types';
 
 import { SEVERITY_WARNING, SEVERITY_INFO, SEVERITY_ERROR } from '../core/types';
-import { ANALYZER_RUST_MODERN } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_RUST_MODERN } from '../core/scoring/dimension-literals';
 import { REGEX } from '../core/constants';
 import { findMatchingBraceInText } from '../core/ast/block-scope-utils';
 import { LINE_FLAG_HAS_CALL_PAREN, type SourceMaskConfig } from '../core/policy/source-mask';

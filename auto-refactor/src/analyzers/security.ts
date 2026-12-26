@@ -38,13 +38,13 @@ import type {
     AgentActionablePayload,
 } from '../core/types';
 import { SEVERITY_WARNING, SEVERITY_ERROR } from '../core/types';
-import { ANALYZER_SECURITY } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_SECURITY } from '../core/scoring/dimension-literals';
 import type { NormalizedNode } from '../core/ast/multilang';
 import { NodeKind } from '../core/ast/multilang';
 import { SecurityMessages } from '../core/messages/security';
 import { nativeCore } from '../core/native';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
-import { REGEX } from '../core/constants';
+import { REGEX, normalizePathSeparators } from '../core/constants';
 import {
     isTestFilePath,
     isFixtureOrMockPath,
@@ -102,9 +102,6 @@ const BROKEN_CRYPTO_RE = REGEX.SECURITY.BROKEN_CRYPTO;
 const PATH_TRAVERSAL_RE = REGEX.SECURITY.PATH_TRAVERSAL;
 
 const SENSITIVE_LOG_RE = REGEX.SECURITY.SENSITIVE_LOG;
-
-/** Regex matching backslash path separators. */
-const RE_BACKSLASH = /\\/g;
 
 /** Critical raw tokens for fast native pattern pre-screening across large source texts. */
 const SECURITY_FAST_FILTER_RAW =
@@ -263,10 +260,6 @@ function resolveSecurityActionable(rule: string): AgentActionablePayload | undef
     };
 }
 
-function normalizePath(filePath: string): string {
-    return filePath.replace(RE_BACKSLASH, '/');
-}
-
 function isTestOrFixturePath(file: string): boolean {
     if (!file) return false;
     return (
@@ -336,6 +329,7 @@ interface ScanSession {
  */
 export class SecurityAnalyzer implements Analyzer {
     name = ANALYZER_SECURITY;
+    readonly visitKinds = [NodeKind.Call] as const;
     private issues: Issue[] = [];
 
     public resetState(): void {
@@ -364,7 +358,7 @@ export class SecurityAnalyzer implements Analyzer {
         }
 
         const content = ctx.content || '';
-        const file = normalizePath(ctx.filePath);
+        const file = normalizePathSeparators(ctx.filePath);
         const cap = opts.maxIssuesPerFile ?? DEFAULT_MAX_ISSUES_PER_FILE;
         const issues: Issue[] = [];
 
@@ -383,7 +377,7 @@ export class SecurityAnalyzer implements Analyzer {
             issues,
         };
 
-        this.scanLines(content, session);
+        this.scanLines(content, session, ctx.lines);
         this.attachActionables(issues);
 
         return issues;
@@ -396,8 +390,8 @@ export class SecurityAnalyzer implements Analyzer {
         return !nativeCore.hasAnyPattern(content, SECURITY_FAST_FILTER_TOKENS as string[]);
     }
 
-    private scanLines(content: string, session: ScanSession): void {
-        const lines = content.split(/\r?\n/);
+    private scanLines(content: string, session: ScanSession, ctxLines?: readonly string[]): void {
+        const lines = ctxLines ?? content.split(/\r?\n/);
         const { file, isTestOrFixture, opts, level, cap, issues } = session;
 
         // Hoist single mutable context outside the loop to eliminate transient allocations
@@ -673,7 +667,7 @@ export class SecurityAnalyzer implements Analyzer {
 
     private checkStreamingCall(node: NormalizedNode, ctx: AnalyzerContext): void {
         if (node.name !== TARGET_CALL_EVAL && node.name !== TARGET_CALL_EXEC_SCRIPT) return;
-        const file = normalizePath(ctx.filePath);
+        const file = normalizePathSeparators(ctx.filePath);
         if (isTestOrFixturePath(file)) return;
 
         const line = node.start?.line ?? 1;

@@ -255,7 +255,9 @@ function resolveWritesBefore(
     if (prefixWrites) return prefixWrites[startIndex];
     const writesBefore = new Set<string>();
     for (let k = 0; k < startIndex; k++) {
-        stmtInfos[k].writes.forEach((writtenVar) => writesBefore.add(writtenVar));
+        for (const writtenVar of stmtInfos[k].writes) {
+            writesBefore.add(writtenVar);
+        }
     }
     return writesBefore;
 }
@@ -269,7 +271,9 @@ function resolveReadsAfter(
     if (suffixReads) return suffixReads[endIndex + 1];
     const readsAfter = new Set<string>();
     for (let k = endIndex + 1; k < statementsLen; k++) {
-        stmtInfos[k].reads.forEach((readVar) => readsAfter.add(readVar));
+        for (const readVar of stmtInfos[k].reads) {
+            readsAfter.add(readVar);
+        }
     }
     return readsAfter;
 }
@@ -346,8 +350,13 @@ function populateSliceVariables(
     buffers: { reads: Set<string>; writes: Set<string> },
 ): void {
     for (let k = range.startIndex; k <= range.endIndex; k++) {
-        stmtInfos[k].reads.forEach((readVar) => buffers.reads.add(readVar));
-        stmtInfos[k].writes.forEach((writeVar) => buffers.writes.add(writeVar));
+        const info = stmtInfos[k];
+        for (const readVar of info.reads) {
+            buffers.reads.add(readVar);
+        }
+        for (const writeVar of info.writes) {
+            buffers.writes.add(writeVar);
+        }
     }
 }
 
@@ -419,7 +428,9 @@ function evaluateSliceRange(
 
 function copyAndExtendSet(base: ReadonlySet<string>, additions: ReadonlySet<string>): Set<string> {
     const next = new Set<string>(base);
-    additions.forEach((item) => next.add(item));
+    for (const item of additions) {
+        next.add(item);
+    }
     return next;
 }
 
@@ -427,7 +438,7 @@ function precomputePrefixWrites(
     statementCount: number,
     stmtInfos: StatementVariableInfo[],
 ): Set<string>[] {
-    const prefixWrites: Set<string>[] = Array.from({ length: statementCount + 1 });
+    const prefixWrites = new Array<Set<string>>(statementCount + 1);
     prefixWrites[0] = new Set<string>();
     for (let k = 0; k < statementCount; k++) {
         if (stmtInfos[k].writes.size === 0) {
@@ -443,7 +454,7 @@ function precomputeSuffixReads(
     statementCount: number,
     stmtInfos: StatementVariableInfo[],
 ): Set<string>[] {
-    const suffixReads: Set<string>[] = Array.from({ length: statementCount + 1 });
+    const suffixReads = new Array<Set<string>>(statementCount + 1);
     suffixReads[statementCount] = new Set<string>();
     for (let k = statementCount - 1; k >= 0; k--) {
         if (stmtInfos[k].reads.size === 0) {
@@ -676,9 +687,6 @@ export function getInvertedGuardSnippet(
 
     return clauses.join('\n');
 }
-
-/** Backward compatibility alias */
-export const generateInvertedConditionSnippet = getInvertedGuardSnippet;
 
 /**
  * Generate a refactoring template encapsulating multiple parameters into a typed options object.
@@ -953,7 +961,7 @@ export function attachGuardClauseInversion(
     startLine: number,
 ): void {
     attachAstEnrichment(sourceFile, startLine, (targetFunction, source) => {
-        const invertedSnippet = generateInvertedConditionSnippet(targetFunction, source);
+        const invertedSnippet = getInvertedGuardSnippet(targetFunction, source);
         if (!invertedSnippet) return;
 
         if (issue.actionable) {

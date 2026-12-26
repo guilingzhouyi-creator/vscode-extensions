@@ -37,14 +37,14 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('actual semantic adapter execution', () => {
     it.each([
-        ['a.ts', 'typescript', 'ast'], ['a.py', 'python', 'lexical'],
-        ['a.rs', 'rust', 'lexical'], ['a.go', 'go', 'lexical'],
-        ['a.gd', 'gdscript', 'lexical'],
-    ])('declares the implemented graph precision for %s without claiming execution', (path, language, mode) => {
+        ['a.ts', 'typescript', 'ast', '2'], ['a.py', 'python', 'lexical', '1'],
+        ['a.rs', 'rust', 'ast', '2'], ['a.go', 'go', 'lexical', '2'],
+        ['a.gd', 'gdscript', 'lexical', '2'],
+    ])('declares graph precision for %s without claiming execution', (path, language, mode, version) => {
         const registry = new SemanticAdapterRegistry();
         const capabilities = registry.getCapabilitiesForFile(path);
         expect(capabilities).toMatchObject({
-            language, graphExtraction: mode, version: language === 'typescript' ? '2' : '1',
+            language, graphExtraction: mode, version,
             supportsSlice: false,
         });
         expect(capabilities).not.toHaveProperty('status');

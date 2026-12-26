@@ -31,8 +31,8 @@
 
 * **精准上游规范指针**：
   * [阶段 1 统一协议 Schema 字典设计与真源萃取及租约对齐规范](KALAR-DEV-2026-ST119-001_阶段1_统一协议Schema字典设计与真源萃取及租约对齐规范.md)
-  * [`ClientRequestEnvelopeDTO`](../../../../../backend/domains/world_state/dto/client_request_envelope_dto.gd)
-  * [`UnifiedResponseEnvelopeDTO`](../../../../../backend/domains/world_state/dto/unified_response_envelope_dto.gd)
+  * [`ClientRequestEnvelopeDTO`](../../../../../backend/contracts/envelopes/client_request_envelope_dto.gd)
+  * [`UnifiedResponseEnvelopeDTO`](../../../../../backend/contracts/envelopes/unified_response_envelope_dto.gd)
   * [`UnifiedProtocolDispatcher`](../../../../../backend/domains/world_state/services/unified_protocol_dispatcher.gd)
 * **核心不变量约束断言**：
   * **Inv-CLIENT-NONCE-MONOTONIC-1**：人类 UI 请求的 `lease_nonce` 必须在单会话内严格单调自增（`nonce_{k+1} > nonce_k`），Agent 请求的 `lease_nonce` 恒为 0；

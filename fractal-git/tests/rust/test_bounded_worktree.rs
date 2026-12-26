@@ -12,15 +12,14 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Gate and violation boundary isolation guard
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use fg_core::error::FractalError;
-use fg_core::models::{FileUid, MutationBudget, Oid, ReservationStatus, SliceAuthorization};
+use fg_core::models::FileUid;
 use fg_index::quarantine::{IsolateMutationRequest, QuarantineRegistry, QuarantineStatus};
-use fg_index::virtual_inode::VirtualInodeTable;
 use fg_storage::reflink::{clone_file_cow, detach_for_write, is_readonly};
 use fg_topology::worktree::ScopeProjection;
 
@@ -58,106 +57,6 @@ impl TestDir {
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-#[test]
-fn test_virtual_inode_rename_invariance() {
-    let mut table = VirtualInodeTable::new(Oid::ZERO);
-    let original_path = "crates/fg-core/src/parser.rs";
-    let moved_path = "crates/fg-core/src/syntax/parser.rs";
-
-    let uid = FileUid::derive("fractal-git", "agent-refactor", original_path, 1000, 42);
-
-    table.insert(uid, original_path).expect("insert succeeds");
-    assert_eq!(table.lookup_uid_by_path(original_path), Some(uid));
-    assert_eq!(table.lookup_path_by_uid(&uid), Some(original_path));
-
-    // Execute rename
-    let returned_uid = table
-        .rename_path(original_path, moved_path)
-        .expect("rename succeeds");
-    assert_eq!(returned_uid, uid);
-
-    // Assert that the old path is unmapped and the new path points to the identical FileUid
-    assert_eq!(table.lookup_uid_by_path(original_path), None);
-    assert_eq!(table.lookup_uid_by_path(moved_path), Some(uid));
-    assert_eq!(table.lookup_path_by_uid(&uid), Some(moved_path));
-}
-
-#[test]
-fn test_async_pre_declaration_and_budget_bounds() {
-    let mut table = VirtualInodeTable::new(Oid::ZERO);
-    let mut slice = SliceAuthorization::new(
-        "my-game",
-        "agent-worker",
-        HashSet::new(),
-        vec!["tests/integration/".to_string(), "benches/".to_string()],
-        MutationBudget::new(2, 200, 0),
-    );
-
-    // File 1: OK
-    let token1 = table
-        .reserve_file_async("tests/integration/test_foo.rs", &mut slice, 100, 3600, 1)
-        .expect("reserve 1 succeeds");
-    assert_eq!(token1.status, ReservationStatus::Pending);
-    assert_eq!(slice.consumed_files, 1);
-
-    // File 2: OK
-    let token2 = table
-        .reserve_file_async("benches/bench_bar.rs", &mut slice, 100, 3600, 2)
-        .expect("reserve 2 succeeds");
-    assert_eq!(token2.status, ReservationStatus::Pending);
-    assert_eq!(slice.consumed_files, 2);
-
-    // File 3: Budget exceeded
-    let budget_error = table
-        .reserve_file_async("tests/integration/test_baz.rs", &mut slice, 100, 3600, 3)
-        .unwrap_err();
-    match budget_error {
-        FractalError::MutationBudgetExceeded {
-            budget_type,
-            requested,
-            limit,
-        } => {
-            assert_eq!(budget_type, "max_files");
-            assert_eq!(requested, 3);
-            assert_eq!(limit, 2);
-        }
-        other => panic!("Unexpected error: {:?}", other),
-    }
-
-    // Confirm token 1
-    let confirmed_uid = table
-        .confirm_reservation(&token1.token_id, 200)
-        .expect("confirm token 1");
-    assert_eq!(confirmed_uid, token1.file_uid);
-    assert_eq!(
-        table.lookup_uid_by_path("tests/integration/test_foo.rs"),
-        Some(confirmed_uid)
-    );
-}
-
-#[test]
-fn test_unauthorized_prefix_fail_closed() {
-    let mut table = VirtualInodeTable::new(Oid::ZERO);
-    let mut slice = SliceAuthorization::new(
-        "my-game",
-        "agent-worker",
-        HashSet::new(),
-        vec!["src/allowed/".to_string()],
-        MutationBudget::default(),
-    );
-
-    let unauthorized_error = table
-        .reserve_file_async("src/forbidden/secret.rs", &mut slice, 100, 3600, 1)
-        .unwrap_err();
-
-    match unauthorized_error {
-        FractalError::UnauthorizedFileMutation { rel_path, .. } => {
-            assert_eq!(rel_path, "src/forbidden/secret.rs");
-        }
-        other => panic!("Expected UnauthorizedFileMutation, got: {:?}", other),
     }
 }
 
@@ -272,30 +171,6 @@ fn test_quarantine_workspace_restore_and_path_safety() {
 }
 
 #[test]
-fn test_virtual_inode_persistence_roundtrip() {
-    let test_dir = TestDir::new("inode_table");
-    let table_file = test_dir.path().join("virtual_inodes.json");
-
-    let base_oid = Oid::from_hex("0123456789abcdef0123456789abcdef01234567").unwrap();
-    let mut original = VirtualInodeTable::new(base_oid);
-
-    let uid1 = FileUid::derive("prj", "ag", "src/a.rs", 10, 1);
-    let uid2 = FileUid::derive("prj", "ag", "src/b.rs", 20, 2);
-
-    original.insert(uid1, "src/a.rs").unwrap();
-    original.insert(uid2, "src/b.rs").unwrap();
-
-    original.save_to_path(&table_file).expect("save succeeds");
-
-    let loaded = VirtualInodeTable::load_from_path(&table_file).expect("load succeeds");
-    assert_eq!(loaded.base_commit_oid, base_oid);
-    assert_eq!(loaded.lookup_uid_by_path("src/a.rs"), Some(uid1));
-    assert_eq!(loaded.lookup_uid_by_path("src/b.rs"), Some(uid2));
-    assert_eq!(loaded.lookup_path_by_uid(&uid1), Some("src/a.rs"));
-    assert_eq!(loaded.lookup_path_by_uid(&uid2), Some("src/b.rs"));
-}
-
-#[test]
 fn test_cow_worktree_materialization_and_path_jail_isolation() {
     let test_dir = TestDir::new("cow_isolation");
     let trunk_root = test_dir.path().join("trunk");
@@ -350,5 +225,145 @@ fn test_cow_worktree_materialization_and_path_jail_isolation() {
         std::fs::read_to_string(&dst_allowed).unwrap(),
         "pub fn do_work() { 2 }\n",
         "agent file must reflect modification"
+    );
+}
+
+fn run_taxis_cli_ok(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_taxis"))
+        .current_dir(cwd)
+        .args(args)
+        .env("TAXIS_NO_DAEMON", "1")
+        .env("GIT_AUTHOR_NAME", "Taxis Harness")
+        .env("GIT_AUTHOR_EMAIL", "harness@taxis.local")
+        .env("GIT_COMMITTER_NAME", "Taxis Harness")
+        .env("GIT_COMMITTER_EMAIL", "harness@taxis.local")
+        .output()
+        .expect("spawn taxis binary");
+    assert!(
+        out.status.success(),
+        "taxis {:?} failed (exit {:?})\nstdout:\n{}\nstderr:\n{}",
+        args,
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn worktree_add_sparse_cow_and_virtual_preserve_trunk_writability_and_isolation() {
+    let test_dir = TestDir::new("wt_cli_modes");
+    let repo = test_dir.path();
+
+    run_taxis_cli_ok(repo, &["init", "--dev"]);
+    std::fs::create_dir_all(repo.join("mod_a")).expect("mkdir mod_a");
+    std::fs::create_dir_all(repo.join("mod_b")).expect("mkdir mod_b");
+    std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"wt-test\"\n").expect("manifest");
+    std::fs::write(repo.join("mod_a/a1.rs"), "pub fn alpha() -> u32 { 1 }\n").expect("a1");
+    std::fs::write(repo.join("mod_b/b1.rs"), "pub fn beta() -> u32 { 2 }\n").expect("b1");
+
+    run_taxis_cli_ok(repo, &["add", "."]);
+    let seed_msg = concat!(
+        "feat(core): seed trunk files for bounded worktree tests\n\n",
+        "[Project]\nfractal-git\n\n",
+        "[Why]\nCreate initial source and manifest files to verify worktree projection isolation.\n\n",
+        "[Added]\n- Added Cargo.toml, mod_a/a1.rs (`alpha`), and mod_b/b1.rs (`beta`) fixtures.\n\n",
+        "[Changed]\n- Seeded initial repository snapshot with `alpha` and `beta`.\n\n",
+        "[Verification]\n- Verified `alpha` and `beta` fixtures via cargo test integration_governance.\n"
+    );
+    run_taxis_cli_ok(repo, &["commit", "-m", seed_msg]);
+
+    // 1. Sparse workspace projection: trunk and worktree in-scope stay writable and isolated.
+    run_taxis_cli_ok(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "wt-sparse",
+            "--scope",
+            "mod_a",
+            "--mode",
+            "sparse",
+            "--workspace",
+        ],
+    );
+    assert!(
+        !is_readonly(&repo.join("mod_a/a1.rs")),
+        "trunk mod_a/a1.rs must remain writable after sparse workspace worktree add"
+    );
+    let sparse_a1 = repo.join("wt-sparse/mod_a/a1.rs");
+    assert!(sparse_a1.is_file(), "wt-sparse in-scope file must exist");
+    assert!(
+        !is_readonly(&sparse_a1),
+        "wt-sparse in-scope file must be writable"
+    );
+    assert!(
+        is_readonly(&repo.join("wt-sparse/Cargo.toml")),
+        "wt-sparse root shared file must be read-only"
+    );
+    assert!(
+        !repo.join("wt-sparse/mod_b/b1.rs").exists(),
+        "wt-sparse must not materialize out-of-scope subdirectory files"
+    );
+    std::fs::write(&sparse_a1, "pub fn alpha() -> u32 { 42 }\n").expect("edit sparse in-scope");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("mod_a/a1.rs")).expect("read trunk"),
+        "pub fn alpha() -> u32 { 1 }\n"
+    );
+
+    // 2. CoW workspace projection: trunk in-scope stays writable; out-of-scope wt copy is read-only.
+    run_taxis_cli_ok(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "wt-cow",
+            "--scope",
+            "mod_a",
+            "--mode",
+            "cow",
+            "--workspace",
+        ],
+    );
+    assert!(
+        !is_readonly(&repo.join("mod_a/a1.rs")),
+        "trunk mod_a/a1.rs must remain writable after cow workspace worktree add"
+    );
+    let cow_a1 = repo.join("wt-cow/mod_a/a1.rs");
+    assert!(
+        cow_a1.is_file() && !is_readonly(&cow_a1),
+        "wt-cow in-scope file must exist and be writable"
+    );
+    assert!(
+        repo.join("wt-cow/mod_b/b1.rs").is_file() && is_readonly(&repo.join("wt-cow/mod_b/b1.rs")),
+        "wt-cow out-of-scope shared file must exist and be read-only"
+    );
+    std::fs::write(&cow_a1, "pub fn alpha() -> u32 { 99 }\n").expect("edit cow in-scope");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("mod_a/a1.rs")).expect("read trunk"),
+        "pub fn alpha() -> u32 { 1 }\n"
+    );
+
+    // 3. ODB Virtual projection: zero materialized files, clean linked worktree index status.
+    run_taxis_cli_ok(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "wt-virt",
+            "--scope",
+            "mod_a",
+            "--mode",
+            "virtual",
+            "--commit",
+            "refs/fractal/cell/cell-default/main",
+        ],
+    );
+    assert!(repo.join("wt-virt/.taxis").is_file());
+    assert!(!repo.join("wt-virt/mod_a/a1.rs").exists());
+    let virt_status = run_taxis_cli_ok(&repo.join("wt-virt"), &["status", "--short"]);
+    assert!(
+        !virt_status.contains("mod_b/b1.rs"),
+        "virtual worktree linked index must mark out-of-scope files skip-worktree: {virt_status}"
     );
 }

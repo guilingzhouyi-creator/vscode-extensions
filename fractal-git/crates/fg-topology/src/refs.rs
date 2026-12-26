@@ -24,8 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use fg_core::constants::branch::CARD_CANONICAL_LEAF;
 use fg_core::constants::git::REF_HEAD;
@@ -33,107 +32,23 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_core::traits::RefStore;
 
+use crate::native_refs::HEAD_NAME;
+pub use crate::refs_protection::{
+    apply_os_telemetry_protection, reset_file_write_permission, validate_ref_name,
+};
+pub(crate) use crate::refs_protection::{prune_empty_parents, split_ref_segments, LOCK_SUFFIX};
+
 /// File name of the packed reference table Git keeps beside the `refs/` directory.
-const PACKED_REFS_FILE: &str = "packed-refs";
+pub(crate) const PACKED_REFS_FILE: &str = "packed-refs";
 
 /// Prefix that marks a reference file body as a symbolic reference to another name.
 const SYMBOLIC_PREFIX: &str = "ref:";
 
 /// Prefix that marks a peeled target line inside `packed-refs`.
-const PEELED_PREFIX: &str = "^";
+pub(crate) const PEELED_PREFIX: &str = "^";
 
 /// Maximum symbolic indirection depth before the chain is declared corrupt.
 const MAX_SYMBOLIC_DEPTH: usize = 8;
-
-/// Characters `git check-ref-format` forbids anywhere in a reference name.
-const FORBIDDEN_REF_CHARS: [char; 8] = [' ', '~', '^', ':', '?', '*', '[', '\\'];
-
-/// Suffix Git reserves for lock files, so no reference component may end with it.
-const LOCK_SUFFIX: &str = ".lock";
-
-/// Names Git stores directly below the git directory instead of below `refs/`.
-const PSEUDO_REFS: [&str; 9] = [
-    "HEAD",
-    "ORIG_HEAD",
-    "FETCH_HEAD",
-    "MERGE_HEAD",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "REBASE_HEAD",
-    "AUTO_MERGE",
-    "BISECT_HEAD",
-];
-
-/// Namespaces Git logs by default when `core.logAllRefUpdates` has its default value.
-const REFLOG_NAMESPACES: [&str; 3] = ["refs/heads/", "refs/remotes/", "refs/notes/"];
-
-/// Reference that names the reflog Git maintains for the checked-out position.
-const HEAD_NAME: &str = "HEAD";
-
-/// Directory under the git directory that holds reflog files.
-const LOGS_DIR: &str = "logs";
-
-/// Validates a reference name against Git's `check-ref-format` rules.
-///
-/// The store refuses every name Git refuses, plus every name whose OS path syntax could leave the
-/// git directory: `..`, `//`, absolute paths, Windows drive prefixes, and backslashes are all
-/// rejected before a single path is joined, so a caller-supplied name can never address another
-/// repository or the worktree.
-///
-/// # Errors
-///
-/// Returns [`FractalError::RefConflict`] naming the first violated rule.
-pub fn validate_ref_name(name: &str) -> FractalResult<()> {
-    let refuse = |reason: &str| {
-        FractalError::RefConflict(format!("invalid reference name '{name}': {reason}"))
-    };
-    if name.is_empty() {
-        return Err(refuse("the name is empty"));
-    }
-    if name.chars().any(char::is_control) {
-        return Err(refuse("it contains a control character"));
-    }
-    if let Some(forbidden) = name.chars().find(|ch| FORBIDDEN_REF_CHARS.contains(ch)) {
-        return Err(refuse(&format!("it contains '{forbidden}'")));
-    }
-    if name.contains("..") {
-        return Err(refuse("it contains '..'"));
-    }
-    if name.contains("@{") {
-        return Err(refuse("it contains '@{'"));
-    }
-    if name == "@" {
-        return Err(refuse("'@' alone is not a reference name"));
-    }
-    for component in name.split('/') {
-        if component.is_empty() {
-            return Err(refuse("it contains an empty path component"));
-        }
-        if component.starts_with('.') {
-            return Err(refuse("a path component starts with '.'"));
-        }
-        if component.ends_with('.') {
-            return Err(refuse("a path component ends with '.'"));
-        }
-        if component.ends_with(LOCK_SUFFIX) {
-            return Err(refuse("a path component ends with '.lock'"));
-        }
-    }
-    if !name.starts_with("refs/") && !PSEUDO_REFS.contains(&name) {
-        return Err(refuse(
-            "only 'HEAD'-style pseudo-references or names below 'refs/' are addressable",
-        ));
-    }
-    let escapes_os_path = Path::new(name)
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)));
-    if escapes_os_path {
-        return Err(refuse(
-            "it carries path syntax that could escape the git directory",
-        ));
-    }
-    Ok(())
-}
 
 /// Enumeration of all valid reference types in the Fractal Git namespace.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -181,6 +96,13 @@ pub enum FractalRef {
         card_id: String,
         subagent_id: String,
     },
+    /// Ephemeral MCTS checkpoint (`refs/fractal/ephemeral/{cell_id}/{card_id}/{agent_id}/{checkpoint_id}`).
+    EphemeralCheckpoint {
+        cell_id: String,
+        card_id: String,
+        agent_id: String,
+        checkpoint_id: String,
+    },
 }
 
 /// Resolved position of the repository's `HEAD`.
@@ -199,62 +121,6 @@ pub enum HeadState {
     Detached(Oid),
 }
 
-/// Applies OS-level physical protection to telemetry ledger and reference files (Task 1.3).
-///
-/// On Windows, sets file permissions to read-only.
-/// On Unix/Linux, sets read-only mode (0o444) and best-effort invokes `chattr +a` (append-only).
-pub fn apply_os_telemetry_protection(path: &Path) -> std::io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-
-    #[cfg(windows)]
-    {
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(path, permissions)?;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o444));
-        let path_str = path.to_string_lossy();
-        let _ = std::process::Command::new("chattr")
-            .args(["+a", &path_str])
-            .output();
-    }
-
-    Ok(())
-}
-
-/// Resets a file's permissions to normal writable status before replacing or removing it.
-pub fn reset_file_write_permission(path: &Path) -> std::io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-
-    #[cfg(windows)]
-    {
-        #[allow(clippy::permissions_set_readonly_false)]
-        {
-            let mut permissions = fs::metadata(path)?.permissions();
-            if permissions.readonly() {
-                permissions.set_readonly(false);
-                fs::set_permissions(path, permissions)?;
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
-    }
-
-    Ok(())
-}
-
 /// Body of one loose reference file after parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LooseBody {
@@ -262,20 +128,6 @@ enum LooseBody {
     Direct(Oid),
     /// The file records `ref: <target>` and must be resolved further.
     Symbolic(String),
-}
-
-/// Splits a reference name on `/` into a stack buffer of up to 12 components without allocating.
-pub(crate) fn split_ref_segments(input: &str) -> Option<([&str; 12], usize)> {
-    let mut parts = [""; 12];
-    let mut len = 0;
-    for seg in input.split('/') {
-        if len >= parts.len() {
-            return None;
-        }
-        parts[len] = seg;
-        len += 1;
-    }
-    Some((parts, len))
 }
 
 impl FractalRef {
@@ -319,6 +171,12 @@ impl FractalRef {
             | Self::AuditCellMain { .. }
             | Self::AuditCard { .. }
             | Self::AuditSubAgent { .. } => self.format_audit_ref(),
+            Self::EphemeralCheckpoint {
+                cell_id,
+                card_id,
+                agent_id,
+                checkpoint_id,
+            } => format!("{REF_EPHEMERAL_PREFIX}{cell_id}/{card_id}/{agent_id}/{checkpoint_id}"),
         }
     }
 
@@ -327,9 +185,12 @@ impl FractalRef {
             if parts[2] == "integration" {
                 return Some(Self::Trunk);
             }
-            return Some(Self::SystemTrunk {
-                branch: parts[2].to_string(),
-            });
+            if parts[2] == "main" || parts[2] == "master" || parts[2] == "trunk" {
+                return Some(Self::SystemTrunk {
+                    branch: parts[2].to_string(),
+                });
+            }
+            return None;
         }
         if parts.len() == 1 && (parts[0] == "main" || parts[0] == "master") {
             return Some(Self::SystemTrunk {
@@ -382,8 +243,27 @@ impl FractalRef {
             "cell" => Self::parse_fractal_cell_ref(parts),
             "telemetry" => Self::parse_fractal_telemetry_ref(parts),
             "audit" => Self::parse_fractal_audit_ref(parts),
+            "ephemeral" => Self::parse_fractal_ephemeral_ref(parts),
             _ => None,
         }
+    }
+
+    /// Returns `true` when this reference is an isolated MCTS ephemeral checkpoint.
+    #[must_use]
+    pub fn is_ephemeral_checkpoint(&self) -> bool {
+        matches!(self, Self::EphemeralCheckpoint { .. })
+    }
+
+    fn parse_fractal_ephemeral_ref(parts: &[&str]) -> Option<Self> {
+        if parts.len() == 7 {
+            return Some(Self::EphemeralCheckpoint {
+                cell_id: parts[3].to_string(),
+                card_id: parts[4].to_string(),
+                agent_id: parts[5].to_string(),
+                checkpoint_id: parts[6].to_string(),
+            });
+        }
+        None
     }
 
     fn parse_fractal_telemetry_ref(parts: &[&str]) -> Option<Self> {
@@ -426,14 +306,17 @@ impl FractalRef {
     }
 
     /// Asserts that an update to this reference complies with protected telemetry/audit invariants:
-    /// - Force updates (--force) are strictly prohibited.
-    /// - Rewinds (non-fast-forward updates or deleting non-absent refs) are strictly prohibited.
+    /// - Force updates (`--force`) are strictly prohibited.
+    /// - Deletion (`new_oid.is_none()`) is strictly prohibited.
+    ///
+    /// Note: commit-graph fast-forward ancestry verification requires an ODB and is enforced by
+    /// higher-level promotion/update callers; this check enforces the ODB-free ref-level invariants.
     ///
     /// # Errors
     /// Returns [`FractalError::AccessDenied`] if telemetry/audit update policy is violated.
     pub fn verify_telemetry_update_policy(
         &self,
-        old_oid: Option<Oid>,
+        _old_oid: Option<Oid>,
         new_oid: Option<Oid>,
         is_force: bool,
     ) -> FractalResult<()> {
@@ -451,12 +334,6 @@ impl FractalRef {
             return Err(FractalError::AccessDenied(
                 "deletion of protected telemetry references is strictly prohibited".into(),
             ));
-        }
-
-        if let (Some(prior_oid), Some(target_oid)) = (old_oid, new_oid) {
-            if prior_oid == target_oid {
-                return Ok(());
-            }
         }
 
         Ok(())
@@ -542,7 +419,9 @@ impl RefSources<'_> {
 
 /// On-disk filesystem implementation of RefStore trait.
 pub struct DiskRefStore {
-    git_dir: PathBuf,
+    pub(crate) git_dir: PathBuf,
+    /// Pre-computed path to the native TAXC container (`<common_dir>/repo.txc`).
+    pub(crate) container_path: PathBuf,
     /// Cached `packed-refs` parse, keyed by the file's `(modified, len)` stamp.
     ///
     /// Every `get_ref` used to re-read and re-parse the whole file, so a command that resolved
@@ -552,12 +431,14 @@ pub struct DiskRefStore {
     /// timestamp. A stamp mismatch simply re-parses, so a torn or externally edited file cannot
     /// serve a stale table.
     ///
-    /// `Mutex` and `Arc` rather than `RefCell`/`Rc` because `RefStore` is `Send + Sync`.
-    packed_cache: std::sync::Mutex<Option<PackedCache>>,
+    /// `RwLock` and `Arc` rather than `RefCell`/`Rc` because `RefStore` is `Send + Sync`.
+    pub(crate) packed_cache: std::sync::RwLock<Option<PackedCache>>,
+    /// Cached native `repo.txc` (`HEAD`, `REFS`, `CONF` symrefs) snapshot keyed by `(modified, len)`.
+    pub(crate) native_cache: std::sync::RwLock<Option<crate::native_refs::NativeRefCache>>,
 }
 
 /// One cached `packed-refs` parse together with the file stamp it was built from.
-struct PackedCache {
+pub(crate) struct PackedCache {
     /// `(modified, len)` observed when the table was parsed.
     stamp: Option<(std::time::SystemTime, u64)>,
     /// Parsed name-to-object table, shared so the read path copies nothing.
@@ -614,9 +495,14 @@ impl Drop for RefLockGuard {
 impl DiskRefStore {
     /// Constructs a filesystem-backed Git reference store targeting the given repository path.
     pub fn new(git_dir: impl Into<PathBuf>) -> Self {
+        let git_dir = git_dir.into();
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(&git_dir);
+        let container_path = fg_native::container_path(&common_dir);
         Self {
-            git_dir: git_dir.into(),
-            packed_cache: std::sync::Mutex::new(None),
+            git_dir,
+            container_path,
+            packed_cache: std::sync::RwLock::new(None),
+            native_cache: std::sync::RwLock::new(None),
         }
     }
 
@@ -636,9 +522,12 @@ impl DiskRefStore {
             .ok()
             .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
 
-        // A poisoned lock must not fail a read: the cache is pure derived state, so falling back
-        // to an uncached parse is always correct.
-        if let Ok(guard) = self.packed_cache.lock() {
+        // Recover poison cleanly because the cache is pure derived state.
+        {
+            let guard = self
+                .packed_cache
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(cached) = guard.as_ref() {
                 if cached.stamp == stamp {
                     return Ok(std::sync::Arc::clone(&cached.table));
@@ -647,12 +536,14 @@ impl DiskRefStore {
         }
 
         let table = std::sync::Arc::new(self.packed_table_uncached()?);
-        if let Ok(mut guard) = self.packed_cache.lock() {
-            *guard = Some(PackedCache {
-                stamp,
-                table: std::sync::Arc::clone(&table),
-            });
-        }
+        let mut guard = self
+            .packed_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(PackedCache {
+            stamp,
+            table: std::sync::Arc::clone(&table),
+        });
         Ok(table)
     }
 
@@ -674,6 +565,9 @@ impl DiskRefStore {
     /// omitted, because reporting a name with no object would misrepresent the repository. A
     /// directory that cannot be read is an error rather than an empty result.
     pub fn list_all(&self) -> FractalResult<Vec<(String, Oid)>> {
+        if self.container_path.is_file() {
+            return self.native_list_all(self.container_path.as_path());
+        }
         let packed = self.packed_table_shared()?;
         // One copy, not two: `packed` is the shared handle and `table` is the mutable working set
         // that loose refs are merged into. The previous form parsed into a fresh map and then
@@ -700,6 +594,9 @@ impl DiskRefStore {
 
     /// Reports what `HEAD` currently points at, resolving a symbolic body to its branch.
     pub fn head(&self) -> FractalResult<HeadState> {
+        if self.container_path.is_file() {
+            return self.native_head(self.container_path.as_path());
+        }
         let Some(body) = Self::read_body(&self.git_dir.join(REF_HEAD))? else {
             return Ok(HeadState::Absent);
         };
@@ -714,17 +611,38 @@ impl DiskRefStore {
         Ok(HeadState::Detached(Oid::from_hex(&body)?))
     }
 
-    /// Resolves one reference name through both sources, following symbolic hops.
+    /// Resolves one reference name through loose files first, loading `packed-refs` lazily
+    /// only on a loose miss, while following symbolic hops up to [`MAX_SYMBOLIC_DEPTH`].
     fn resolve_name(&self, ref_name: &str) -> FractalResult<Option<Oid>> {
-        let packed = self.packed_table_shared()?;
-        let view = RefSources {
-            store: self,
-            packed: packed.as_ref(),
-        };
-        view.resolve(ref_name, 0)
+        if self.container_path.is_file() {
+            return self.native_resolve_name(self.container_path.as_path(), ref_name);
+        }
+        let mut current = std::borrow::Cow::Borrowed(ref_name);
+        for depth in 0..=MAX_SYMBOLIC_DEPTH {
+            match self.lookup_body(&current)? {
+                Some(LooseBody::Direct(oid)) => return Ok(Some(oid)),
+                Some(LooseBody::Symbolic(next_name)) => {
+                    if depth == MAX_SYMBOLIC_DEPTH {
+                        return Err(FractalError::CorruptStore(format!(
+                            "symbolic reference chain exceeds {} hops at '{}'",
+                            MAX_SYMBOLIC_DEPTH, next_name
+                        )));
+                    }
+                    current = std::borrow::Cow::Owned(next_name);
+                }
+                None => {
+                    let packed = self.packed_table_shared()?;
+                    return Ok(packed.get(current.as_ref()).copied());
+                }
+            }
+        }
+        Err(FractalError::CorruptStore(format!(
+            "symbolic reference chain exceeds {} hops at '{}'",
+            MAX_SYMBOLIC_DEPTH, current
+        )))
     }
 
-    /// Reads the parsed body of one loose reference file, when the file exists.
+    /// Reads the parsed body of one loose reference file directly without a redundant `is_file()` stat.
     ///
     /// A name Git would never accept is reported as absent rather than joined into a path: the loose
     /// scan walks the whole `refs/` tree, and one stray filename must not make the listing fail or
@@ -734,11 +652,15 @@ impl DiskRefStore {
             return Ok(None);
         }
         let path = self.git_dir.join(ref_name);
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let Some(body) = Self::read_body(&path)? else {
-            return Ok(None);
+        let body = match fs::read_to_string(&path) {
+            Ok(raw) => raw.trim().to_string(),
+            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(io_err) => {
+                if path.is_dir() {
+                    return Ok(None);
+                }
+                return Err(FractalError::Io(io_err));
+            }
         };
         if let Some(target) = Self::parse_symbolic(&body) {
             return Ok(Some(LooseBody::Symbolic(target.to_string())));
@@ -811,7 +733,7 @@ impl DiskRefStore {
     }
 
     /// Publishes `body` at `path` through a staging file and a single rename.
-    fn write_atomic(
+    pub(crate) fn write_atomic(
         &self,
         path: &Path,
         body: String,
@@ -825,190 +747,80 @@ impl DiskRefStore {
         Ok(())
     }
 
-    /// Reports whether Git logs updates to `ref_name` with its default configuration.
-    fn should_log_ref(ref_name: &str) -> bool {
-        ref_name == HEAD_NAME
-            || ref_name == "refs/stash"
-            || REFLOG_NAMESPACES
-                .iter()
-                .any(|namespace| ref_name.starts_with(namespace))
-    }
-
-    /// Reads the actor Git would attribute a reflog line to, honouring the environment overrides.
-    fn reflog_identity() -> (String, String) {
-        let read = |key: &str, fallback: &str| {
-            std::env::var(key)
-                .ok()
-                .map(|value| value.replace(['\n', '\r', '\t'], " "))
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| fallback.to_string())
-        };
-        (
-            read("GIT_COMMITTER_NAME", "Taxis Operator"),
-            read("GIT_COMMITTER_EMAIL", "operator@taxis.internal"),
-        )
-    }
-
-    /// Formats one reflog line as `<old> <new> <actor> <timestamp> <zone>\t<message>`.
-    fn format_reflog_line(old: Option<&Oid>, new: &Oid, message: &str) -> String {
-        let (actor, email) = Self::reflog_identity();
-        let old_hex = old.map_or_else(|| Oid::ZERO.to_hex(), Oid::to_hex);
-        let timestamp = chrono::Utc::now().timestamp();
-        let offset = chrono::Local::now().offset().local_minus_utc();
-        let sign = if offset < 0 { '-' } else { '+' };
-        let zone = format!(
-            "{}{:02}{:02}",
-            sign,
-            offset.abs() / 3600,
-            (offset.abs() % 3600) / 60
-        );
-        let message = message.replace(['\n', '\r'], " ");
-        let header = format!(
-            "{old_hex} {} {actor} <{email}> {timestamp} {zone}",
-            new.to_hex()
-        );
-        // Git omits the tab entirely when no message was supplied, so an unannotated
-        // update and an annotated one stay distinguishable byte-for-byte.
-        if message.is_empty() {
-            format!("{header}\n")
-        } else {
-            format!("{header}\t{message}\n")
-        }
-    }
-
-    /// Appends one reflog line to `logs/<ref>`, creating the directory tree on demand.
-    fn append_reflog(
+    /// Atomically deletes one reference under `RefLockGuard`, verifying an optional `expected_old`
+    /// OID inside the lock (`FGT-CAS-001`) and refusing append-only telemetry/audit deletion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::AccessDenied`] for telemetry/audit refs, [`FractalError::RefConflict`]
+    /// on CAS mismatch or invalid ref names, and [`FractalError::Io`] on filesystem failures.
+    pub fn delete_ref_cas(
         &self,
         ref_name: &str,
-        old: Option<&Oid>,
-        new: &Oid,
-        message: &str,
-    ) -> FractalResult<()> {
-        if !Self::should_log_ref(ref_name) {
-            return Ok(());
+        expected_old: Option<&Oid>,
+    ) -> FractalResult<bool> {
+        validate_ref_name(ref_name)?;
+        if ref_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX)
+            || ref_name.starts_with("refs/fractal/audit/")
+        {
+            return Err(FractalError::AccessDenied(
+                "deletion of protected telemetry/audit references is strictly prohibited".into(),
+            ));
         }
-        let path = self.git_dir.join(LOGS_DIR).join(ref_name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let line = Self::format_reflog_line(old, new, message);
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        file.write_all(line.as_bytes())?;
-        Ok(())
-    }
-
-    /// Records one reflog line, reporting a failure as a degradation instead of hiding it.
-    fn record_reflog(&self, ref_name: &str, old: Option<&Oid>, new: &Oid, message: &str) {
-        if let Err(log_err) = self.append_reflog(ref_name, old, new, message) {
-            eprintln!(
-                "warning: '{ref_name}' was updated to {} but its reflog could not be written: {log_err}; the update stands and the reflog is incomplete",
-                new.to_hex()
-            );
-        }
-    }
-
-    /// Deletes the reflog Git deletes together with the reference itself.
-    fn remove_reflog(&self, ref_name: &str) -> FractalResult<()> {
-        if !Self::should_log_ref(ref_name) {
-            return Ok(());
-        }
-        let logs_dir = self.git_dir.join(LOGS_DIR);
-        let path = logs_dir.join(ref_name);
-        match fs::remove_file(&path) {
-            Ok(()) => Self::prune_empty_parents(&path, &logs_dir),
-            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(io_err) => return Err(FractalError::Io(io_err)),
-        }
-        Ok(())
-    }
-
-    /// Removes now-empty directories between `path` and `stop`, leaving `stop` in place.
-    fn prune_empty_parents(path: &Path, stop: &Path) {
-        let mut current = path.parent();
-        while let Some(directory) = current {
-            if directory == stop || !directory.starts_with(stop) {
-                break;
-            }
-            if fs::remove_dir(directory).is_err() {
-                break;
-            }
-            current = directory.parent();
-        }
-    }
-
-    /// Rewrites `packed-refs` without `ref_name`, preserving headers, comments, and other entries.
-    ///
-    /// A packed entry owns the peeled `^` line that follows it, so that line is dropped with the
-    /// entry; every other byte of the table is copied through unchanged and the result is published
-    /// with the same staging rename used for loose references.
-    fn remove_packed_entry(&self, ref_name: &str) -> FractalResult<bool> {
-        let packed_path = self.git_dir.join(PACKED_REFS_FILE);
-        let body = match fs::read_to_string(&packed_path) {
-            Ok(body) => body,
-            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(io_err) => return Err(FractalError::Io(io_err)),
-        };
-        let mut rewritten = String::with_capacity(body.len());
-        let mut removed = false;
-        let mut drop_peeled = false;
-        for raw_line in body.split_inclusive('\n') {
-            let content = raw_line.trim_end_matches(['\r', '\n']);
-            let trimmed = content.trim();
-            let is_peeled = trimmed.starts_with(PEELED_PREFIX);
-            if drop_peeled && is_peeled {
-                continue;
-            }
-            if !is_peeled {
-                drop_peeled = false;
-            }
-            let entry_name = if is_peeled || trimmed.starts_with('#') || trimmed.is_empty() {
-                None
-            } else {
-                trimmed.split_once(' ').map(|(_, name)| name.trim())
-            };
-            if entry_name == Some(ref_name) {
-                removed = true;
-                drop_peeled = true;
-                continue;
-            }
-            rewritten.push_str(raw_line);
-        }
-        if !removed {
-            return Ok(false);
-        }
-        self.write_atomic(&packed_path, rewritten, false)?;
-        if let Ok(mut guard) = self.packed_cache.lock() {
-            *guard = None;
-        }
-        Ok(true)
-    }
-
-    /// Deletes one reference from both on-disk sources and drops the reflog that named it.
-    fn delete_ref_entry(&self, ref_name: &str) -> FractalResult<bool> {
         if let Some(fractal_ref) = FractalRef::parse(ref_name) {
             fractal_ref.verify_telemetry_update_policy(None, None, false)?;
         }
+        if self.container_path.is_file() {
+            return self.native_delete_ref_cas(
+                self.container_path.as_path(),
+                ref_name,
+                expected_old,
+            );
+        }
         let path = self.ref_path(ref_name)?;
+        let _lock = RefLockGuard::acquire(&path)?;
+        let previous = self.resolve_name(ref_name)?;
+        if let Some(expected) = expected_old {
+            if previous.as_ref() != Some(expected) {
+                return Err(FractalError::RefConflict(format!(
+                    "cannot lock ref '{ref_name}': is at {} but expected {}",
+                    previous
+                        .map(|oid| oid.to_hex())
+                        .unwrap_or_else(|| "(none)".to_string()),
+                    expected.to_hex()
+                )));
+            }
+        }
         let mut removed = false;
         if path.is_file() {
             fs::remove_file(&path)?;
-            Self::prune_empty_parents(&path, &self.git_dir.join("refs"));
+            prune_empty_parents(&path, &self.git_dir.join("refs"));
             removed = true;
         }
         if self.remove_packed_entry(ref_name)? {
             removed = true;
         }
-        self.remove_reflog(ref_name)?;
+        if !removed {
+            prune_empty_parents(&path, &self.git_dir.join("refs"));
+        }
         Ok(removed)
     }
 
-    /// Points HEAD at a symbolic branch reference, which is how Git records a checked-out branch.
+    /// Points HEAD at a symbolic branch reference.
     pub fn update_head_symbolic(&self, ref_name: &str) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
-        self.write_head_body(format!("ref: {ref_name}\n"))
+        if self.container_path.is_file() {
+            return self.native_write_symbolic_ref(
+                self.container_path.as_path(),
+                HEAD_NAME,
+                ref_name,
+            );
+        }
+        self.write_atomic(
+            &self.git_dir.join(REF_HEAD),
+            format!("ref: {ref_name}\n"),
+            false,
+        )
     }
 
     /// Reads the raw symbolic target if `ref_name` is a symbolic reference.
@@ -1018,6 +830,9 @@ impl DiskRefStore {
     /// Returns [`FractalError::Io`] if reading the reference file fails, or
     /// [`FractalError::RefConflict`] if the reference name contains illegal characters.
     pub fn read_symbolic_ref(&self, ref_name: &str) -> FractalResult<Option<String>> {
+        if self.container_path.is_file() {
+            return self.native_read_symbolic_ref(self.container_path.as_path(), ref_name);
+        }
         if ref_name == HEAD_NAME {
             let path = self.git_dir.join(REF_HEAD);
             let Some(body) = Self::read_body(&path)? else {
@@ -1036,10 +851,13 @@ impl DiskRefStore {
     /// # Errors
     ///
     /// Returns [`FractalError::RefConflict`] if either `ref_name` or `target` fails naming
-    /// validation, or if the target file cannot be atomically committed to disk.
+    /// validation, or if the target cannot be atomically committed.
     pub fn write_symbolic_ref(&self, ref_name: &str, target: &str) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
         validate_ref_name(target)?;
+        if self.container_path.is_file() {
+            return self.native_write_symbolic_ref(self.container_path.as_path(), ref_name, target);
+        }
         if ref_name == HEAD_NAME {
             return self.update_head_symbolic(target);
         }
@@ -1052,11 +870,21 @@ impl DiskRefStore {
 
     /// Points HEAD directly at one commit object, producing a detached head.
     pub fn update_head_detached(&self, oid: &Oid) -> FractalResult<()> {
-        self.write_head_body(format!("{}\n", oid.to_hex()))
+        if self.container_path.is_file() {
+            return self.native_update_head_detached(self.container_path.as_path(), oid);
+        }
+        self.write_atomic(
+            &self.git_dir.join(REF_HEAD),
+            format!("{}\n", oid.to_hex()),
+            false,
+        )
     }
 
-    /// Records the pre-reset position in `ORIG_HEAD`, as Git's `reset` does before moving HEAD.
+    /// Records the pre-reset position in `ORIG_HEAD`.
     pub fn write_orig_head(&self, oid: &Oid) -> FractalResult<()> {
+        if self.container_path.is_file() {
+            return self.native_write_orig_head(self.container_path.as_path(), oid);
+        }
         self.write_atomic(
             &self.git_dir.join("ORIG_HEAD"),
             format!("{}\n", oid.to_hex()),
@@ -1064,28 +892,27 @@ impl DiskRefStore {
         )
     }
 
-    /// Appends the HEAD reflog line for a move that reaches HEAD through a branch update.
-    ///
-    /// `reset` moves HEAD by rewriting the checked-out branch, which logs the branch but not HEAD;
-    /// Git also keeps the `reset: moving to ...` entry on HEAD for the same move.
-    pub fn record_head_move(&self, previous: &Oid, new: &Oid, message: &str) {
-        self.record_reflog(HEAD_NAME, Some(previous), new, message);
-    }
-
-    /// Updates a reference and records the reflog entries Git would record for the same write.
+    /// Updates a reference atomically with optional compare-and-swap check.
     ///
     /// # Errors
     ///
-    /// Propagates invalid names, compare-and-swap conflicts, and write failures. A reflog failure is
-    /// reported on stderr instead because the reference has already been published.
+    /// Propagates invalid names, compare-and-swap conflicts, and write failures.
     pub fn update_ref_with_message(
         &self,
         ref_name: &str,
         new_oid: &Oid,
         expected_old: Option<&Oid>,
-        message: &str,
+        _message: &str,
     ) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
+        if self.container_path.is_file() {
+            return self.native_update_ref(
+                self.container_path.as_path(),
+                ref_name,
+                new_oid,
+                expected_old,
+            );
+        }
         let target_name = self.write_target(ref_name)?;
         let path = self.ref_path(&target_name)?;
         let _lock = RefLockGuard::acquire(&path)?;
@@ -1098,26 +925,26 @@ impl DiskRefStore {
             )?;
         }
         if let Some(expected) = expected_old {
-            if previous.as_ref() != Some(expected) {
+            if *expected == Oid::ZERO {
+                if previous.is_some() {
+                    return Err(FractalError::RefConflict(format!(
+                        "cannot lock ref '{target_name}': reference already exists"
+                    )));
+                }
+            } else if previous.as_ref() != Some(expected) {
                 return Err(FractalError::RefConflict(format!(
-                    "CAS ref update conflict on {}: expected {:?}, got {:?}",
-                    target_name, expected, previous
+                    "cannot lock ref '{target_name}': is at {} but expected {}",
+                    previous
+                        .map(|oid| oid.to_hex())
+                        .unwrap_or_else(|| "(none)".to_string()),
+                    expected.to_hex()
                 )));
             }
         }
         let protect_telemetry =
             target_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX);
         self.write_atomic(&path, format!("{}\n", new_oid.to_hex()), protect_telemetry)?;
-        self.record_reflog(&target_name, previous.as_ref(), new_oid, message);
-        if ref_name == HEAD_NAME && target_name != HEAD_NAME {
-            self.record_reflog(HEAD_NAME, previous.as_ref(), new_oid, message);
-        }
         Ok(())
-    }
-
-    /// Writes the HEAD body through the same staging rename protocol as ordinary references.
-    fn write_head_body(&self, body: String) -> FractalResult<()> {
-        self.write_atomic(&self.git_dir.join(REF_HEAD), body, false)
     }
 }
 
@@ -1137,178 +964,6 @@ impl RefStore for DiskRefStore {
     }
 
     fn delete_ref(&self, ref_name: &str) -> FractalResult<bool> {
-        self.delete_ref_entry(ref_name)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The cache must never serve a table that no longer matches the file on disk.
-    ///
-    /// This is the property that makes caching safe at all: `git pack-refs` rewrites the file
-    /// wholesale, and a second store built after that rewrite must observe the new content even
-    /// though an earlier parse was cached.
-    #[test]
-    fn packed_refs_cache_observes_a_rewritten_file() {
-        // The process temporary directory is not writable in this build environment, so the fixture
-        // lives under the crate's own target directory instead.
-        let base = std::env::var_os("CARGO_TARGET_TMPDIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("target"));
-        let dir = base.join(format!(
-            "packed-refs-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(dir.join("refs")).expect("create temp git dir");
-
-        let first_oid = Oid::from_bytes([0x11; 20]);
-        let second_oid = Oid::from_bytes([0x22; 20]);
-        let packed_path = dir.join("packed-refs");
-
-        std::fs::write(
-            &packed_path,
-            format!("# pack-refs with: peeled\n{first_oid} refs/heads/main\n"),
-        )
-        .expect("write first packed-refs");
-
-        let store = DiskRefStore::new(&dir);
-        assert_eq!(
-            store.get_ref("refs/heads/main").expect("first read"),
-            Some(first_oid),
-            "first parse must see the first content"
-        );
-        // Repeated reads hit the cache and must agree.
-        assert_eq!(
-            store.get_ref("refs/heads/main").expect("cached read"),
-            Some(first_oid)
-        );
-
-        // Rewrite with a different oid and a different byte length so the stamp cannot collide.
-        std::fs::write(
-            &packed_path,
-            format!("# pack-refs with: peeled fully-peeled\n{second_oid} refs/heads/main\n"),
-        )
-        .expect("rewrite packed-refs");
-
-        assert_eq!(
-            store
-                .get_ref("refs/heads/main")
-                .expect("read after rewrite"),
-            Some(second_oid),
-            "a stamp change must force a re-parse rather than serve the stale table"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn test_telemetry_ref_roundtrip_and_parsing() {
-        let oid = Oid::from_bytes([0x12; 20]);
-        let commit_ref = FractalRef::TelemetryCommit { commit_oid: oid };
-        let formatted_commit = commit_ref.to_git_ref();
-        assert_eq!(
-            formatted_commit,
-            format!("refs/fractal/telemetry/commit/{}", oid.to_hex())
-        );
-        assert_eq!(FractalRef::parse(&formatted_commit), Some(commit_ref));
-
-        let ledger_ref = FractalRef::CellTelemetryLedger {
-            cell_id: "cell-alpha".into(),
-        };
-        let formatted_ledger = ledger_ref.to_git_ref();
-        assert_eq!(
-            formatted_ledger,
-            "refs/fractal/telemetry/cell/cell-alpha/ledger"
-        );
-        assert_eq!(FractalRef::parse(&formatted_ledger), Some(ledger_ref));
-
-        let summary_ref = FractalRef::CardTelemetrySummary {
-            cell_id: "cell-alpha".into(),
-            card_id: "card-42".into(),
-        };
-        let formatted_summary = summary_ref.to_git_ref();
-        assert_eq!(
-            formatted_summary,
-            "refs/fractal/telemetry/cell/cell-alpha/card/card-42/summary"
-        );
-        assert_eq!(FractalRef::parse(&formatted_summary), Some(summary_ref));
-    }
-
-    #[test]
-    fn test_telemetry_ref_protection_policy() {
-        let oid1 = Oid::from_bytes([0x11; 20]);
-        let oid2 = Oid::from_bytes([0x22; 20]);
-        let ledger_ref = FractalRef::CellTelemetryLedger {
-            cell_id: "cell-beta".into(),
-        };
-
-        // Normal fast-forward update is allowed
-        assert!(ledger_ref
-            .verify_telemetry_update_policy(Some(oid1), Some(oid2), false)
-            .is_ok());
-
-        // Force overwrite is strictly denied
-        let force_err = ledger_ref.verify_telemetry_update_policy(Some(oid1), Some(oid2), true);
-        assert!(force_err.is_err());
-
-        // Deletion (new_oid: None) is strictly denied
-        let delete_err = ledger_ref.verify_telemetry_update_policy(Some(oid1), None, false);
-        assert!(delete_err.is_err());
-
-        // Non-telemetry ref is unaffected by telemetry policy
-        let trunk_ref = FractalRef::Trunk;
-        assert!(trunk_ref
-            .verify_telemetry_update_policy(Some(oid1), None, true)
-            .is_ok());
-    }
-
-    #[test]
-    fn test_apply_os_telemetry_protection() {
-        let temp_dir = std::path::PathBuf::from("target/test_tmp/taxis_os_lock_test");
-        let _ = fs::remove_dir_all(&temp_dir);
-        fs::create_dir_all(&temp_dir).unwrap();
-        let test_file = temp_dir.join("ledger.ndjson");
-        fs::write(&test_file, "initial line\n").unwrap();
-
-        assert!(apply_os_telemetry_protection(&test_file).is_ok());
-
-        let metadata = fs::metadata(&test_file).unwrap();
-        assert!(metadata.permissions().readonly());
-
-        // Restore file write permissions prior to scratch workspace removal
-        assert!(reset_file_write_permission(&test_file).is_ok());
-        let _ = fs::remove_file(&test_file);
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn non_telemetry_ref_in_telemetry_named_dir_stays_writable() {
-        let base = std::path::PathBuf::from("target/test_tmp/telemetry-host-dir/.git");
-        let _ = fs::remove_dir_all(base.parent().expect("parent"));
-        fs::create_dir_all(base.join("refs/heads")).expect("create test git dir");
-        let store = DiskRefStore::new(&base);
-        let oid1 = Oid::from_bytes([0x33; 20]);
-        let oid2 = Oid::from_bytes([0x44; 20]);
-        store
-            .update_ref("refs/heads/main", &oid1, None)
-            .expect("write initial branch ref");
-        let main_path = base.join("refs/heads/main");
-        assert!(
-            !fs::metadata(&main_path)
-                .expect("metadata")
-                .permissions()
-                .readonly(),
-            "ordinary branch ref must remain writable even when parent path contains 'telemetry'"
-        );
-        store
-            .update_ref("refs/heads/main", &oid2, Some(&oid1))
-            .expect("CAS update on ordinary branch ref");
-        let _ = fs::remove_dir_all(base.parent().expect("parent"));
+        self.delete_ref_cas(ref_name, None)
     }
 }

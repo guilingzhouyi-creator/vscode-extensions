@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/magic_system/magic_attribute_school.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/magic_rules.json | 信号: EventBus 领域广播
-# 职责说明: 描述魔法属性大类（光系 金木水火土 / 暗系 风雷，成员配置化）与 派生变体（神圣/暗黑——融会贯通后的进一步变体，属既有位阶魔法大类→ 法式魔法→变体体系，非与光/暗平行的新顶层）。变体判定依据 magic_rules.json 的 fusion_conditions 可配置条件（引擎不写死组合）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/magic_rules.json | 信号: EventBus 领域广播
+# 职责说明: 描述魔法属性大类（光系 金木水火土 / 暗系 风雷，成员配置化）与 派生变体（神圣/暗黑——融会贯通后的进一步变体，属位阶魔法大类→法式魔法→变体体系，非与光/暗平行的新顶层）。
+# 变体判定依据 magic_rules.json 的 fusion_conditions 配置条件驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 

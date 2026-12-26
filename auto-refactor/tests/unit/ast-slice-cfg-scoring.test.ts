@@ -17,11 +17,12 @@ import {
     getNativeCoreStatus,
     getRawNativeBinding,
 } from '../../src/core/native/native-bridge';
+import { maskSourceText } from '../../src/core/policy/source-mask';
 import { DocsAnalyzer } from '../../src/analyzers/docs';
-import { ASTSliceExtractor } from '../../src/core/router/sliceExtractor';
-import { extractASTSlices } from '../../src/core/ast/sliceExtractor';
+import { ASTSliceExtractor } from '../../src/core/router/slice-extractor';
+import { extractASTSlices } from '../../src/core/ast/slice-extractor';
 import { CfgBuilder } from '../../src/core/cfg/cfg-builder';
-import { synthesizeEightPillars } from '../../src/core/scoring/eightPillarModel';
+import { synthesizeEightPillars } from '../../src/core/scoring/eight-pillar-model';
 import { computeSecurityCeiling } from '../../src/core/scoring/scorer-formulas';
 import { synthesizeStaticQualityVector } from '../../src/core/scoring/static-quality-model';
 import { parseCalibrationCorpus } from '../../src/core/scoring/calibration-corpus';
@@ -46,7 +47,7 @@ describe('Native Bridge Routing & Crossover', () => {
 
     it('masks compact code using fast JS path', () => {
         const source = 'const x = "inside {str}"; // comment\nreturn x;';
-        const masked = nativeCore.maskSourceCodeCompact(source, { lineComment: '//', quoteChars: '"' });
+        const masked = maskSourceText(source, { lineComment: '//', quoteChars: '"' }).masked.join('\n');
         expect(masked).not.toContain('inside {str}');
         expect(masked).not.toContain('comment');
     });

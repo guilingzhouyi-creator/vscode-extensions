@@ -18,12 +18,6 @@
 import type { AnalyzerContext, Issue } from '../types';
 import { NodeKind, type NormalizedNode, type LanguageAdapter } from './multilang';
 import type { StreamingEntry } from './traverse';
-import { nativeCore } from '../native/native-bridge';
-import type {
-    NativeBindingInput,
-    NativeScopeInput,
-    NativeShadowingResult,
-} from '../native/native-types';
 
 const SCOPE_KINDS = {
     MODULE: 'module',
@@ -42,20 +36,24 @@ const BINDING_KINDS = {
 
 const STREAMER_ANALYZER_NAME = '__scope_graph__';
 
-const NATIVE_BINDINGS = {
-    VARIABLE: 0,
-    CONSTANT: 1,
-    FUNCTION: 2,
-    CLASS: 3,
-    PARAMETER: 4,
-    IMPORT: 5,
-} as const;
+const BINDING_KIND_CODES: Readonly<Record<BindingKind, number>> = {
+    variable: 0,
+    constant: 1,
+    function: 2,
+    class: 3,
+    parameter: 4,
+    import: 5,
+};
 
-const NATIVE_SCOPES = {
-    MODULE: 0,
-    FUNCTION: 1,
-    CLASS: 2,
-} as const;
+/** Output diagnostic emitted when outer-scope symbol shadowing is detected. */
+export interface ScopeShadowingResult {
+    readonly symbol: string;
+    readonly innerScopeId: number;
+    readonly innerLine: number;
+    readonly outerScopeId: number;
+    readonly outerLine: number;
+    readonly bindingKind: number;
+}
 
 /** Kinds of scope boundaries. */
 export type ScopeKind = 'module' | 'function' | 'class';
@@ -171,11 +169,6 @@ export class ScopeGraph {
         };
     }
 
-    /** Compatibility alias for lookupBinding. */
-    lookup(name: string, fromScope?: Scope | null): LookupResult {
-        return this.lookupBinding(name, fromScope);
-    }
-
     /**
      * Check if a name is shadowed — i.e., an inner scope declares the same name
      * as an outer scope, hiding the outer one.
@@ -189,60 +182,50 @@ export class ScopeGraph {
     }
 
     /**
-     * Leverages native acceleration kernel to execute single-pass batch detection of
-     * all variable shadowing incidents across the entire scope graph.
+     * Executes single-pass pure-TS batch detection of all variable shadowing incidents
+     * across the entire scope graph without FFI marshalling overhead.
      *
      * @returns Array of detected variable shadowing incidents.
      */
-    detectAllShadowing(): NativeShadowingResult[] {
-        const scopes: NativeScopeInput[] = [];
+    detectAllShadowing(): ScopeShadowingResult[] {
         const scopeIndexByScope = new Map<Scope, number>();
         for (let i = 0; i < this._allScopes.length; i++) {
             scopeIndexByScope.set(this._allScopes[i], i);
         }
-        for (let i = 0; i < this._allScopes.length; i++) {
-            const scopeItem = this._allScopes[i];
-            const parentIdx = scopeItem.parent
-                ? (scopeIndexByScope.get(scopeItem.parent) ?? -1)
-                : -1;
-            const kindCode =
-                scopeItem.kind === SCOPE_KINDS.FUNCTION
-                    ? NATIVE_SCOPES.FUNCTION
-                    : scopeItem.kind === SCOPE_KINDS.CLASS
-                      ? NATIVE_SCOPES.CLASS
-                      : NATIVE_SCOPES.MODULE;
-            scopes.push({
-                parent: parentIdx,
-                kind: kindCode,
-                startLine: scopeItem.startLine,
-                endLine: scopeItem.endLine,
-            });
+
+        const defects: ScopeShadowingResult[] = [];
+        for (let innerScopeId = 0; innerScopeId < this._allScopes.length; innerScopeId++) {
+            const innerScope = this._allScopes[innerScopeId];
+            this.collectScopeShadowing(innerScope, innerScopeId, scopeIndexByScope, defects);
         }
-        const bindings: NativeBindingInput[] = [];
-        for (let i = 0; i < this._allScopes.length; i++) {
-            const scopeItem = this._allScopes[i];
-            for (const binding of scopeItem.bindings.values()) {
-                const bKindCode =
-                    binding.kind === BINDING_KINDS.CONSTANT
-                        ? NATIVE_BINDINGS.CONSTANT
-                        : binding.kind === BINDING_KINDS.FUNCTION
-                          ? NATIVE_BINDINGS.FUNCTION
-                          : binding.kind === BINDING_KINDS.CLASS
-                            ? NATIVE_BINDINGS.CLASS
-                            : binding.kind === BINDING_KINDS.PARAMETER
-                              ? NATIVE_BINDINGS.PARAMETER
-                              : binding.kind === BINDING_KINDS.IMPORT
-                                ? NATIVE_BINDINGS.IMPORT
-                                : NATIVE_BINDINGS.VARIABLE;
-                bindings.push({
-                    scopeId: i,
-                    name: binding.name,
-                    kind: bKindCode,
-                    line: binding.node.start?.line ?? 0,
-                });
+        return defects;
+    }
+
+    private collectScopeShadowing(
+        innerScope: Scope,
+        innerScopeId: number,
+        scopeIndexByScope: Map<Scope, number>,
+        defects: ScopeShadowingResult[],
+    ): void {
+        for (const binding of innerScope.bindings.values()) {
+            const innerLine = binding.node.start?.line ?? 0;
+            const bindingKind = BINDING_KIND_CODES[binding.kind];
+            let curr = innerScope.parent;
+            while (curr) {
+                const outer = curr.bindings.get(binding.name);
+                if (outer) {
+                    defects.push({
+                        symbol: binding.name,
+                        innerScopeId,
+                        innerLine,
+                        outerScopeId: scopeIndexByScope.get(curr) ?? 0,
+                        outerLine: outer.node.start?.line ?? 0,
+                        bindingKind,
+                    });
+                }
+                curr = curr.parent;
             }
         }
-        return nativeCore.analyzeScopeShadowing(scopes, bindings);
     }
 
     /**

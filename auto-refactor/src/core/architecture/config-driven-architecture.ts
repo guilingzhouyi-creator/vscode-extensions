@@ -25,7 +25,7 @@ import {
     RULE_ARCH_CFG_007,
     RULE_ARCH_CFG_008,
     RULE_ARCH_CFG_009,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 
 /**
  * File descriptor passed into config-driven architecture analysis.
@@ -95,6 +95,11 @@ export interface ConfigDrivenOptions {
      * Threshold of flat config tables in a single directory before flagging sprawl (default: 12).
      */
     maxFlatConfigThreshold?: number;
+    /**
+     * Custom raw configuration access tokens flagged when scattered across domain modules.
+     * Defaults to generic config prefixes plus common engine config singleton tokens.
+     */
+    scatteredConfigPatterns?: readonly string[];
 }
 
 const DEFAULT_CONFIG_FILE_PATTERNS = [
@@ -117,7 +122,25 @@ const RAW_CONFIG_IO_PATTERNS = [
     /FileAccess\.open\([^)]*config[^)]*\)/gi,
 ];
 
-const SCATTERED_CONFIG_PATTERNS = ['config.', 'Config.', 'GameConfig.', 'readFileSync'] as const;
+/** Generic raw configuration access prefixes shared across application domains. */
+const GENERIC_SCATTERED_CONFIG_TOKENS: readonly string[] = Object.freeze([
+    'config.',
+    'Config.',
+    'readFileSync',
+]);
+
+/** Optional engine/framework config singleton prefixes checked by default. */
+const ENGINE_SCATTERED_CONFIG_TOKENS: readonly string[] = Object.freeze([
+    'GameConfig.',
+    'AppConfig.',
+    'EngineConfig.',
+]);
+
+/** Default table of scattered raw configuration access tokens. */
+export const DEFAULT_SCATTERED_CONFIG_PATTERNS: readonly string[] = Object.freeze([
+    ...GENERIC_SCATTERED_CONFIG_TOKENS,
+    ...ENGINE_SCATTERED_CONFIG_TOKENS,
+]);
 
 const SCALE_SCORE_SMALL_PROJECT = 90;
 const SCALE_SCORE_STANDARD_PROJECT = 80;
@@ -341,6 +364,7 @@ function detectDuplicateConfigs(keyToOriginsMap: Map<string, string[]>, issues: 
 function checkDomainLeakage(
     src: ConfigScanFile,
     issues: Issue[],
+    scatteredConfigPatterns: readonly string[] = DEFAULT_SCATTERED_CONFIG_PATTERNS,
 ): {
     hasEnv: boolean;
     hasIO: boolean;
@@ -398,7 +422,7 @@ function checkDomainLeakage(
         }
     }
 
-    const hasScattered = SCATTERED_CONFIG_PATTERNS.some((pattern) => src.content.includes(pattern));
+    const hasScattered = scatteredConfigPatterns.some((pattern) => src.content.includes(pattern));
 
     return { hasEnv, hasIO, hasScattered };
 }
@@ -437,8 +461,9 @@ function processDomainLeakage(
     src: ConfigScanFile,
     issues: Issue[],
     collector: DomainLeakageCollector,
+    scatteredConfigPatterns: readonly string[] = DEFAULT_SCATTERED_CONFIG_PATTERNS,
 ): void {
-    const leakage = checkDomainLeakage(src, issues);
+    const leakage = checkDomainLeakage(src, issues, scatteredConfigPatterns);
     if (leakage.hasEnv) collector.domainFilesWithDirectEnv.push(src);
     if (leakage.hasIO) collector.domainFilesWithDirectIO.push(src);
     if (leakage.hasScattered) collector.domainConfigAccesses.push({ file: src.filePath, line: 1 });
@@ -448,6 +473,7 @@ function scanSourceFiles(
     sourceFiles: ConfigScanFile[],
     declaredKeys: Set<string>,
     issues: Issue[],
+    scatteredConfigPatterns: readonly string[] = DEFAULT_SCATTERED_CONFIG_PATTERNS,
 ) {
     const referencedKeys = new Set<string>();
     const domainFilesWithDirectEnv: ConfigScanFile[] = [];
@@ -466,7 +492,7 @@ function scanSourceFiles(
         collectReferencedTokens(src.content, declaredKeys, referencedKeys);
 
         if (isDomain) {
-            processDomainLeakage(src, issues, collector);
+            processDomainLeakage(src, issues, collector, scatteredConfigPatterns);
         }
     }
 
@@ -843,12 +869,13 @@ export function auditConfigDrivenArchitecture(
     const { declaredKeys, keyToOriginsMap } = collectDeclaredConfigKeys(configFiles);
     const duplicateKeyCount = detectDuplicateConfigs(keyToOriginsMap, issues);
 
+    const scatteredPatterns = options.scatteredConfigPatterns ?? DEFAULT_SCATTERED_CONFIG_PATTERNS;
     const {
         referencedKeys,
         domainFilesWithDirectEnv,
         domainFilesWithDirectIO,
         domainConfigAccesses,
-    } = scanSourceFiles(sourceFiles, declaredKeys, issues);
+    } = scanSourceFiles(sourceFiles, declaredKeys, issues, scatteredPatterns);
 
     const deadKeys = detectDeadConfigs(declaredKeys, referencedKeys, configFiles, issues);
     detectScatteredConfig(domainConfigAccesses, issues);

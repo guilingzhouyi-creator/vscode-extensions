@@ -9,10 +9,10 @@
  */
 
 export * from './types';
-export * from './patternNormalizer';
-export * from './wrapperRule';
-export * from './silentExceptionRule';
-export * from './dispatchComplexityRule';
+export * from './pattern-normalizer';
+export * from './wrapper-rule';
+export * from './silent-exception-rule';
+export * from './dispatch-complexity-rule';
 export * from './template-complexity-rule';
 export * from './backward-shim-rule';
-export * from './generalizationPipeline';
+export * from './generalization-pipeline';

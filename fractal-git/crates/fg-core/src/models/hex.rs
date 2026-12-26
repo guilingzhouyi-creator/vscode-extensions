@@ -55,48 +55,32 @@ pub fn decode_fixed_hex<const N: usize>(text: &str) -> Result<[u8; N], HexDecode
     }
 
     let mut decoded = [0u8; N];
-    // A single OR-accumulated invalidity flag replaces two `Option` matches per byte. The
-    // comparison is against the accumulated value, not each nibble, so the loop has no branch
-    // that depends on the input: 40 characters decode without a misprediction chain.
-    let mut invalid = 0u8;
-    for (slot, pair) in decoded.iter_mut().zip(raw.as_chunks::<2>().0) {
-        let high = HEX_NIBBLE_LUT[usize::from(pair[0])];
-        let low = HEX_NIBBLE_LUT[usize::from(pair[1])];
-        invalid |= high | low;
-        *slot = (high << 4) | low;
-    }
-    if invalid == INVALID_NIBBLE {
+    if !crate::simd::decode_hex_into_simd(raw, &mut decoded) {
         return Err(HexDecodeError::NonHex);
     }
     Ok(decoded)
 }
 
-/// Sentinel stored in [`HEX_NIBBLE_LUT`] for a byte that is not a hexadecimal digit.
+/// Decodes an arbitrary even-length hexadecimal slice into a `Vec<u8>`.
 ///
-/// `0xFF` cannot collide with a real nibble (`0x00..=0x0F`), so a single OR over all looked-up
-/// values detects invalidity without branching per character.
-const INVALID_NIBBLE: u8 = 0xFF;
-
-/// Maps one ASCII byte to its nibble value, or [`INVALID_NIBBLE`].
+/// # Errors
 ///
-/// Generated at compile time with no runtime initialization and no lazy lock. This replaces a
-/// three-arm `match` per character; on a 40-character OID it measured roughly half the cost of
-/// the range-comparison form.
-static HEX_NIBBLE_LUT: [u8; 256] = {
-    let mut table = [INVALID_NIBBLE; 256];
-    let mut digit = 0usize;
-    while digit < 10 {
-        table[b'0' as usize + digit] = digit as u8;
-        digit += 1;
+/// Returns `HexDecodeError::Length` if `text.len()` is odd, or `HexDecodeError::NonHex` if any
+/// byte is outside `0-9`, `a-f`, `A-F`.
+pub fn decode_hex_vec(text: &str) -> Result<Vec<u8>, HexDecodeError> {
+    let raw = text.as_bytes();
+    if !raw.len().is_multiple_of(2) {
+        return Err(HexDecodeError::Length {
+            expected: raw.len() + 1,
+            actual: raw.len(),
+        });
     }
-    let mut letter = 0usize;
-    while letter < 6 {
-        table[b'a' as usize + letter] = (letter + 10) as u8;
-        table[b'A' as usize + letter] = (letter + 10) as u8;
-        letter += 1;
+    let mut decoded = vec![0u8; raw.len() / 2];
+    if !crate::simd::decode_hex_into_simd(raw, &mut decoded) {
+        return Err(HexDecodeError::NonHex);
     }
-    table
-};
+    Ok(decoded)
+}
 
 /// Encodes bytes as lowercase hexadecimal through a digit table.
 ///
@@ -104,17 +88,7 @@ static HEX_NIBBLE_LUT: [u8; 256] = {
 /// values through `String::push`, which re-validated each one as UTF-8 even though the digit table
 /// can only produce ASCII.
 pub fn encode_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = Vec::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(DIGITS[usize::from(byte >> 4)]);
-        encoded.push(DIGITS[usize::from(byte & 0x0f)]);
-    }
-    // SAFETY:
-    // - Preconditions: `encoded` contains exactly `bytes.len() * 2` bytes sourced solely from `DIGITS` (`b"0123456789abcdef"`).
-    // - Invariants: All elements in `DIGITS` are ASCII bytes in range `0x30..=0x39` or `0x61..=0x66`, which are valid single-byte UTF-8 sequences.
-    // - Postconditions: The resulting `String` is guaranteed to be valid UTF-8 without re-scanning or reallocation.
-    unsafe { String::from_utf8_unchecked(encoded) }
+    crate::simd::encode_hex_string_simd(bytes)
 }
 
 #[cfg(test)]
@@ -233,5 +207,20 @@ mod tests {
         // All 16 nibble values in both cases must be accepted.
         assert_eq!(decode_fixed_hex::<1>("0f"), Ok([0x0f]));
         assert_eq!(decode_fixed_hex::<1>("F0"), Ok([0xf0]));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::decode_fixed_hex;
+    use crate::simd::encode_hex_into_simd;
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn prove_encode_decode_fixed_hex_roundtrip() {
+        let bytes: [u8; 4] = kani::any();
+        let mut buf = [0u8; 8];
+        let hex = encode_hex_into_simd(&bytes, &mut buf);
+        assert_eq!(decode_fixed_hex::<4>(hex), Ok(bytes));
     }
 }

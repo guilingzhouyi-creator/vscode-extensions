@@ -22,7 +22,7 @@ import {
     RULE_NAM_LEN_001,
     RULE_NAM_LEN_002,
     RULE_NAM_ABR_001,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 
 /**
  * Naming governance rule table: every rule whose owner is the naming analyzer.

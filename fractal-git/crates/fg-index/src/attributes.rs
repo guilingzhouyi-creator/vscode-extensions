@@ -42,10 +42,10 @@ const ATTRIBUTE_FILE: &str = ".gitattributes";
 pub enum CrlfAction {
     /// The bytes pass through untouched: `-text`, or no attribute with `core.autocrlf` false.
     Binary,
-    /// Convert CRLF to LF unconditionally: `text`, or `core.autocrlf`.
+    /// Convert CRLF to LF unconditionally: explicit `text` or `eol=lf`/`eol=crlf`.
     Text,
     /// Convert CRLF to LF only when the file does not look binary and the stored blob has no CRLF:
-    /// `text=auto`.
+    /// `text=auto`, or unmarked path with `core.autocrlf=true` or `core.autocrlf=input`.
     Auto,
 }
 
@@ -134,6 +134,47 @@ impl AttributeSet {
         Ok(Self { rules })
     }
 
+    /// Loads only the `.gitattributes` files along the ancestor directories of `paths`, plus
+    /// `<git_dir>/info/attributes`, preserving exact Git shallowest-to-deepest precedence without
+    /// walking unrelated worktree directories.
+    ///
+    /// # Errors
+    ///
+    /// Propagates I/O failures when an existing attribute file cannot be read.
+    pub fn load_for_paths<'a>(
+        git_dir: &Path,
+        work_root: &Path,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> FractalResult<Self> {
+        let mut ancestors: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        ancestors.insert("");
+        for rel in paths {
+            let trimmed = rel.trim_matches('/');
+            let mut cursor = trimmed;
+            while let Some((parent, _)) = cursor.rsplit_once('/') {
+                if !ancestors.insert(parent) {
+                    break;
+                }
+                cursor = parent;
+            }
+        }
+
+        let mut ordered: Vec<&str> = ancestors.into_iter().collect();
+        ordered.sort_by_key(|base| base.matches('/').count() + usize::from(!base.is_empty()));
+
+        let mut rules = Vec::new();
+        for base in ordered {
+            let attr_path = if base.is_empty() {
+                work_root.join(ATTRIBUTE_FILE)
+            } else {
+                work_root.join(base).join(ATTRIBUTE_FILE)
+            };
+            load_file(&attr_path, base, &mut rules)?;
+        }
+        load_file(&git_dir.join("info").join("attributes"), "", &mut rules)?;
+        Ok(Self { rules })
+    }
+
     /// Number of rules currently loaded.
     pub fn rule_count(&self) -> usize {
         self.rules.len()
@@ -150,24 +191,23 @@ impl AttributeSet {
     /// Later matching rules win, consistent with [`Self::crlf_action`] and with Git's precedence: a
     /// deeper attribute file overrides a shallower one, and `info/attributes` overrides both.
     pub fn lookup(&self, relative_path: &str, attribute: &str) -> Option<String> {
-        let mut found: Option<String> = None;
+        let mut found: Option<&AttributeValue> = None;
         for rule in &self.rules {
             if !pattern_matches(&rule.segments, rule.anchored, &rule.base, relative_path) {
                 continue;
             }
             for assignment in &rule.assignments {
-                if assignment.name != attribute {
-                    continue;
+                if assignment.name == attribute {
+                    found = Some(&assignment.value);
                 }
-                found = Some(match &assignment.value {
-                    AttributeValue::Set => "set".to_string(),
-                    AttributeValue::Unset => "unset".to_string(),
-                    AttributeValue::Unspecified => "unspecified".to_string(),
-                    AttributeValue::Value(text) => text.clone(),
-                });
             }
         }
-        found
+        found.map(|value| match value {
+            AttributeValue::Set => "set".to_string(),
+            AttributeValue::Unset => "unset".to_string(),
+            AttributeValue::Unspecified => "unspecified".to_string(),
+            AttributeValue::Value(text) => text.clone(),
+        })
     }
 
     /// Resolves the conversion action for `relative_path`.
@@ -177,20 +217,20 @@ impl AttributeSet {
     /// the configuration together, and a caller should not resolve a path against a configuration it
     /// never chose.
     pub fn crlf_action(&self, relative_path: &str, auto_crlf: AutoCrlf) -> CrlfAction {
-        let (mut text, mut eol) = (None, None);
+        let (mut text, mut eol): (Option<&AttributeValue>, Option<&AttributeValue>) = (None, None);
         for rule in &self.rules {
             if !pattern_matches(&rule.segments, rule.anchored, &rule.base, relative_path) {
                 continue;
             }
             for assignment in &rule.assignments {
                 match assignment.name.as_str() {
-                    "text" | "crlf" => text = Some(assignment.value.clone()),
-                    "eol" => eol = Some(assignment.value.clone()),
+                    "text" | "crlf" => text = Some(&assignment.value),
+                    "eol" => eol = Some(&assignment.value),
                     _ => {}
                 }
             }
         }
-        resolve_action(text.as_ref(), eol.as_ref(), auto_crlf)
+        resolve_action(text, eol, auto_crlf)
     }
 }
 
@@ -240,7 +280,7 @@ fn text_action(text: Option<&AttributeValue>) -> Option<CrlfAction> {
 fn auto_fallback(auto_crlf: AutoCrlf) -> CrlfAction {
     match auto_crlf {
         AutoCrlf::False => CrlfAction::Binary,
-        AutoCrlf::True | AutoCrlf::Input => CrlfAction::Text,
+        AutoCrlf::True | AutoCrlf::Input => CrlfAction::Auto,
     }
 }
 
@@ -279,34 +319,22 @@ struct TextStats {
 }
 
 impl TextStats {
-    /// Counts the byte classes Git counts.
+    /// Counts the byte classes Git counts using SIMD-accelerated scanning.
     fn gather(bytes: &[u8]) -> Self {
-        let mut stats = Self::default();
-        let mut index = 0usize;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            index += 1;
-            match byte {
-                b'\r' if bytes.get(index) == Some(&b'\n') => {
-                    stats.crlf += 1;
-                    index += 1;
-                }
-                b'\r' => stats.lone_cr += 1,
-                0x7f => stats.nonprintable += 1,
-                b'\x08' | b'\t' | 0x1b | 0x0c => stats.printable += 1,
-                _ if byte < 0x20 => {
-                    stats.nul += usize::from(byte == 0);
-                    stats.nonprintable += 1;
-                }
-                _ => stats.printable += 1,
-            }
-        }
+        let simd_stats = fg_core::simd::scan_text_stats_simd(bytes, false);
         // A trailing DOS EOF marker is not counted against the file, which is the one correction
         // `gather_stats` makes after its loop.
-        if bytes.last() == Some(&0x1a) && stats.nonprintable > 0 {
-            stats.nonprintable -= 1;
+        let mut nonprintable = simd_stats.nonprintable as usize;
+        if bytes.last() == Some(&0x1a) && nonprintable > 0 {
+            nonprintable -= 1;
         }
-        stats
+        Self {
+            nul: simd_stats.nul as usize,
+            lone_cr: simd_stats.cr.saturating_sub(simd_stats.crlf) as usize,
+            crlf: simd_stats.crlf as usize,
+            printable: simd_stats.printable as usize,
+            nonprintable,
+        }
     }
 
     /// Applies `convert_is_binary`: a bare CR, a NUL, or a mostly non-printable body.
@@ -338,10 +366,9 @@ fn strip_cr(bytes: &[u8], drop_all: bool) -> Vec<u8> {
 /// Reports whether a stored blob already carries a CRLF pair, which the `AUTO` family treats as a
 /// reason not to convert.
 ///
-/// This is `has_crlf_in_index`: a blob with no CR at all answers `false` without the full census, and
-/// one that has CRs only counts when it is text and at least one CR is followed by LF.
+/// Uses the SIMD-accelerated text census to verify the blob is text and contains at least one CRLF.
 pub fn blob_has_crlf(payload: &[u8]) -> bool {
-    if !payload.contains(&b'\r') {
+    if payload.is_empty() {
         return false;
     }
     let stats = TextStats::gather(payload);
@@ -354,35 +381,42 @@ fn collect_attribute_files(
     directory: &Path,
     files: &mut Vec<(PathBuf, String)>,
 ) -> FractalResult<()> {
-    let base = match directory.strip_prefix(work_root) {
-        Ok(found) => found
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<String>>()
-            .join("/"),
-        Err(_) => String::new(),
-    };
-    let candidate = directory.join(ATTRIBUTE_FILE);
-    if candidate.is_file() {
-        files.push((candidate, base));
-    }
-    let entries = match fs::read_dir(directory) {
-        Ok(read) => read,
+    let mut subdirs: Vec<String> = Vec::new();
+    let mut has_attr_file = false;
+    let scan = crate::fs_enum::for_each_dir_entry_fast(directory, |entry| {
+        if entry.is_dir {
+            // Descending into the repository's own metadata would read a second repository's rules.
+            if entry.name != ".git" && entry.name != ".taxis" {
+                subdirs.push(entry.name);
+            }
+        } else if entry.name == ATTRIBUTE_FILE
+            && (!entry.is_symlink || directory.join(ATTRIBUTE_FILE).is_file())
+        {
+            has_attr_file = true;
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    match scan {
+        Ok(()) => {}
         Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(io_err) => return Err(FractalError::Io(io_err)),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        // Descending into the repository's own metadata would read a second repository's rules.
-        if name == ".git" || name == ".taxis" {
-            continue;
-        }
-        collect_attribute_files(work_root, &entry.path(), files)?;
+    }
+    if has_attr_file {
+        let base = match directory.strip_prefix(work_root) {
+            Ok(found) => found
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<String>>()
+                .join("/"),
+            Err(_) => String::new(),
+        };
+        files.push((directory.join(ATTRIBUTE_FILE), base));
+    }
+    let mut child_path = directory.to_path_buf();
+    for subdir in &subdirs {
+        child_path.push(subdir);
+        collect_attribute_files(work_root, &child_path, files)?;
+        child_path.pop();
     }
     Ok(())
 }
@@ -480,8 +514,10 @@ mod tests {
     #[test]
     fn an_unmarked_path_converts_when_autocrlf_is_true() {
         let action = resolve_action(None, None, AutoCrlf::True);
-        assert_eq!(action, CrlfAction::Text);
+        assert_eq!(action, CrlfAction::Auto);
         assert_eq!(&*to_git_bytes(b"a\r\nb\r\n", action, false), b"a\nb\n");
+        assert_eq!(&*to_git_bytes(b"a\0\r\n", action, false), b"a\0\r\n");
+        assert_eq!(&*to_git_bytes(b"a\nb\r\n", action, false), b"a\nb\n");
     }
 
     #[test]
@@ -523,7 +559,9 @@ mod tests {
     #[test]
     fn an_unspecified_text_attribute_falls_through_to_autocrlf() {
         let action = resolve_action(Some(&AttributeValue::Unspecified), None, AutoCrlf::Input);
-        assert_eq!(action, CrlfAction::Text);
+        assert_eq!(action, CrlfAction::Auto);
+        assert_eq!(&*to_git_bytes(b"a\0\r\n", action, false), b"a\0\r\n");
+        assert_eq!(&*to_git_bytes(b"a\r\nb\r\n", action, false), b"a\nb\n");
     }
 
     #[test]
@@ -579,5 +617,41 @@ mod tests {
             &rule.base,
             "a.gd"
         ));
+    }
+
+    #[test]
+    fn load_for_paths_matches_full_load_precedence() {
+        let root = std::env::temp_dir().join(format!(
+            "fg_attr_ancestors_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let git_dir = root.join(".git");
+        let sub_dir = root.join("mod_a").join("src");
+        let other_dir = root.join("mod_b");
+        std::fs::create_dir_all(git_dir.join("info")).expect("git info dir");
+        std::fs::create_dir_all(&sub_dir).expect("sub dir");
+        std::fs::create_dir_all(&other_dir).expect("other dir");
+
+        std::fs::write(root.join(".gitattributes"), "*.txt text\n").expect("root attr");
+        std::fs::write(root.join("mod_a").join(".gitattributes"), "*.txt -text\n")
+            .expect("nested attr");
+        std::fs::write(other_dir.join(".gitattributes"), "*.rs text\n").expect("other attr");
+
+        let full = super::AttributeSet::load(&git_dir, &root).expect("full load");
+        let scoped = super::AttributeSet::load_for_paths(&git_dir, &root, ["mod_a/src/a.txt"])
+            .expect("ancestor load");
+
+        assert_eq!(
+            scoped.crlf_action("mod_a/src/a.txt", AutoCrlf::False),
+            full.crlf_action("mod_a/src/a.txt", AutoCrlf::False)
+        );
+        assert_eq!(
+            scoped.crlf_action("mod_a/src/a.txt", AutoCrlf::False),
+            CrlfAction::Binary
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

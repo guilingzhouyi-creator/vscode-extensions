@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · Configuration Loader Engine)
 # 文件路径: res://backend/infrastructure/game_config_loader.gd
 # 架构定位: Infrastructure I/O & Snapshot Builder Helper
-# 依赖与触发: 上游: GameConfig | 下游: BinaryConfigReader, ConfigRouterEngine, SystemBaseMessages, DirAccess, FileAccess | 配置: res://config/**
+# 依赖与触发: 上游: GameConfig | 下游: BinaryConfigReader, ConfigRouterEngine, SystemBaseMessages,
+# DirAccess, FileAccess | 配置: res://config/**
 # 职责说明: 为 GameConfig 承担物理目录扫描、.kdat/.json 单表加载、JIT 按需读盘、异步工作池装载及热重载快照差异计算，实现查询门面与 I/O 构表分层解耦。
 # 退出语义与设计依据: 基础设施单向依赖与热重载原子构表契约
 # ==============================================================================
@@ -56,7 +57,7 @@ static func load_bundle_tables_snapshot() -> Dictionary:
 	return BinaryConfigReader.load_monolithic_bundle(bundle_path)
 
 
-## 获取统一资源目录实例（动态解耦，杜绝跨层静态强引用）
+## 获取统一资源目录实例（动态解耦，避免跨层静态强引用）
 static func get_catalog() -> Variant:
 	if ResourceLoader.exists(PATH_STORAGE_CATALOG_SCRIPT):
 		var catalog_script: Variant = load(PATH_STORAGE_CATALOG_SCRIPT)
@@ -234,6 +235,7 @@ static func ensure_table_loaded_jit(
 		tables[resolved_bundle_key] = bundle_tables[resolved_bundle_key]
 
 
+## 在单体 config.kdat 解包字典中按原名、.core 后缀及路由别名匹配表键
 static func _resolve_bundle_table_key(bundle_tables: Dictionary, table_name: String) -> String:
 	if bundle_tables.has(table_name) and bundle_tables[table_name] is Dictionary:
 		return table_name
@@ -246,7 +248,7 @@ static func _resolve_bundle_table_key(bundle_tables: Dictionary, table_name: Str
 	return ""
 
 
-## 同步极速加载 L0 核心基础配置表（发行态当 res://config/ 被剔除时整包从 config.kdat 装入）
+## 同步加载 L0 核心基础配置表（发行态当 res://config/ 被剔除时整包从 config.kdat 装入）
 static func load_l0_entries_into(tables: Dictionary, scan_failures: Array, scan_warnings: Array = []) -> int:
 	var catalog: Variant = get_catalog()
 	var loaded_count: int = 0
@@ -352,31 +354,16 @@ static func scan_dir_into(
 	scan_failures: Array,
 	scan_warnings: Array = []
 ) -> void:
-	var directory_access := DirAccess.open(directory_path)
-	if directory_access == null:
-		scan_warnings.append(SystemBaseMessages.format(SystemBaseMessages.MSG_GAME_CONFIG_DIR_MISSING, {"path": directory_path}))
-		return
-	var directory_files := directory_access.get_files()
-	var scanned_tables: Dictionary = {}
-	var json_candidates: Array[String] = []
-	for file_name in directory_files:
-		if file_name.ends_with(EXT_KDAT):
-			var table_name: String = file_name.trim_suffix(EXT_KDAT)
-			if not table_prefix.is_empty():
-				table_name = table_prefix + "." + table_name
-			load_single_table_into(directory_path + file_name, table_name, target_tables, scan_failures, scan_warnings)
-			scanned_tables[table_name] = true
-		elif file_name.ends_with(EXT_JSON):
-			json_candidates.append(file_name)
-	for json_file_name in json_candidates:
-		var table_name: String = json_file_name.trim_suffix(EXT_JSON)
-		if not table_prefix.is_empty():
-			table_name = table_prefix + "." + table_name
-		if not scanned_tables.has(table_name):
-			load_single_table_into(directory_path + json_file_name, table_name, target_tables, scan_failures, scan_warnings)
-	for subdirectory in directory_access.get_directories():
-		var subtable_prefix: String = subdirectory if table_prefix.is_empty() else table_prefix + "." + subdirectory
-		scan_dir_into(directory_path + subdirectory + "/", subtable_prefix, target_tables, scan_failures, scan_warnings)
+	var collected_entries: Array[Dictionary] = []
+	collect_config_entries_recursive(directory_path, table_prefix, collected_entries, scan_warnings)
+	for entry in collected_entries:
+		load_single_table_into(
+			String(entry.get("path", "")),
+			String(entry.get("table", "")),
+			target_tables,
+			scan_failures,
+			scan_warnings
+		)
 
 
 ## 加载单张 .kdat 或 .json 表文件写入 target_tables
@@ -397,6 +384,7 @@ static func load_single_table_into(
 		scan_warnings.append(parsed_result["warning"])
 
 
+## 解析单张 .kdat 或 .json 配置表文件并返回状态字典
 static func _parse_single_table_entry(file_path: String, table_name: String) -> Dictionary:
 	if file_path.ends_with(EXT_KDAT):
 		var kdat_payload: Variant = BinaryConfigReader.load_kdat_file(file_path)

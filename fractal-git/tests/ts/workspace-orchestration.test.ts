@@ -7,7 +7,6 @@ import * as assert from 'node:assert';
 import { test } from 'node:test';
 import {
     evaluateBranchVariants,
-    runVariantTournament,
     WorkspaceOrchestrator,
 } from '../../ts/index';
 
@@ -38,7 +37,7 @@ test('WorkspaceOrchestrator allocates and releases workspaces', () => {
     );
 });
 
-test('runVariantTournament picks highest-scoring clean variant and discards flawed variants', () => {
+test('evaluateBranchVariants picks highest-scoring clean variant and discards flawed variants', () => {
     const candidates = [
         {
             variantId: 'var-flawed-conflict',
@@ -64,15 +63,10 @@ test('runVariantTournament picks highest-scoring clean variant and discards flaw
         },
     ];
 
-    const outcome = runVariantTournament(candidates);
+    const outcome = evaluateBranchVariants(candidates);
     assert.strictEqual(outcome.winner.variantId, 'var-clean-winner');
     assert.strictEqual(outcome.winnerScore, 100);
     assert.deepStrictEqual(outcome.discardedVariantIds, ['var-flawed-conflict']);
-
-    const modernOutcome = evaluateBranchVariants(candidates);
-    assert.strictEqual(modernOutcome.winner.variantId, 'var-clean-winner');
-    assert.strictEqual(modernOutcome.winnerScore, 100);
-    assert.deepStrictEqual(modernOutcome.discardedVariantIds, ['var-flawed-conflict']);
 });
 
 test('evaluateBranchVariants fails closed when all candidate variants fail gate checks', () => {
@@ -103,10 +97,6 @@ test('evaluateBranchVariants fails closed when all candidate variants fail gate 
 
     assert.throws(
         () => evaluateBranchVariants(flawedCandidates),
-        /failed pre-review gate verification/i,
-    );
-    assert.throws(
-        () => runVariantTournament(flawedCandidates),
         /failed pre-review gate verification/i,
     );
 });

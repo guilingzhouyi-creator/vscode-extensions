@@ -2,8 +2,14 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/persistence_protocol/game_save_assembler.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: infrastructure.persistence.json | 信号: EventBus 领域广播
-# 职责说明: 以 config/infrastructure/domains.json 领域清单为唯一事实来源，把各领域 聚合的 serialize() 产物按清单顺序组装成 SaveManager 的 payload.data， 读取时校验 format_version、经迁移链后回写各领域静态 deserialize。 清单顺序输出保证 data 键序稳定——这是存档 SHA-256 字节稳定的前提。  扩展约定（新增可存档领域 = 三步，零改动扩散到本文件）: 1. 领域聚合实现实例方法 serialize() -> Dictionary； 2. 领域类实现静态方法 deserialize(data: Dictionary)； 3. 调用方把聚合实例注册进 providers、把 Callable(ItemEntity, "deserialize") 形态的静态反序列化器注册进 consumers。 未注册的领域自然不参与存档；providers 中注册但聚合缺 serialize 的记入 skipped。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# infrastructure.persistence.json | 信号: EventBus 领域广播
+# 职责说明: 以 config/infrastructure/domains.json 领域清单为唯一事实来源，把各领域 聚合的 serialize() 产物按清单顺序组装成
+# SaveManager 的 payload.data， 读取时校验 format_version、经迁移链后回写各领域静态 deserialize。 清单顺序输出保证 data
+# 键序稳定——这是存档 SHA-256 字节稳定的前提。  扩展约定（新增可存档领域 = 三步，零改动扩散到本文件）: 1. 领域聚合实现实例方法 serialize() ->
+# Dictionary； 2. 领域类实现静态方法 deserialize(data: Dictionary)； 3. 调用方把聚合实例注册进 providers、把
+# Callable(ItemEntity, "deserialize") 形态的静态反序列化器注册进 consumers。 未注册的领域自然不参与存档；providers 中注册但聚合缺
+# serialize 的记入 skipped。
 # 退出语义与设计依据: 业务域第一性原理 / 存档清单组装与链式迁移规范
 # ==============================================================================
 
@@ -56,6 +62,7 @@ static func apply_save_data(domains_payload: Dictionary, consumers: Dictionary) 
 	var restored: Dictionary = {}
 	var missing: Array[String] = []
 	var skipped: Array[String] = []
+	# 按清单顺序逐域校验消费者回调并执行反序列化还原
 	for entry in _manifest_entries():
 		var domain_id: String = String(entry.get("id", ""))
 		if not domains_payload.has(domain_id):
@@ -124,8 +131,8 @@ static func _manifest_entries() -> Array:
 	return GameConfig.get_array("infrastructure.domains", "domains", [])
 
 
-## UID 单轨迁移判定器：只读递归扫描存档 payload 中实例物品 item_uid 的
-## 旧档前缀（LGC_ 等自定义或历史判定，脱离配置真源）计数。
+## 存档旧前缀 UID 审计器：只读递归扫描 payload 中实例物品 item_uid 的
+## 非配置自定义前缀（如 LGC_）残留数量并返回迁移完成标记。
 static func audit_legacy_uid(save_payload: Dictionary, custom_prefixes: Array = ["LGC_"]) -> Dictionary:
 	var prefixes: Array = custom_prefixes
 	var report: Dictionary = {"total_instances": 0, "legacy_uid_count": 0, "legacy_prefixes": prefixes, "legacy_samples": []}
@@ -133,12 +140,14 @@ static func audit_legacy_uid(save_payload: Dictionary, custom_prefixes: Array = 
 	report["migration_complete"] = int(report["legacy_uid_count"]) == 0
 	return report
 
+## 判断物品 UID 是否命中任一待迁移自定义前缀
 static func _has_legacy_prefix(uid: String, prefixes: Array) -> bool:
 	for prefix in prefixes:
 		if uid.begins_with(String(prefix)):
 			return true
 	return false
 
+## 统计单个物品字典的 UID 实例数并记录前 5 条命中样本
 static func _inspect_item_uid_entry(item_payload: Dictionary, prefixes: Array, report: Dictionary) -> void:
 	if not item_payload.has("item_uid"):
 		return
@@ -151,7 +160,7 @@ static func _inspect_item_uid_entry(item_payload: Dictionary, prefixes: Array, r
 	if samples.size() < 5:
 		samples.append(uid)
 
-## 递归扫描：含 item_uid 键的字典计一实例；前缀命中计一 legacy（样本截前 5 条）
+## 递归扫描：含 item_uid 键的字典计一实例；前缀命中计一条旧前缀（样本截前 5 条）
 static func _scan_uid_node(node: Variant, prefixes: Array, report: Dictionary) -> void:
 	if node is Dictionary:
 		var node_payload: Dictionary = node

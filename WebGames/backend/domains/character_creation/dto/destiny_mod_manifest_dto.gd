@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/dto/destiny_mod_manifest_dto.gd
 # 架构定位: Data Transfer Object (DTO)
-# 依赖与触发: 上游: WorldGateway / ModPrecheckAndAdaptationSolver | 下游: AuthoritativeReincarnationSolver, StarterLoadoutDispatcher | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: WorldGateway / ModPrecheckAndAdaptationSolver | 下游:
+# AuthoritativeReincarnationSolver, StarterLoadoutDispatcher | 配置:
+# config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 单机命途显性 MOD 声明清单数据传输对象；承载单包元数据、前端 UI 策略能力声明、自定义身世池、因果天赋、配对预设、初始套件与专属序章路由规则。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -161,6 +163,7 @@ static func from_dto(serialized_manifest: Dictionary, fallback_pack_id: String =
 # 四、内部类型转换与归一化辅助方法 (CC <= 15, Depth <= 3)
 # ==============================================================================
 
+## 清洗并填充非空字符串数组目标
 static func _populate_string_array(raw_value: Variant, target: Array[String]) -> void:
     target.clear()
     if not (raw_value is Array):
@@ -171,6 +174,7 @@ static func _populate_string_array(raw_value: Variant, target: Array[String]) ->
         if not trimmed_text.is_empty():
             target.append(trimmed_text)
 
+## 深拷贝并过滤填充字典数组目标
 static func _populate_dict_array(raw_value: Variant, target: Array[Dictionary]) -> void:
     target.clear()
     if not (raw_value is Array):
@@ -180,6 +184,7 @@ static func _populate_dict_array(raw_value: Variant, target: Array[Dictionary]) 
         if raw_entry is Dictionary:
             target.append(raw_entry as Dictionary)
 
+## 规范化填充自定义身世列表（支持数组与键映射字典两种输入格式）
 static func _populate_origins_array(raw_value: Variant, target: Array[Dictionary]) -> void:
     target.clear()
     if raw_value is Array:
@@ -199,10 +204,12 @@ static func _populate_origins_array(raw_value: Variant, target: Array[Dictionary
                 _normalize_origin_entry(entry, str(origin_key))
                 target.append(entry)
 
+## 为缺失 origin_id 的身世条目补齐默认键标识
 static func _normalize_origin_entry(entry: Dictionary, default_id: String = "") -> void:
     if not entry.has("origin_id") and not default_id.is_empty():
         entry["origin_id"] = default_id
 
+## 规范化并按指定主键索引填充字典集合（支持数组与字典两种输入格式）
 static func _populate_indexed_dict(raw_value: Variant, target: Dictionary, id_key: String, normalizer: Callable) -> void:
     target.clear()
     if raw_value is Array:
@@ -225,13 +232,16 @@ static func _populate_indexed_dict(raw_value: Variant, target: Dictionary, id_ke
                 normalizer.call(entry_map)
                 target[str(entry_key)] = entry_map
 
+## 种族字典规范化钩子（预留扩展点）
 static func _normalize_race_dict(_race_entry: Dictionary) -> void:
     pass
 
 
+## 特质字典规范化钩子（预留扩展点）
 static func _normalize_trait_dict(_trait_entry: Dictionary) -> void:
     pass
 
+## 为初始套件条目补齐缺省 initial_gold 与 initial_items 字段
 static func _normalize_kit_dict(kit: Dictionary) -> void:
     if not kit.has("initial_gold"):
         kit["initial_gold"] = 0

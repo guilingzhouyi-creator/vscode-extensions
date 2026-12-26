@@ -25,7 +25,7 @@ import {
     ANALYZER_FRONTEND,
     ANALYZER_CLIENT_EXPOSURE,
     ANALYZER_CONCURRENCY,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 import {
     CATEGORY_CONTROL_FLOW,
     CATEGORY_INTERFACE_SIGNATURE,
@@ -33,6 +33,7 @@ import {
     CATEGORY_GENERAL_CODE,
 } from '../../router/sliceTypes';
 import type { MoEExpertProfile } from '../expert-types';
+import { calcBaseScore } from './core-experts';
 
 const ARCH_DEMO = 'demo' as const;
 const ARCH_WEB = 'web' as const;
@@ -79,10 +80,6 @@ const ALL_ARCHETYPES = Object.freeze([
     ARCH_STDLIB,
     ARCH_SYSTEMS,
 ]);
-
-function calcBaseScore(weight: number, steadyCostUs: number): number {
-    return Math.round((weight * 1000) / Math.max(1, steadyCostUs));
-}
 
 /**
  * Stage 3 System, Topology, Architecture & Concurrency Experts (Bit 19..31).

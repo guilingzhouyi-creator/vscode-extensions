@@ -4,7 +4,7 @@
 # 架构定位: Domain Logic Component / Character Creation UI Snapshot Builder
 # 依赖与触发: 上游: ModPrecheckAndAdaptationSolver | 下游: 前端创角受控展示视图 | 配置: 无直读 | 信号: 无
 # 职责说明: 基于无损合并后的创角适配清单，构造前端视图只读消费的创角 UI 快照 (creation_ui_snapshot)。
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## CreationUiSnapshotBuilder：Domain Logic Component / Character Creation UI Snapshot Builder
@@ -18,6 +18,7 @@ static func build_creation_ui_snapshot(
     precheck_checklist: Array[Dictionary],
     enabled_ids: Array[String]
 ) -> Dictionary:
+    # 1. 提取适配清单中的身世池、特质表与配对预设
     var origins_pool: Array = adapted_manifest.get("origins_pool", [])
     var origins_catalog: Dictionary = adapted_manifest.get("origins_catalog", {})
     var origin_race_map: Dictionary = adapted_manifest.get("origin_race_map", {})
@@ -25,6 +26,7 @@ static func build_creation_ui_snapshot(
     var traits: Dictionary = adapted_manifest.get("traits", {})
     var paired_presets: Array = adapted_manifest.get("paired_presets", [])
 
+    # 2. 构造可用身世快照条目
     var available_origins: Array[Dictionary] = []
     for pool_entry in origins_pool:
         if pool_entry is Dictionary:
@@ -36,6 +38,7 @@ static func build_creation_ui_snapshot(
                 available_origins
             )
 
+    # 3. 构造可用特质配对快照并组装只读 UI 快照
     var available_trait_pairs: Array[Dictionary] = []
     for pair_index in range(paired_presets.size()):
         var preset_entry: Variant = paired_presets[pair_index]
@@ -54,6 +57,7 @@ static func build_creation_ui_snapshot(
     }
 
 
+## 将单个身世池条目规范化为前端只读展示快照
 static func _append_ui_origin_snapshot_item(
     pool_entry: Dictionary,
     origins_catalog: Dictionary,
@@ -78,6 +82,7 @@ static func _append_ui_origin_snapshot_item(
     })
 
 
+## 将单个特质配对预设解析为前端只读展示快照
 static func _append_ui_trait_pair_snapshot_item(
     pair_index: int,
     preset: Dictionary,

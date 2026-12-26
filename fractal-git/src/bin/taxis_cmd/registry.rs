@@ -21,10 +21,16 @@ use super::registry_early::TABLE as EARLY;
 use super::registry_late::TABLE as LATE;
 use super::registry_middle::TABLE as MIDDLE;
 
-/// Builds a spec whose canonical name is also its only spelling.
-///
-/// Exported to the range modules so each entry stays one line. The shorthand belongs beside the
-/// type it constructs rather than beside any particular range.
+/// Repository-mode scope required by a CLI subcommand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandMode {
+    /// Available in both `normal` (Git-equivalent) and `strict` repositories.
+    Any,
+    /// Available exclusively in `strict` repositories; refused fail-closed in `normal` mode.
+    StrictOnly,
+}
+
+/// Builds a spec whose handler runs in both `normal` and `strict` repositories.
 pub(crate) const fn cmd(
     canonical: &'static str,
     aliases: &'static [&'static str],
@@ -34,6 +40,39 @@ pub(crate) const fn cmd(
         canonical,
         aliases,
         handler,
+        mode_scope: CommandMode::Any,
+        dev_only: false,
+    }
+}
+
+/// Builds a spec restricted to `strict` repositories (refused in `normal` mode).
+pub(crate) const fn strict_cmd(
+    canonical: &'static str,
+    aliases: &'static [&'static str],
+    handler: fn(&CliContext),
+) -> CommandSpec {
+    CommandSpec {
+        canonical,
+        aliases,
+        handler,
+        mode_scope: CommandMode::StrictOnly,
+        dev_only: false,
+    }
+}
+
+/// Builds a spec restricted to the developer `taxis-dev` binary (`dev-ops` feature).
+#[cfg(feature = "dev-ops")]
+pub(crate) const fn dev_cmd(
+    canonical: &'static str,
+    aliases: &'static [&'static str],
+    handler: fn(&CliContext),
+) -> CommandSpec {
+    CommandSpec {
+        canonical,
+        aliases,
+        handler,
+        mode_scope: CommandMode::Any,
+        dev_only: true,
     }
 }
 
@@ -46,50 +85,42 @@ pub(crate) struct CommandSpec {
     pub(crate) canonical: &'static str,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) handler: fn(&CliContext),
+    pub(crate) mode_scope: CommandMode,
+    pub(crate) dev_only: bool,
 }
 
-/// Every native subcommand, in the order the ranges were written.
+/// Every native subcommand across production and developer builds.
 pub(crate) const COMMAND_TABLE: &[CommandSpec] = &concat_tables();
 
+/// Returns subcommands exposed by the active binary (`taxis` excludes `dev_only`).
+pub(crate) fn visible_commands() -> impl Iterator<Item = &'static CommandSpec> {
+    COMMAND_TABLE
+        .iter()
+        .filter(|spec| crate::IS_DEV_BINARY || !spec.dev_only)
+}
+
 /// Concatenates the three ranges at compile time.
-///
-/// Written as a const function rather than a lazily-built `Vec` so lookup is an index into a
-/// static slice: the dispatcher runs on every invocation, and a heap-allocated table would add an
-/// allocation to the most frequent path in the binary.
 const fn concat_tables() -> [CommandSpec; TOTAL_COMMANDS] {
     let mut out: [CommandSpec; TOTAL_COMMANDS] = [CommandSpec {
         canonical: "",
         aliases: &[],
         handler: placeholder_handler,
+        mode_scope: CommandMode::Any,
+        dev_only: false,
     }; TOTAL_COMMANDS];
     let mut i = 0;
     while i < EARLY.len() {
-        let spec = CommandSpec {
-            canonical: EARLY[i].canonical,
-            aliases: EARLY[i].aliases,
-            handler: EARLY[i].handler,
-        };
-        out[i] = spec;
+        out[i] = EARLY[i];
         i += 1;
     }
     i = 0;
     while i < MIDDLE.len() {
-        let spec = CommandSpec {
-            canonical: MIDDLE[i].canonical,
-            aliases: MIDDLE[i].aliases,
-            handler: MIDDLE[i].handler,
-        };
-        out[EARLY.len() + i] = spec;
+        out[EARLY.len() + i] = MIDDLE[i];
         i += 1;
     }
     i = 0;
     while i < LATE.len() {
-        let spec = CommandSpec {
-            canonical: LATE[i].canonical,
-            aliases: LATE[i].aliases,
-            handler: LATE[i].handler,
-        };
-        out[EARLY.len() + MIDDLE.len() + i] = spec;
+        out[EARLY.len() + MIDDLE.len() + i] = LATE[i];
         i += 1;
     }
     out

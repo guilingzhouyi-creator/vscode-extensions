@@ -27,6 +27,7 @@ import {
 import { syncAdaptiveSupervisorState, synthesizeNativeGovernance } from './post-scan-enrichment';
 import { resolveGovernanceProfile, synthesizeProjectQuant } from './post-scan-arbitration';
 import type { PostScanScope } from './report-finalization-context';
+import { groupIssuesByFile } from './report-builder';
 
 const EMPTY_ISSUES: readonly Issue[] = Object.freeze([]);
 
@@ -39,21 +40,6 @@ export interface RefreshQualityScoresParams {
     readonly logger: Logger;
     readonly initialIssueCount?: number;
     readonly snapshotSource?: ReadonlyMap<string, string>;
-}
-
-function groupIssuesByFile(issues: readonly Issue[]): Map<string, Issue[]> {
-    const issuesByFile = new Map<string, Issue[]>();
-    for (const targetIssue of issues) {
-        const filePath = targetIssue.location?.file;
-        if (!filePath) continue;
-        const fileGroup = issuesByFile.get(filePath);
-        if (fileGroup) {
-            fileGroup.push(targetIssue);
-        } else {
-            issuesByFile.set(filePath, [targetIssue]);
-        }
-    }
-    return issuesByFile;
 }
 
 function collectDirtyFiles(report: ScanReport, initialIssueCount: number): Set<string> {
@@ -97,7 +83,11 @@ async function refreshQualityProjections(
 ): Promise<void> {
     const { report, config, reportScanner, scope, logger } = params;
     const fileMetrics = report.fileMetrics ?? [];
-    const staticVector = synthesizeStaticQualityVector(projectQualityScore.indices);
+    const staticVector = synthesizeStaticQualityVector(
+        projectQualityScore.indices,
+        {},
+        { notEvaluated: projectQualityScore.notEvaluated },
+    );
     const dynamicTelemetry = config.telemetryData;
     const dynamicVector =
         dynamicTelemetry && dynamicTelemetry.isObserved !== false

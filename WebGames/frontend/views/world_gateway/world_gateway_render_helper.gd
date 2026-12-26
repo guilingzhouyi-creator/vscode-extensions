@@ -2,7 +2,8 @@
 # 模块归属: 前端表现层 (Frontend · 世界网关静态文案与面板渲染器)
 # 文件路径: res://frontend/views/world_gateway/world_gateway_render_helper.gd
 # 架构定位: Presentation Helper / World Gateway Stateless Widget Renderer
-# 依赖与触发: 上游: WorldGatewayView, WorldGatewayTabs | 下游: UIIntermediary, DesignTokens | 配置: config/frontend/ui.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayView, WorldGatewayTabs | 下游: UIIntermediary, DesignTokens | 配置:
+# config/frontend/ui.json | 信号: 无
 # 职责说明: 无状态渲染世界网关页面的静态多语言标签、基础内容包状态横幅、单机档案列表与诊断详情。
 # 退出语义与设计依据: 表现层零计算与只读快照映射契约
 # ==============================================================================

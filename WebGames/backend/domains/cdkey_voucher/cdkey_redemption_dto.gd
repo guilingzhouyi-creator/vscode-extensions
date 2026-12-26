@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 商业化与活动集群 (Monetization & Events))
 # 文件路径: res://backend/domains/cdkey_voucher/cdkey_redemption_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: cdkey_voucher | 配置: config/domains/cdkey_voucher.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: cdkey_voucher | 配置:
+# config/domains/cdkey_voucher.json | 信号: EventBus 领域广播
 # 职责说明: 规范 CD-Key 兑换与回滚事务的上下文参数，消除散落标量参数泥团（GOV-DAT-001）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================

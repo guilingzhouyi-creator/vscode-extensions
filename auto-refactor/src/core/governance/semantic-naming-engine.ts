@@ -3,7 +3,7 @@
  * File Path: src/core/governance/semantic-naming-engine.ts
  * Architecture Role: Generates high-quality, domain-specific, unit-aware, and protocol-standard
  *     constant names, replacing mechanical and naive names like CONST_3000 or EXTRACTED_STRING.
- * Dependencies & Triggers: Consumes classifyLiteral from core/governance/semanticLiterals.ts and
+ * Dependencies & Triggers: Consumes classifyLiteral from core/governance/semantic-literals.ts and
  *     tokens from ./semantic-naming-tokens; consumed by ConstantsAnalyzer.
  * Responsibilities:
  *     1. Map RFC and industry protocol codes to canonical names (HTTP status, port numbers).
@@ -13,7 +13,7 @@
  * Exit Semantics & Design Rationale: Deterministic pure function without side effects.
  */
 
-import { classifyLiteral } from './semanticLiterals';
+import { classifyLiteral } from './semantic-literals';
 import { stripLiteralQuotes } from '../intelligence/constant-identity';
 import {
     HTTP_STATUS_MAP,

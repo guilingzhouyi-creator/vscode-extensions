@@ -16,6 +16,7 @@
 import type { ScanReport, Issue, Severity, OutputFormat } from './types';
 import { toAgentReview, toCapp, toPraxisPresentation } from './reporters/agent-review-reporter';
 import { toAasJson } from './reporting/aas-reporter';
+import { groupIssuesByFile } from './reporting/report-builder';
 
 export { toAgentReview, toCapp, toPraxisPresentation, toAasJson };
 
@@ -114,29 +115,6 @@ function renderReportHeader(report: ScanReport): string[] {
     }
     lines.push('');
     return lines;
-}
-
-function getOrCreateFileIssues(byFile: Map<string, Issue[]>, file: string): Issue[] {
-    let arr = byFile.get(file);
-    if (!arr) {
-        arr = [];
-        byFile.set(file, arr);
-    }
-    return arr;
-}
-
-/**
- * Groups issue findings by their target file path.
- *
- * @param issues - Flat array of issues.
- * @returns Map from file path to issues in that file.
- */
-function groupIssuesByFile(issues: readonly Issue[]): Map<string, Issue[]> {
-    const byFile = new Map<string, Issue[]>();
-    for (const issueItem of issues) {
-        getOrCreateFileIssues(byFile, issueItem.location.file).push(issueItem);
-    }
-    return byFile;
 }
 
 /**

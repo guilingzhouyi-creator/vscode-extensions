@@ -20,7 +20,7 @@ use crate::taxis_cmd::daemon::daemon_transport::resolve_taxis_runtime_dir;
 use super::metadata_read::{apply_latest_metadata, load_tree_blob_map, read_audit_commit_metadata};
 use super::{AuditedSnapshotBaseline, SchedulerTelemetry, AUDIT_WAL_FILENAME};
 
-pub(super) fn bootstrap_scheduler_telemetry(git_dir: &Path) -> SchedulerTelemetry {
+pub(crate) fn bootstrap_scheduler_telemetry(git_dir: &Path) -> SchedulerTelemetry {
     let runtime_dir = resolve_taxis_runtime_dir(git_dir);
     if let Ok(journal) = WalJournal::open(runtime_dir.join(AUDIT_WAL_FILENAME)) {
         match journal.replay() {

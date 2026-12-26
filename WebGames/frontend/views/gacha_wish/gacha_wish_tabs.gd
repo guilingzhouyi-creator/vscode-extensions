@@ -60,7 +60,7 @@ func connect_signals() -> void:
 	connect_managed(view.history_close_button.pressed, on_history_close_pressed)
 	connect_managed(view.single_pull_button.pressed, view._on_single_pull_pressed)
 	connect_managed(view.ten_pull_button.pressed, view._on_ten_pull_pressed)
-	connect_managed(view.result_skip_button.pressed, on_result_skip_pressed)
+	connect_managed(view.result_skip_button.pressed, hide_result_overlay)
 	connect_managed(view.result_detail_button.pressed, on_result_detail_pressed)
 	connect_managed(view.result_pull_again_button.pressed, on_result_pull_again_pressed)
 
@@ -240,8 +240,8 @@ func refresh_history_list() -> void:
 func init_result_overlay() -> void:
 	var view: GachaWishView = _view
 	view.result_overlay_visible = false
-	if view._result_overlay:
-		view._result_overlay.visible = false
+	if view.result_overlay:
+		view.result_overlay.visible = false
 	if view._label_result_title:
 		UIIntermediary.resolve(view._label_result_title, "ui.fe06.result.title")
 
@@ -249,16 +249,16 @@ func init_result_overlay() -> void:
 func show_result_overlay() -> void:
 	var view: GachaWishView = _view
 	view.result_overlay_visible = true
-	if view._result_overlay:
-		view._result_overlay.visible = true
+	if view.result_overlay:
+		view.result_overlay.visible = true
 	view.anim_state = view.WishAnimationState.RESULT_REVEAL
 
 ## 隐藏抽卡结果弹窗并复位动画状态机
 func hide_result_overlay() -> void:
 	var view: GachaWishView = _view
 	view.result_overlay_visible = false
-	if view._result_overlay:
-		view._result_overlay.visible = false
+	if view.result_overlay:
+		view.result_overlay.visible = false
 	view.anim_state = view.WishAnimationState.IDLE
 
 ## 按本次祈愿掉落数组刷新结果卡片网格
@@ -308,10 +308,6 @@ func _configure_result_cell(panel: PanelContainer, drop_entry: Dictionary) -> vo
 	name_label.text = UIIntermediary.text(str(drop_entry.get("name", "ui.fe06.unknown")))
 	var new_tag_label := card_box.get_child(2) as Label
 	new_tag_label.visible = bool(drop_entry.get("is_recently_added", false))
-
-## 跳过结果展示并关闭结果弹窗
-func on_result_skip_pressed() -> void:
-	hide_result_overlay()
 
 ## 展示最近一次抽卡结果的详情汇总提示
 func on_result_detail_pressed() -> void:

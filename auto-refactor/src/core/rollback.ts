@@ -5,7 +5,7 @@
  *     IPraxisRollbackGatekeeper implementation used as the Praxis merge-gate hook.
  * Dependencies & Triggers: ./praxis/contracts (ReviewDiffHunk, IPraxisRollbackGatekeeper) and
  *     ./editDiff (computeLineStarts, linesOf); exported through api.ts and exercised by
- *     scripts/validate-praxis-foundation.js.
+ *     tests/unit/praxis/praxis-foundation.test.ts.
  * Responsibilities: Validate a hunk's new span, splice its old lines back and emit the
  *     reversed unified patch; cascade-revert every hunk attributed to a cardId in descending
  *     line order while collecting checkpoint ids; index files/hunks/cards; reject merges

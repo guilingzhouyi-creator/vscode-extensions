@@ -7,9 +7,9 @@
  * Exit Semantics & Design Rationale: Text changes alone must never create positive quality evidence.
  */
 import { describe, expect, it } from 'vitest';
-import { TrajectoryRecipeExtractor } from '../../../src/core/trajectory/recipeExtractor';
-import { PraxisTrajectoryLearningService } from '../../../src/core/praxis/trajectoryLearningService';
-import type { PraxisTrajectoryLearningInput } from '../../../src/core/trajectory/recipeTypes';
+import { TrajectoryRecipeExtractor } from '../../../src/core/trajectory/recipe-extractor';
+import { PraxisTrajectoryLearningService } from '../../../src/core/praxis/trajectory-learning-service';
+import type { PraxisTrajectoryLearningInput } from '../../../src/core/trajectory/recipe-types';
 import type { QualityScoreBreakdown } from '../../../src/core/scoring/scoringTypes';
 
 const input: PraxisTrajectoryLearningInput = {

@@ -15,6 +15,9 @@ scripts/
 │   ├── lib/eloc-line-classifier.js        # Stateful multi-language ELOC/wiring/noise classifier SSOT
 │   ├── lib/gate-envelope-cli.js           # Single-step failure envelope builder, atomic writer & CLI
 │   ├── lib/audit-summary-renderers.js     # Console dashboard, Step Summary & AAS envelope renderers
+│   ├── lib/naming-contract.json           # Single-source file & function naming contract SSOT
+│   ├── lib/naming-baseline.json           # Grow-only (shrink-on-cleanup) legacy non-kebab file ratchet
+│   ├── lib/naming-governance-core.js      # Full-repo naming auditor, PowerShell/Bash checks & self-probes
 │   ├── gate-fast-staged.js                # Tier 1 single-process streaming pre-commit gate (< 250ms)
 │   ├── validate-staged-slice.js           # AST slice CC/Depth/Noise guard (fail-closed)
 │   ├── validate-code-density.js           # 5D code density, POR/TSPR & dilution guard
@@ -25,7 +28,7 @@ scripts/
 │   ├── validate-rule-id-closure.js        # Bidirectional rule ID closure (RCFG-RULE-DRIFT)
 │   ├── impact-slice-map.js                # Fail-closed unified impact routing & --resolve-range CLI
 │   ├── gate-failure-contract.js           # Failure diagnostic naming, sanitization & envelope SSOT
-│   ├── run-workspace-guards.js            # Bounded-concurrency guard orchestrator (pillar2, prepush-rules, prepush-governance)
+│   ├── run-workspace-guards.js            # Bounded-concurrency guard orchestrator (pillar2, prepush-rules, prepush-governance, naming)
 │   ├── project-registry-resolver.js       # Controlled project & VS Code extension discovery SSOT
 │   ├── sync-doc-metrics.js                # Single-source documentation metric renderer & checker
 │   ├── quality-budget-contract.json       # Static ELOC/CC/Depth/Noise/POR/tau budget SSOT
@@ -75,7 +78,7 @@ gate_write_failure_envelope --gate "pre-push" --step-id "STEP-ID" --exit-code 1 
 
 ## 3. Cross-Platform Isomorphism (`validate-script-isomorphism.js`)
 
-The workspace maintains <!-- METRICS:BEGIN iso-pairs -->**29 对跨平台同构脚本**<!-- METRICS:END iso-pairs --> (including <!-- METRICS:BEGIN iso-pairs-root -->**11 对同构脚本**<!-- METRICS:END iso-pairs-root --> in root `scripts/ps1/` $\leftrightarrow$ `scripts/sh/`):
+The workspace maintains <!-- METRICS:BEGIN iso-pairs -->**34 对跨平台同构脚本**<!-- METRICS:END iso-pairs --> (including <!-- METRICS:BEGIN iso-pairs-root -->**12 对同构脚本**<!-- METRICS:END iso-pairs-root --> in root `scripts/ps1/` $\leftrightarrow$ `scripts/sh/`):
 1. **1:1 Basename Pairing**: Every root gate/packaging `.ps1` script pairs with a matching `.sh` script.
 2. **Universal Root Gate CLI Flag Parity**: All root gate pairs (`pre-commit-gate`, `commit-msg-gate`, `pre-push-gate`, `audit-all`) implement consistent `-Help`/`--help`, `-Agent`/`--agent`, `-Json`/`--json`, and `-ViewLog`/`--view-log` options across PowerShell and Bash.
 3. **Closed Verdict Vocabulary (`validate-gate-ordering.js` & `validate-gate-verdicts.js`)**: Every step announced in `gate-step-registry.json` emits a single banner and resolves to the closed 4-state verdict vocabulary (`PASS`, `BLOCK`, `WARN`, `SKIP`).
@@ -89,3 +92,21 @@ The workspace maintains <!-- METRICS:BEGIN iso-pairs -->**29 对跨平台同构�
 2. **8 KB Fast-Path Short-Circuit (`validate-physical-hygiene.js`)**: Files with `stat.size > 8192` bytes bypass full-file string trimming for 0-byte/blank/trampoline checks, cutting cold-scan I/O by $> 90\%$.
 3. **$O(1)$ Precompiled Lookup**: Forbidden commit terms and SSOT rule ID closure use precompiled `Set.has()` lookups (`PRF-ALG-002`).
 4. **Parallel Static Guard Batching & Topological Concurrency (`audit-all` & `pre-push-gate`)**: `audit-all` runs fast repo-wide metadata/hygiene gates first (~1s) with bounded-concurrency `pillar2` guard execution via `run-workspace-guards.js`, then dispatches project test suites in parallel across <!-- METRICS:BEGIN pillar-count -->**6 大支柱**<!-- METRICS:END pillar-count --> and aggregates verdicts via structured `--input` JSON handoff to `render-audit-all-summary.js`. Likewise, `pre-push-gate.{ps1,sh}` batches static guards in parallel via `run-workspace-guards.js` (`--group prepush-rules` and `--group prepush-governance`) and resolves changed-file impact fail-closed via `impact-slice-map.js --resolve-range`.
+
+---
+
+## 5. Single-Source Naming Governance Triad
+
+Cross-language file and identifier naming is governed by a single-source triad under `scripts/common/lib/`:
+
+- **SSOT Contract (`scripts/common/lib/naming-contract.json`)**: Defines canonical filename rules (`kebabExtensions`, `snakeExtensions`, `exemptBasenames`, `allowedShortStems`, `approvedAbbreviations`, stem length bounds `3~55`, segment ceilings `5` src / `8` test) and function rules (`minLength: 3`, `maxLengthProd: 45`, `maxLengthTest: 60`, `exemptShortNames`, `unsemanticNames`, and `approvedPowerShellVerbs`).
+- **Shrink-Only Baseline Ratchet (`scripts/common/lib/naming-baseline.json`)**: Records `legacyNonKebabFiles` exempt from `HYG-NAM-001` only as a shrink-on-cleanup ratchet; new non-compliant files are unconditionally blocked.
+- **Auditor & Self-Probe Core (`scripts/common/lib/naming-governance-core.js`)**: Loads the contract and baseline, exports `validateFileCaseStyle`, `auditPowerShellFunctionNames`, `auditBashFunctionNames`, `auditWorkspaceNaming`, and positive/negative `runSelfProbes()`.
+
+### Enforcement Surface & Guard Orchestration
+
+1. **Tier 1 File Case-Style (`HYG-NAM-001`)**: `gate-fast-staged.js` / `fast-staged-nomenclature.js` and `naming-governance-core.js` enforce `kebab-case` (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ps1`, `.sh`) and `snake_case` (`.rs`, `.py`, `.gd`) against `naming-baseline.json`.
+2. **PowerShell `Get-Verb` (`PS-VERB-001`)**: `auditPowerShellFunctionNames` requires PascalCase `Verb-Noun` declarations backed by `approvedPowerShellVerbs` (exempting `linux-parity.ps1`).
+3. **Bash `snake_case` (`HYG-NAM-001`)**: `auditBashFunctionNames` requires lowercase `snake_case` (optional leading `_`) for top-level Bash function definitions.
+4. **TS/JS Function Naming & Length (`NAM-LEN-002`, `NAM-VAG-001`)**: `staged-slice-analyzers.js` consumes `naming-contract.json` to enforce camelCase conventions (`coding-craft`), `3~45` char production limits (`3~60` in test files), `exemptShortNames`, and `unsemanticNames` rejection.
+5. **Group Runner (`run-workspace-guards.js --group naming`)**: Registered in `workspace-guard-catalog.js` (`NAMING_GUARDS` $\to$ `validate-naming-governance`) for standalone or CI execution.

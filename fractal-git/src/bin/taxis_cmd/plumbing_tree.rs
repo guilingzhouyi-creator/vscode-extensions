@@ -4,7 +4,7 @@
 //!   `name-rev`, `verify-commit`, and `verify-tag`.
 //! Dependencies & Triggers: Dispatched by `src/bin/taxis.rs`.
 //! Responsibilities: Construct canonical Git tree and tag objects directly in ODB,
-//!   project tree objects into staged DIRC index and worktree, compute symbolic ancestry
+//!   project tree objects into the staging index and worktree, compute symbolic ancestry
 //!   names, and verify cryptographic signature blocks.
 //! Exit Semantics & Design Rationale:
 //!   - `mktree`/`mktag` exit 0 emitting computed object OID, exit 1 on syntax error.
@@ -14,16 +14,15 @@
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-OBJ-001`: Tree and tag object serialization byte parity
-//! - `FGT-IDX-001`: DIRC v2 staging index compliance
+//! - `FGT-IDX-001`: TAXC `INDX` / `index.txi` binary staging index compliance
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
 
 use fg_core::models::{FileMode, IndexStage, ObjectKind, Oid};
 use fg_core::traits::OdbStore;
-use fg_index::{write_dirc_v2, IndexEntry};
+use fg_index::IndexEntry;
 use fg_object::tag::GitTag;
 use fg_object::tree::{GitTree, GitTreeEntry};
 use fractal_git::LooseOdb;
@@ -54,7 +53,7 @@ pub fn handle_mktree(ctx: &CliContext) {
             Some(parts) => parts,
             None => match trimmed.split_once(' ') {
                 Some(parts) => parts,
-                None => fail_fatal(format!("invalid mktree entry format: '{line}'")),
+                None => fail_invalid_mktree_entry(line),
             },
         };
 
@@ -93,7 +92,7 @@ pub fn handle_mktree(ctx: &CliContext) {
 /// Dispatches `taxis read-tree`.
 pub fn handle_read_tree(ctx: &CliContext) {
     let mut update_worktree = false;
-    let mut prefix = String::new();
+    let mut prefix_slice = "";
     let mut tree_arg = None;
 
     let mut cursor = 0;
@@ -105,10 +104,7 @@ pub fn handle_read_tree(ctx: &CliContext) {
                 // Accepted compatibility flags
             }
             other if other.starts_with("--prefix=") => {
-                prefix = other.strip_prefix("--prefix=").unwrap_or("").to_string();
-                if !prefix.is_empty() && !prefix.ends_with('/') {
-                    prefix.push('/');
-                }
+                prefix_slice = other.strip_prefix("--prefix=").unwrap_or("");
             }
             other if other.starts_with('-') => {
                 fail_usage(format!("read-tree: unsupported option '{other}'"));
@@ -118,6 +114,11 @@ pub fn handle_read_tree(ctx: &CliContext) {
             }
         }
         cursor += 1;
+    }
+
+    let mut prefix = prefix_slice.to_owned();
+    if !prefix.is_empty() && !prefix.ends_with('/') {
+        prefix.push('/');
     }
 
     let Some(raw_tree) = tree_arg else {
@@ -147,26 +148,64 @@ pub fn handle_read_tree(ctx: &CliContext) {
             size: 0,
             mtime_seconds: 0,
             mtime_nanos: 0,
+            ctime_seconds: 0,
+            ctime_nanos: 0,
+            dev: 0,
+            ino: 0,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
         });
 
         if update_worktree {
-            let target_file = root.join(path);
-            if let Some(parent) = target_file.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(blob_obj) = view.object(&entry.oid) {
-                let _ = fs::write(&target_file, &blob_obj.payload);
-            }
+            materialize_read_tree_entry(&view, root, (path, entry));
         }
     }
 
     staged_entries.sort_by(|a, b| a.path.cmp(&b.path));
-    let index_path = view.git_dir().join("index");
-    if let Err(err) = write_dirc_v2(&index_path, &staged_entries) {
+    if let Err(err) =
+        super::native_index::StagingIndex::save_atomic(view.git_dir(), &staged_entries)
+    {
         fail_fatal(format!("failed updating index: {err}"));
+    }
+}
+
+fn materialize_read_tree_entry(
+    view: &RepoView,
+    root: &std::path::Path,
+    entry_pair: (&str, &TreeEntry),
+) {
+    let (path, entry) = entry_pair;
+    if let Err(err) = fg_core::validate_repo_relative_path(path) {
+        fail_fatal(format!("unsafe read-tree path '{path}': {err}"));
+    }
+    let target_file = match fg_core::safe_join(root, path) {
+        Ok(safe) => safe,
+        Err(err) => fail_fatal(format!("path '{path}' escapes worktree root: {err}")),
+    };
+    if !matches!(
+        entry.mode,
+        FileMode::RegularFile | FileMode::ExecutableFile | FileMode::Symlink
+    ) {
+        return;
+    }
+    if let Some(parent) = target_file.parent() {
+        if let Err(err) = fs::create_dir_all(parent) {
+            fail_fatal(format!("create directory '{}': {err}", parent.display()));
+        }
+    }
+    let blob_obj = match view.object(&entry.oid) {
+        Ok(obj) => obj,
+        Err(err) => fail_fatal(format!(
+            "read object '{}' for '{path}': {err}",
+            entry.oid.to_hex()
+        )),
+    };
+    if let Err(err) = fs::write(&target_file, &blob_obj.payload) {
+        fail_fatal(format!(
+            "write worktree file '{}': {err}",
+            target_file.display()
+        ));
     }
 }
 
@@ -226,56 +265,36 @@ pub fn handle_name_rev(ctx: &CliContext) {
             }
         };
 
-        let symbolic_name = find_symbolic_name(&view, &ref_list, &target_oid)
-            .unwrap_or_else(|| "undefined".to_string());
+        let symbolic_name = find_symbolic_name(&view, &ref_list, &target_oid);
 
-        println!("{} {symbolic_name}", target_oid.to_hex());
+        println!(
+            "{} {}",
+            target_oid.to_hex(),
+            symbolic_name.as_deref().unwrap_or("undefined")
+        );
     }
+}
+
+#[cold]
+fn fail_invalid_mktree_entry(line: &str) -> ! {
+    fail_fatal(format!("invalid mktree entry format: '{line}'"))
 }
 
 /// Collects (ref_name, commit_oid) pairs for name resolution.
 fn collect_all_ref_pointers(view: &RepoView, tags_only: bool) -> Vec<(String, Oid)> {
     let mut out = Vec::new();
-    let refs_dir = view.git_dir().join("refs");
-    if !refs_dir.exists() {
+    let Ok(all_refs) = view.list_all_refs() else {
         return out;
-    }
-
-    collect_refs_recursive(&refs_dir, "refs", tags_only, &mut out, view);
-    out
-}
-
-fn collect_refs_recursive(
-    dir: &Path,
-    prefix: &str,
-    tags_only: bool,
-    out: &mut Vec<(String, Oid)>,
-    view: &RepoView,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let full_ref = format!("{prefix}/{name}");
-
-        if path.is_dir() {
-            collect_refs_recursive(&path, &full_ref, tags_only, out, view);
-        } else if path.is_file() {
-            if tags_only && !full_ref.starts_with("refs/tags") {
-                continue;
-            }
-            if let Ok(content) = fs::read_to_string(&path) {
-                let trimmed = content.trim();
-                if let Ok(oid) = Oid::from_hex(trimmed) {
-                    if let Ok(peeled) = view.peel(&oid) {
-                        out.push((full_ref, peeled));
-                    }
-                }
-            }
+    for (full_ref, oid) in all_refs {
+        if tags_only && !full_ref.starts_with("refs/tags") {
+            continue;
+        }
+        if let Ok(peeled) = view.peel(&oid) {
+            out.push((full_ref, peeled));
         }
     }
+    out
 }
 
 /// Formats a symbolic name for a direct tip match.

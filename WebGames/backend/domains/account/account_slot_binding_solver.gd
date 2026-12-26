@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/account/account_slot_binding_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/account.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/account.json | 信号: EventBus 领域广播
 # 职责说明: 账号→槽位→角色的首步落盘：校验槽位可用性、创建 SaveSlot 封面、绑定至账号；全部配置驱动，文字版鼠标/快捷键触发。
 # 退出语义与设计依据: 业务领域第一性原理 / 账号与槽位生命周期契约
 # ==============================================================================
@@ -45,6 +46,7 @@ static func create_character_in_slot(
 	})
 	return _create_character_in_slot_internal(creation_context)
 
+## 基于创建上下文 DTO 在指定或自动分配的槽位内创建并绑定角色
 static func _create_character_in_slot_internal(creation_context: AccountSlotCreationDTO) -> Dictionary:
 	var account: AccountProfile = creation_context.account
 	if account == null:
@@ -73,7 +75,7 @@ static func _create_character_in_slot_internal(creation_context: AccountSlotCrea
 	if not bind_result.success:
 		return bind_result
 
-	var provision_result: Dictionary = _provision_slot_disk_if_needed(slot_id, character_name, slot_summary, creation_context.provision_disk)
+	var provision_result: Dictionary = _provision_slot_disk_if_needed(account.account_id, slot_summary, creation_context.provision_disk)
 	var repository := AccountRepository.get_instance()
 	if repository.has_account(account.account_id):
 		repository.save_account(account)
@@ -88,11 +90,13 @@ static func _create_character_in_slot_internal(creation_context: AccountSlotCrea
 		"provision_result": provision_result
 	}
 
+## 解析目标槽位 ID（未显式指定时从账号获取下一个可用空槽）
 static func _resolve_target_slot_id(account: AccountProfile, requested_slot_id: String) -> String:
 	if not requested_slot_id.is_empty():
 		return requested_slot_id
 	return account.get_next_available_slot_id()
 
+## 判断指定槽位是否允许绑定新角色（空槽或已阵亡槽位）
 static func _can_bind_slot(account: AccountProfile, slot_id: String) -> bool:
 	if not account.is_slot_occupied(slot_id):
 		return true
@@ -100,6 +104,7 @@ static func _can_bind_slot(account: AccountProfile, slot_id: String) -> bool:
 	# fallen 槽位可重挂：外层以全新 DTO 整体替换（零继承；不就地重置旧 DTO，无死代码）
 	return existing != null and existing.is_fallen
 
+## 校验角色名称非空并返回规范化结果字典
 static func _resolve_character_name(slot_id: String, raw_name: String) -> Dictionary:
 	if raw_name.strip_edges().is_empty():
 		return {
@@ -110,6 +115,7 @@ static func _resolve_character_name(slot_id: String, raw_name: String) -> Dictio
 		}
 	return {"success": true, "character_name": raw_name}
 
+## 若指定了种族则创建初始 CharacterProfile 并挂载到槽位摘要
 static func _attach_initial_profile_for_race(slot_summary: SaveSlotDTO, character_name: String, race: String) -> void:
 	var clean_race: String = race.strip_edges()
 	if clean_race.is_empty():
@@ -120,21 +126,29 @@ static func _attach_initial_profile_for_race(slot_summary: SaveSlotDTO, characte
 	character_profile.character_exclusive_progress["race"] = clean_race
 	slot_summary.attach_character_profile(character_profile)
 
+## 按配置或显式参数在磁盘上初始化槽位初始存档快照并记录校验摘要
 static func _provision_slot_disk_if_needed(
-	slot_id: String,
-	character_name: String,
+	account_id: String,
 	slot_summary: SaveSlotDTO,
 	should_provision_disk: bool
 ) -> Dictionary:
 	var should_provision := should_provision_disk or GameConfig.get_bool(DOMAIN_ACCOUNT_CONFIG, "save_slot/auto_provision_disk", false)
 	if not should_provision:
 		return {}
+	if slot_summary.world_id.is_empty():
+		slot_summary.world_id = GameConfig.get_string("domains.world_gateway", "single_player/default_world_id", "")
+	if account_id.is_empty() or slot_summary.world_id.is_empty():
+		return {"success": false, "error_code": "ERR_SLOT_WORLD_MISMATCH"}
 	var template: Dictionary = GameConfig.get_dict(DOMAIN_ACCOUNT_CONFIG, "save_slot/provision_template", {"level": 1, "gold": 0})
 	var initial_payload := {
 		"version": 1,
 		"data": {
 			"character_info": {
-				"name": character_name,
+				"id": slot_summary.character_profile.character_id if slot_summary.character_profile != null else "",
+				"name": slot_summary.character_name,
+				"world_id": slot_summary.world_id,
+				"account_id": account_id,
+				"slot_id": slot_summary.slot_id,
 				"level": int(template.get("level", 1))
 			},
 			"wallet": {
@@ -142,7 +156,8 @@ static func _provision_slot_disk_if_needed(
 			}
 		}
 	}
-	var provision_result: Dictionary = SaveDataAccessLayer.save_game(slot_id, initial_payload)
+	var slot_key := SaveDataAccessLayer.scoped_slot_name(account_id, WorldGatewayModel.GameMode.SINGLE_PLAYER, slot_summary.world_id, slot_summary.slot_id)
+	var provision_result := SaveDataAccessLayer.save_game(slot_key, initial_payload)
 	if bool(provision_result.get("success", false)):
 		slot_summary.save_file_sha256 = str(provision_result.get("sha256", ""))
 	return provision_result
@@ -226,6 +241,7 @@ static func get_frontend_character_slot(account: AccountProfile, slot_id: String
 			is_occupied = true
 	return _to_frontend_slot_dict(slot_id, summary, is_occupied)
 
+## 将单个 SaveSlotDTO 转换为前端展示所需的标准槽位字典
 static func _to_frontend_slot_dict(slot_id: String, summary: SaveSlotDTO, is_occupied: bool) -> Dictionary:
 	if not is_occupied or summary == null:
 		return {

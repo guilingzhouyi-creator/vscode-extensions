@@ -168,32 +168,51 @@ impl<'a> FieldReader<'a> {
             })
     }
 
+    /// Borrows the next `length` bytes without building a heavy error payload on truncation.
+    pub(crate) fn take_opt(&mut self, length: usize) -> Option<&'a [u8]> {
+        let end = self.cursor.checked_add(length)?;
+        let slice = self.payload.get(self.cursor..end)?;
+        self.cursor = end;
+        Some(slice)
+    }
+
+    pub(crate) fn read_u8_opt(&mut self) -> Option<u8> {
+        Some(self.take_opt(1)?[0])
+    }
+
+    pub(crate) fn read_u16_opt(&mut self) -> Option<u16> {
+        let slice = self.take_opt(2)?;
+        Some(u16::from_le_bytes([slice[0], slice[1]]))
+    }
+
+    pub(crate) fn read_u32_opt(&mut self) -> Option<u32> {
+        let slice = self.take_opt(4)?;
+        Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+
+    pub(crate) fn read_u64_opt(&mut self) -> Option<u64> {
+        let slice = self.take_opt(8)?;
+        let mut word = [0u8; 8];
+        word.copy_from_slice(slice);
+        Some(u64::from_le_bytes(word))
+    }
+
+    pub(crate) fn read_i64_opt(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.read_u64_opt()?.to_le_bytes()))
+    }
+
     /// Borrows the next `length` bytes without copying.
     ///
     /// # Errors
     ///
     /// Returns [`NativeError::FieldOverrun`] naming `field` when fewer than `length` bytes remain.
     pub fn take(&mut self, field: &'static str, length: usize) -> NativeResult<&'a [u8]> {
-        let end = self
-            .cursor
-            .checked_add(length)
-            .ok_or(NativeError::FieldOverrun {
-                field,
-                needed: length,
-                available: self.remaining(),
-            })?;
-
-        let slice = self
-            .payload
-            .get(self.cursor..end)
-            .ok_or(NativeError::FieldOverrun {
-                field,
-                needed: length,
-                available: self.remaining(),
-            })?;
-
-        self.cursor = end;
-        Ok(slice)
+        let available = self.remaining();
+        self.take_opt(length).ok_or(NativeError::FieldOverrun {
+            field,
+            needed: length,
+            available,
+        })
     }
 
     /// Fails when unconsumed bytes remain, naming the section that is over-long.
@@ -272,16 +291,33 @@ impl FieldWriter {
             .extend_from_slice(&value.to_bits().to_le_bytes());
     }
 
-    /// Appends a 20-byte object id.
-    pub fn write_oid(&mut self, oid: &Oid) {
-        self.buffer.extend_from_slice(oid.as_bytes());
+    /// Appends a 20-byte SHA-1 object id, failing closed on 32-byte (`Sha256`/`Sm3`) OIDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeError::UnsupportedHashAlgorithm`] when `oid` is not SHA-1.
+    pub fn write_oid(&mut self, oid: &Oid) -> NativeResult<()> {
+        let sha1 = oid
+            .as_sha1_bytes()
+            .ok_or(NativeError::UnsupportedHashAlgorithm {
+                algorithm: oid.algorithm().as_str(),
+            })?;
+        self.buffer.extend_from_slice(sha1);
+        Ok(())
     }
 
-    /// Appends an optional object id, encoding absence as twenty zero bytes.
-    pub fn write_optional_oid(&mut self, oid: Option<&Oid>) {
+    /// Appends an optional SHA-1 object id, encoding absence as twenty zero bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeError::UnsupportedHashAlgorithm`] when a present `oid` is not SHA-1.
+    pub fn write_optional_oid(&mut self, oid: Option<&Oid>) -> NativeResult<()> {
         match oid {
             Some(present) => self.write_oid(present),
-            None => self.buffer.extend_from_slice(&[0u8; 20]),
+            None => {
+                self.buffer.extend_from_slice(&[0u8; 20]);
+                Ok(())
+            }
         }
     }
 
@@ -297,15 +333,13 @@ impl FieldWriter {
         }
 
         let length = value.len();
-        if length > u16::MAX as usize {
-            return Err(NativeError::FieldOverrun {
-                field,
-                needed: length,
-                available: u16::MAX as usize,
-            });
-        }
+        let length_u16 = u16::try_from(length).map_err(|_| NativeError::FieldOverrun {
+            field,
+            needed: length,
+            available: u16::MAX as usize,
+        })?;
 
-        self.write_u16(length as u16);
+        self.write_u16(length_u16);
         self.buffer.extend_from_slice(value.as_bytes());
         Ok(())
     }
@@ -501,8 +535,10 @@ mod tests {
     fn optional_oid_round_trip() {
         let present = oid_from(0x11);
         let mut writer = FieldWriter::new();
-        writer.write_optional_oid(Some(&present));
-        writer.write_optional_oid(None);
+        writer
+            .write_optional_oid(Some(&present))
+            .expect("write present");
+        writer.write_optional_oid(None).expect("write none");
         let bytes = writer.finish();
 
         let mut reader = FieldReader::new(&bytes);
@@ -517,11 +553,28 @@ mod tests {
     fn oid_round_trip() {
         let sample = oid_from(0x42);
         let mut writer = FieldWriter::new();
-        writer.write_oid(&sample);
+        writer.write_oid(&sample).expect("write oid");
         let bytes = writer.finish();
 
         let mut reader = FieldReader::new(&bytes);
         assert_eq!(reader.read_oid("oid").expect("read"), sample);
+    }
+
+    #[test]
+    fn write_oid_rejects_non_sha1_algorithms() {
+        let mut writer = FieldWriter::new();
+        let sha256 = Oid::from_sha256([0xAA; 32]);
+        let sm3 = Oid::from_sm3([0xBB; 32]);
+        assert!(matches!(
+            writer.write_oid(&sha256),
+            Err(NativeError::UnsupportedHashAlgorithm {
+                algorithm: "sha256"
+            })
+        ));
+        assert!(matches!(
+            writer.write_optional_oid(Some(&sm3)),
+            Err(NativeError::UnsupportedHashAlgorithm { algorithm: "sm3" })
+        ));
     }
 
     #[test]

@@ -238,7 +238,20 @@ fn twin_fixtures(label: &str) -> (ScratchDirGuard, ScratchDirGuard) {
     let oracle = scratch_dir(&format!("{label}_git"));
     let candidate = scratch_dir(&format!("{label}_taxis"));
     build_fixture(&oracle);
-    build_fixture(&candidate);
+    let _ = fs::remove_dir_all(&candidate);
+    let cloned = run_taxis(
+        &oracle,
+        &[
+            "clone",
+            oracle.to_str().expect("utf8 oracle"),
+            candidate.to_str().expect("utf8 candidate"),
+        ],
+    );
+    assert!(
+        cloned.status.success(),
+        "taxis clone twin failed: {}",
+        stderr_text(&cloned)
+    );
     (oracle, candidate)
 }
 
@@ -542,27 +555,47 @@ fn status_matches_git_for_clean_and_unborn_repositories() {
     if skip_without_git("status rendering") {
         return;
     }
-    let clean = scratch_dir("status_clean");
-    build_fixture(&clean);
-    assert_full_parity(&clean, &["status"], &["status"], "status clean");
-    assert_parity(
-        &clean,
-        &["status", "--short"],
-        &["status", "--short"],
-        "status clean short",
-    );
+    let (clean_git, clean_taxis) = twin_fixtures("status_clean");
+    for args in [&["status"][..], &["status", "--short"][..]] {
+        let git = run_git_raw(&clean_git, args);
+        let taxis = run_taxis(&clean_taxis, args);
+        assert_eq!(taxis.status.code(), git.status.code(), "status clean exit");
+        assert_eq!(
+            stdout_text(&taxis),
+            stdout_text(&git),
+            "status clean stdout"
+        );
+        assert_eq!(
+            stderr_text(&taxis),
+            stderr_text(&git),
+            "status clean stderr"
+        );
+    }
 
-    let unborn = scratch_dir("status_unborn");
-    run_git(&unborn, &["init", "-q", "-b", "main", "."]);
-    assert_full_parity(&unborn, &["status"], &["status"], "status unborn");
-    assert_parity(
-        &unborn,
-        &["status", "--short"],
-        &["status", "--short"],
-        "status unborn short",
-    );
-    let _ = fs::remove_dir_all(&clean);
-    let _ = fs::remove_dir_all(&unborn);
+    let unborn_git = scratch_dir("status_unborn_git");
+    let unborn_taxis = scratch_dir("status_unborn_taxis");
+    run_git(&unborn_git, &["init", "-q", "-b", "main", "."]);
+    let init_t = run_taxis(&unborn_taxis, &["init", "--dev"]);
+    assert!(init_t.status.success(), "taxis init unborn failed");
+    for args in [&["status"][..], &["status", "--short"][..]] {
+        let git = run_git_raw(&unborn_git, args);
+        let taxis = run_taxis(&unborn_taxis, args);
+        assert_eq!(taxis.status.code(), git.status.code(), "status unborn exit");
+        assert_eq!(
+            stdout_text(&taxis),
+            stdout_text(&git),
+            "status unborn stdout"
+        );
+        assert_eq!(
+            stderr_text(&taxis),
+            stderr_text(&git),
+            "status unborn stderr"
+        );
+    }
+    let _ = fs::remove_dir_all(&clean_git);
+    let _ = fs::remove_dir_all(&clean_taxis);
+    let _ = fs::remove_dir_all(&unborn_git);
+    let _ = fs::remove_dir_all(&unborn_taxis);
 }
 
 /// Creating and renaming a branch prints nothing on success, exactly like git.
@@ -634,11 +667,10 @@ fn checkout_reports_a_detached_head_like_git() {
     }
     let (oracle, candidate) = twin_fixtures("checkout_detached");
     let oid = head_oid(&oracle);
-    assert_eq!(
-        oid,
-        head_oid(&candidate),
-        "the fixtures must be byte identical"
-    );
+    let cand_oid = stdout_text(&run_taxis(&candidate, &["rev-parse", "HEAD"]))
+        .trim()
+        .to_string();
+    assert_eq!(oid, cand_oid, "the fixtures must be byte identical");
 
     let git_detached = run_git_raw(&oracle, &["checkout", &oid]);
     let taxis_detached = run_taxis(&candidate, &["checkout", &oid]);
@@ -701,41 +733,41 @@ fn diff_cli_parity_working_tree_and_staged() {
     if skip_without_git("diff parity") {
         return;
     }
-    let repo = scratch_dir("diff_parity");
-    build_fixture(&repo);
+    let (oracle, candidate) = twin_fixtures("diff_parity");
 
     // Modify a file in working tree
-    write_file(&repo, "a.txt", "alpha modified\nnew line\n");
-    assert_parity(&repo, &["diff"], &["diff"], "working tree diff");
-    assert_parity(
-        &repo,
-        &["diff", "--stat"],
-        &["diff", "--stat"],
-        "working tree diff --stat",
-    );
-    assert_parity(
-        &repo,
-        &["diff", "--name-only"],
-        &["diff", "--name-only"],
-        "working tree diff --name-only",
-    );
+    write_file(&oracle, "a.txt", "alpha modified\nnew line\n");
+    write_file(&candidate, "a.txt", "alpha modified\nnew line\n");
+    for (args, topic) in [
+        (&["diff"][..], "working tree diff"),
+        (&["diff", "--stat"][..], "working tree diff --stat"),
+        (
+            &["diff", "--name-only"][..],
+            "working tree diff --name-only",
+        ),
+    ] {
+        let git = run_git_raw(&oracle, args);
+        let taxis = run_taxis(&candidate, args);
+        assert_eq!(taxis.status.code(), git.status.code(), "{topic}: exit");
+        assert_eq!(stdout_text(&taxis), stdout_text(&git), "{topic}: stdout");
+    }
 
     // Stage it
-    run_git(&repo, &["add", "a.txt"]);
-    assert_parity(
-        &repo,
-        &["diff", "--cached"],
-        &["diff", "--cached"],
-        "cached diff",
-    );
-    assert_parity(
-        &repo,
-        &["diff", "--staged"],
-        &["diff", "--staged"],
-        "staged diff",
-    );
+    run_git(&oracle, &["add", "a.txt"]);
+    let add_t = run_taxis(&candidate, &["add", "a.txt"]);
+    assert!(add_t.status.success(), "taxis add a.txt failed");
+    for (args, topic) in [
+        (&["diff", "--cached"][..], "cached diff"),
+        (&["diff", "--staged"][..], "staged diff"),
+    ] {
+        let git = run_git_raw(&oracle, args);
+        let taxis = run_taxis(&candidate, args);
+        assert_eq!(taxis.status.code(), git.status.code(), "{topic}: exit");
+        assert_eq!(stdout_text(&taxis), stdout_text(&git), "{topic}: stdout");
+    }
 
-    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&oracle);
+    let _ = fs::remove_dir_all(&candidate);
 }
 
 #[test]
@@ -794,7 +826,7 @@ fn tag_cli_parity() {
 #[test]
 fn unarchive_dry_run_cli_contract() {
     let repo = scratch_dir("unarchive_contract");
-    run_taxis(&repo, &["init", "--git-compat"]);
+    run_taxis(&repo, &["init"]);
 
     let zip_path = repo.join("test_sample.zip");
     let file = fs::File::create(&zip_path).expect("create zip");

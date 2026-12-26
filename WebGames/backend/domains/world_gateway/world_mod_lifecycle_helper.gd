@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 世界网关集群 (World Gateway Domain))
 # 文件路径: res://backend/domains/world_gateway/world_mod_lifecycle_helper.gd
 # 架构定位: Domain Support Helper / MOD Deletion & Manifest Lifecycle Mutations
-# 依赖与触发: 上游: WorldGatewayProtocolHandler | 下游: WorldModPackageOpsHelper, CausalityDagValidator, ModPrecheckAndAdaptationSolver, ModPackageDiscoverySolver
+# 依赖与触发: 上游: WorldGatewayProtocolHandler | 下游: WorldModPackageOpsHelper, CausalityDagValidator,
+# ModPrecheckAndAdaptationSolver, ModPackageDiscoverySolver
 # 职责说明: 为游戏内 MOD 工坊与统一协议提供受保护的 MOD 包安全卸载删除、pack.json 清单元数据更新与 DAG 图元落盘能力。
 # 退出语义与设计依据: 路径穿越防御、核心包保护、SHA-256 清单重算与拓扑完整性验证契约
 # ==============================================================================
@@ -84,7 +85,7 @@ static func update_mod_manifest(request_payload: Dictionary) -> Dictionary:
 	if not WorldModPackageOpsHelper.write_json_file(manifest_path, manifest_payload):
 		return {"success": false, "error_code": "ERR_MOD_MANIFEST_WRITE_FAILED", "message": "Failed writing updated pack.json"}
 
-	var precheck_outcome := ModPrecheckAndAdaptationSolver.precheck_single_mod(manifest_payload)
+	var precheck_outcome := ModManifestValidator.precheck_single_mod(manifest_payload)
 	return {
 		"success": true,
 		"pack_id": pack_id,
@@ -95,10 +96,12 @@ static func update_mod_manifest(request_payload: Dictionary) -> Dictionary:
 	}
 
 
+## 判断清单元数据是否标记为受保护的官方核心基座包
 static func _is_protected_official_payload(payload_map: Dictionary) -> bool:
 	return bool(payload_map.get("is_official", false)) or str(payload_map.get("pack_profile", "")) == "OFFICIAL_BASE"
 
 
+## 校验目录确为合法模组包后递归删除并记录已移除路径
 static func _remove_mod_folder_if_present(pack_directory: String, removed_paths: Array[String]) -> Dictionary:
 	if not DirAccess.dir_exists_absolute(pack_directory):
 		return {"success": true}
@@ -111,12 +114,14 @@ static func _remove_mod_folder_if_present(pack_directory: String, removed_paths:
 	return {"success": false, "error_code": "ERR_MOD_DELETE_FAILED", "message": "Failed deleting MOD directory"}
 
 
+## 将 res:// 或 user:// 虚拟路径转换为操作系统绝对路径
 static func _globalize_if_virtual(candidate_path: String) -> String:
 	if candidate_path.begins_with("res://") or candidate_path.begins_with("user://"):
 		return ProjectSettings.globalize_path(candidate_path)
 	return candidate_path
 
 
+## 安全解析待编辑模组的磁盘目录路径
 static func _resolve_pack_directory_for_edit(request_payload: Dictionary, pack_id: String) -> String:
 	var raw_root_path := str(request_payload.get("root_path", "")).strip_edges()
 	if not raw_root_path.is_empty() and not raw_root_path.contains(".."):
@@ -130,6 +135,7 @@ static func _resolve_pack_directory_for_edit(request_payload: Dictionary, pack_i
 	return pack_directory if DirAccess.dir_exists_absolute(pack_directory) else ""
 
 
+## 将更新请求中的文本、优先级与旗标字段合并至清单字典
 static func _apply_editable_manifest_fields(manifest_payload: Dictionary, request_payload: Dictionary) -> void:
 	var updates: Dictionary = request_payload.get("manifest_updates", request_payload) if request_payload.get("manifest_updates") is Dictionary else request_payload
 	for string_key in ["display_name", "pack_name", "version", "author", "description"]:
@@ -144,6 +150,7 @@ static func _apply_editable_manifest_fields(manifest_payload: Dictionary, reques
 	_apply_manifest_flags_and_collections(manifest_payload, updates)
 
 
+## 更新清单中的启用标记、profile 类型与依赖/冲突数组
 static func _apply_manifest_flags_and_collections(manifest_payload: Dictionary, updates: Dictionary) -> void:
 	if updates.has("is_active"):
 		manifest_payload["is_active"] = bool(updates.get("is_active", true))
@@ -157,11 +164,13 @@ static func _apply_manifest_flags_and_collections(manifest_payload: Dictionary, 
 	_copy_optional_array(manifest_payload, updates, "incompatible_packs")
 
 
+## 当更新字典存在指定数组键时深拷贝覆盖到目标清单
 static func _copy_optional_array(manifest_payload: Dictionary, updates: Dictionary, array_key: String) -> void:
 	if updates.has(array_key) and updates.get(array_key) is Array:
 		manifest_payload[array_key] = (updates.get(array_key) as Array).duplicate()
 
 
+## 若请求携带 dag_graph 则校验拓扑合法性后落盘到 dag_graphs/
 static func _maybe_write_updated_dag_graph(pack_directory: String, manifest_payload: Dictionary, request_payload: Dictionary) -> Dictionary:
 	if not request_payload.has("dag_graph") or not (request_payload.get("dag_graph") is Dictionary):
 		return {"success": true}
@@ -184,6 +193,7 @@ static func _maybe_write_updated_dag_graph(pack_directory: String, manifest_payl
 	return {"success": true}
 
 
+## 删除目录遍历中的单个子目录或文件条目
 static func _remove_directory_entry(directory_handle: DirAccess, directory_path: String, entry_name: String) -> bool:
 	if entry_name == "." or entry_name == "..":
 		return true
@@ -192,6 +202,7 @@ static func _remove_directory_entry(directory_handle: DirAccess, directory_path:
 	return directory_handle.remove(entry_name) == OK
 
 
+## 递归遍历并删除目标目录及其全部内部子项
 static func _remove_directory_recursive(directory_path: String) -> bool:
 	var directory_handle := DirAccess.open(directory_path)
 	if directory_handle == null:

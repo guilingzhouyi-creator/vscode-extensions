@@ -148,17 +148,7 @@ impl BundleEngine {
                 })?;
                 prerequisites.push(oid);
             } else {
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                if parts.len() < 2 {
-                    return Err(FractalError::CorruptStore(format!(
-                        "Invalid bundle reference entry '{trimmed}'"
-                    )));
-                }
-                let oid = Oid::from_hex(parts[0]).map_err(|e| {
-                    FractalError::CorruptStore(format!("Invalid ref OID '{}': {e}", parts[0]))
-                })?;
-                let ref_name = parts[1].to_string();
-                references.push((oid, ref_name));
+                push_bundle_ref(&mut references, trimmed)?;
             }
         }
 
@@ -237,4 +227,17 @@ impl BundleEngine {
 
         Ok(Oid::from_bytes(recorded_hash))
     }
+}
+
+fn push_bundle_ref(references: &mut Vec<(Oid, String)>, trimmed: &str) -> FractalResult<()> {
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() < 2 {
+        return Err(FractalError::CorruptStore(format!(
+            "Invalid bundle reference entry '{trimmed}'"
+        )));
+    }
+    let oid = Oid::from_hex(parts[0])
+        .map_err(|e| FractalError::CorruptStore(format!("Invalid ref OID '{}': {e}", parts[0])))?;
+    references.push((oid, parts[1].to_owned()));
+    Ok(())
 }

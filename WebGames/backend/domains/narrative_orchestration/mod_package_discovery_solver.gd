@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/mod_package_discovery_solver.gd
 # 架构定位: Domain Service / Topological Discovery Solver
-# 依赖与触发: 上游: WorldModAffinityManager, NarrativeCausalityOrchestrator | 下游: GameConfig | 配置: config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: WorldModAffinityManager, NarrativeCausalityOrchestrator | 下游: GameConfig | 配置:
+# config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
 # 职责说明: 提供三级级联路径发现、多包清单元数据扫描与基于 Kahn 算法的 DAG 依赖拓扑排序解析
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -39,7 +40,8 @@ static func get_discovery_roots(custom_roots: Array = []) -> Array[String]:
     var discovery_config: Dictionary = GameConfig.get_dict("domains.narrative_orchestration", "mod_discovery", {})
     var resolved_roots: Array[String] = []
 
-    if GameBootstrap.is_engineering_build():
+    # 工程版扫描 res://mods 开发目录，发行版限定可执行同级目录
+    if AssetPathResolver.is_engineering_build():
         var dev_root := String(discovery_config.get("packages_root", TIER0_MODS_DEV_PATH)).strip_edges()
         if not dev_root.is_empty():
             _append_unique_root(resolved_roots, dev_root)
@@ -120,6 +122,7 @@ static func collect_directory_entries(directory_path: String) -> Dictionary:
     file_names.sort()
     return {"dirs": directory_names, "files": file_names}
 
+## 将已发现的清单条目注册到扫描表并记录重复 pack_id 冲突
 static func _register_discovered_pack(
     discovered_map: Dictionary,
     discovery_order: Array[String],
@@ -217,6 +220,7 @@ static func scan_installed_packs(custom_roots: Array = [], include_inactive: boo
                 typed_packs.append(manifest_entry as NarrativePackManifestDTO)
     return typed_packs
 
+## 收集单个 MOD 包声明中缺失的前置依赖 pack_id
 static func _collect_pack_missing_deps(
     pack_manifest: NarrativePackManifestDTO,
     pack_map: Dictionary,
@@ -246,6 +250,7 @@ static func _init_pack_adjacency_slot(pack_id: String, in_degree: Dictionary, ad
     adjacency_list[pack_id] = []
 
 
+## 登记单个 MOD 包的依赖入度与后继邻接边
 static func _register_pack_edges(pack_id: String, pack_manifest: NarrativePackManifestDTO, in_degree: Dictionary, adjacency_list: Dictionary) -> void:
     for dependency_id in pack_manifest.dependencies:
         in_degree[pack_id] = int(in_degree[pack_id]) + 1
@@ -253,6 +258,7 @@ static func _register_pack_edges(pack_id: String, pack_manifest: NarrativePackMa
         successors.append(pack_id)
 
 
+## 初始化所有 MOD 包的拓扑入度表与邻接表
 static func _build_topology_tables(pack_map: Dictionary, in_degree: Dictionary, adjacency_list: Dictionary) -> void:
     for pack_id in pack_map.keys():
         _init_pack_adjacency_slot(pack_id, in_degree, adjacency_list)
@@ -288,6 +294,14 @@ static func _process_kahn_tier(
                 next_tier.append(pack_map[successor_id])
     return next_tier
 
+## 检查单个 MOD 的互斥列表是否命中同一批启用的 MOD
+static func _find_incompatible_pack_in_map(manifest_entry: NarrativePackManifestDTO, pack_map: Dictionary) -> String:
+    for incompatible_id in manifest_entry.incompatible_packs:
+        if pack_map.has(incompatible_id):
+            return str(incompatible_id)
+    return ""
+
+## 校验包集合的引擎 API 主版本号与互不兼容冲突
 static func _validate_manifest_compatibility(pack_map: Dictionary) -> Dictionary:
     for pack_id in pack_map.keys():
         var manifest_entry: NarrativePackManifestDTO = pack_map[pack_id]
@@ -300,14 +314,14 @@ static func _validate_manifest_compatibility(pack_map: Dictionary) -> Dictionary
                     "pack_id": pack_id,
                     "engine_api_version": manifest_entry.engine_api_version
                 }
-        for incompatible_id in manifest_entry.incompatible_packs:
-            if pack_map.has(incompatible_id):
-                return {
-                    "success": false,
-                    "error_code": "ERR_MOD_INCOMPATIBLE_CONFLICT",
-                    "pack_id": pack_id,
-                    "conflict_with": incompatible_id
-                }
+        var incompatible_id: String = _find_incompatible_pack_in_map(manifest_entry, pack_map)
+        if not incompatible_id.is_empty():
+            return {
+                "success": false,
+                "error_code": "ERR_MOD_INCOMPATIBLE_CONFLICT",
+                "pack_id": pack_id,
+                "conflict_with": incompatible_id
+            }
     return {"success": true}
 
 ## 执行基于 Kahn 算法的 DAG 依赖拓扑排序（含 Semver 版本与互斥冲突前置门禁）
@@ -466,6 +480,7 @@ static func load_full_mod_package_from_dir(mod_directory: String) -> Dictionary:
     return package_payload
 
 
+## 计算并填充清单元数据 DTO 的实际内容 SHA-256 摘要
 static func _enrich_manifest_content_digest(manifest: NarrativePackManifestDTO, package_root: String) -> void:
     if manifest == null or package_root.is_empty():
         return
@@ -474,6 +489,7 @@ static func _enrich_manifest_content_digest(manifest: NarrativePackManifestDTO, 
         manifest.content_sha256 = computed_digest
 
 
+## 保存包声明的原始摘要并填充实算内容 SHA-256 摘要
 static func _enrich_package_payload_digest(package_payload: Dictionary, package_root: String) -> void:
     if package_payload.is_empty() or package_root.is_empty():
         return
@@ -485,6 +501,7 @@ static func _enrich_package_payload_digest(package_payload: Dictionary, package_
         package_payload["content_sha256"] = computed_digest
 
 
+## 从磁盘 pack.json 或 .kmod 清单读取原始声明的 SHA-256 摘要
 static func _read_declared_content_sha256(package_root: String) -> String:
     if package_root.is_empty():
         return ""

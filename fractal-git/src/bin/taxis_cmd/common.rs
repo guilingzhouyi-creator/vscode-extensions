@@ -14,8 +14,28 @@
 
 use std::fmt::Display;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fractal_git::constants::cli::CliTag;
+
+static JSON_OUTPUT_MODE: AtomicBool = AtomicBool::new(false);
+static COMPACT_OUTPUT_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Configures process-wide machine JSON and compact single-line output modes.
+pub fn configure_output_mode(json_mode: bool, compact_mode: bool) {
+    JSON_OUTPUT_MODE.store(json_mode, Ordering::Release);
+    COMPACT_OUTPUT_MODE.store(compact_mode, Ordering::Release);
+}
+
+/// Returns whether machine-readable `--json` mode is active for this invocation.
+pub fn is_json_output_mode() -> bool {
+    JSON_OUTPUT_MODE.load(Ordering::Acquire)
+}
+
+/// Returns whether compact single-line JSON serialization (`--compact`) is active.
+pub fn is_compact_output_mode() -> bool {
+    COMPACT_OUTPUT_MODE.load(Ordering::Acquire)
+}
 
 /// Process exit status reserved for policy refusals that are not repository failures.
 pub const EXIT_REJECTED: i32 = 1;
@@ -43,12 +63,46 @@ pub struct CliContext {
     pub args: Vec<String>,
 }
 
-/// Serializes and prints any serializable structure as pretty-formatted JSON to stdout.
+/// Serializes and prints any serializable structure as JSON to stdout (compact or pretty).
 pub fn print_json<T: serde::Serialize>(value: &T) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).unwrap_or_default()
-    );
+    let serialized = if is_compact_output_mode() {
+        serde_json::to_string(value)
+    } else {
+        serde_json::to_string_pretty(value)
+    };
+    print_json_result(serialized);
+}
+
+fn emit_json_error(exit_code: i32, meta: (&str, &str), hint: Option<&str>) {
+    let (tag, message) = meta;
+    let payload = match hint {
+        Some(h) => serde_json::json!({
+            "engine": "taxis",
+            "ok": false,
+            "exit_code": exit_code,
+            "tag": tag,
+            "message": message,
+            "hint": h,
+        }),
+        None => serde_json::json!({
+            "engine": "taxis",
+            "ok": false,
+            "exit_code": exit_code,
+            "tag": tag,
+            "message": message,
+        }),
+    };
+    print_json(&payload);
+}
+
+#[inline(never)]
+fn print_json_result(serialized: Result<String, serde_json::Error>) {
+    use std::io::Write;
+    let text = serialized.unwrap_or_default();
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let _ = handle.write_all(text.as_bytes());
+    let _ = handle.write_all(b"\n");
 }
 
 /// Scans CLI arguments for the first occurrence of any provided flag and returns its value.
@@ -70,6 +124,17 @@ pub fn find_all_arg_values<'a>(args: &'a [String], flags: &[&str]) -> Vec<&'a st
         }
     }
     collected
+}
+
+/// Extracts `--token=<val>` or `--token <val>` from CLI arguments.
+pub fn extract_token_arg(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find_map(|arg| arg.strip_prefix("--token="))
+        .or_else(|| {
+            args.windows(2)
+                .find(|pair| pair[0] == "--token")
+                .map(|pair| pair[1].as_str())
+        })
 }
 
 /// Parses a human readable byte quantity such as `64M`, `1G`, or a bare byte count.
@@ -102,15 +167,23 @@ pub fn parse_byte_size(input_size_str: &str) -> Option<u64> {
 /// are normalized to standard porcelain `error:` prefixes, keeping user messages clean and professional.
 /// When diagnostic mode is activated, raw engineering tags are preserved for automated triage.
 pub fn reject(tag: &str, detail: impl Display) -> ! {
-    let detail_str = detail.to_string();
+    reject_str(tag, &detail.to_string())
+}
+
+#[inline(never)]
+fn reject_str(tag: &str, detail_str: &str) -> ! {
     fg_core::diagnostics::record_event(
         fg_core::diagnostics::LogLevel::Warn,
         "taxis::gate",
         "rejection",
-        &detail_str,
+        detail_str,
         Some(tag),
         Some(serde_json::json!({ "exit_code": EXIT_REJECTED, "tag": tag })),
     );
+    if is_json_output_mode() {
+        emit_json_error(EXIT_REJECTED, (tag, detail_str), None);
+        std::process::exit(EXIT_REJECTED);
+    }
     let is_diag = fg_core::diagnostics::is_diagnostic_mode();
     if is_diag {
         eprintln!("{} {}", tag, detail_str);
@@ -141,15 +214,23 @@ pub fn reject(tag: &str, detail: impl Display) -> ! {
 
 /// Reports an I/O or side-effect failure on stderr and terminates with [`EXIT_FATAL`].
 pub fn fail_io(action: impl Display, detail: impl Display) -> ! {
-    let msg = format!("failed to {action}: {detail}");
+    fail_io_str(&format!("failed to {action}: {detail}"))
+}
+
+#[inline(never)]
+fn fail_io_str(msg: &str) -> ! {
     fg_core::diagnostics::record_event(
         fg_core::diagnostics::LogLevel::Error,
         "taxis::io",
         "io_failure",
-        &msg,
+        msg,
         None,
         Some(serde_json::json!({ "exit_code": EXIT_FATAL })),
     );
+    if is_json_output_mode() {
+        emit_json_error(EXIT_FATAL, ("[IO_ERROR]", msg), None);
+        std::process::exit(EXIT_FATAL);
+    }
     eprintln!("fatal: {}", msg);
     std::process::exit(EXIT_FATAL)
 }
@@ -159,15 +240,23 @@ pub fn fail_io(action: impl Display, detail: impl Display) -> ! {
 /// Opening a repository that does not exist, or reading an object that is missing, is fatal in
 /// Git rather than a policy refusal; callers rely on the 128 status to separate the two.
 pub fn fail_fatal(detail: impl Display) -> ! {
-    let detail_str = detail.to_string();
+    fail_fatal_str(&detail.to_string())
+}
+
+#[inline(never)]
+fn fail_fatal_str(detail_str: &str) -> ! {
     fg_core::diagnostics::record_event(
         fg_core::diagnostics::LogLevel::Error,
         "taxis::kernel",
         "fatal_failure",
-        &detail_str,
+        detail_str,
         None,
         Some(serde_json::json!({ "exit_code": EXIT_FATAL })),
     );
+    if is_json_output_mode() {
+        emit_json_error(EXIT_FATAL, ("[FATAL]", detail_str), None);
+        std::process::exit(EXIT_FATAL);
+    }
     eprintln!("fatal: {}", detail_str);
     std::process::exit(EXIT_FATAL)
 }
@@ -178,11 +267,21 @@ pub fn fail_fatal(detail: impl Display) -> ! {
 /// option the command does not implement needs the accepted surface spelled out instead of a
 /// listing that silently ignored the restriction.
 pub fn fail_usage(detail: impl Display) -> ! {
-    eprintln!("usage: {}", detail);
+    fail_usage_str(&detail.to_string())
+}
+
+#[inline(never)]
+fn fail_usage_str(detail_str: &str) -> ! {
+    if is_json_output_mode() {
+        emit_json_error(EXIT_USAGE, ("[USAGE]", detail_str), None);
+        std::process::exit(EXIT_USAGE);
+    }
+    eprintln!("usage: {}", detail_str);
     std::process::exit(EXIT_USAGE)
 }
 
 /// Reports that this edition cannot perform an operation at all, then terminates.
+#[inline(never)]
 pub fn fail_unavailable(capability: &str, operation: &str) -> ! {
     let edition = fg_core::constants::Edition::CURRENT;
     fg_core::diag_debug!(
@@ -192,6 +291,18 @@ pub fn fail_unavailable(capability: &str, operation: &str) -> ! {
         capability,
         edition.as_str()
     );
+    if is_json_output_mode() {
+        let msg = format!(
+            "'{operation}' requires the '{capability}' capability, which the {} edition does not provide.",
+            edition.as_str()
+        );
+        emit_json_error(
+            EXIT_UNAVAILABLE,
+            ("[UNAVAILABLE]", &msg),
+            Some("Run `taxis version --json` to inspect active capabilities."),
+        );
+        std::process::exit(EXIT_UNAVAILABLE);
+    }
     eprintln!(
         "[UNAVAILABLE] '{}' requires the '{}' capability, which the {} edition does not provide.",
         operation,
@@ -212,6 +323,22 @@ pub fn fail_unavailable(capability: &str, operation: &str) -> ! {
 /// guidance the user gets for disambiguating. Emitting the whole block here keeps the wording in
 /// one place instead of repeating it in every command that resolves revisions.
 pub fn fatal_ambiguous_argument(revision: impl Display) -> ! {
+    fatal_ambiguous_argument_str(&revision.to_string())
+}
+
+#[inline(never)]
+fn fatal_ambiguous_argument_str(revision: &str) -> ! {
+    if is_json_output_mode() {
+        let msg = format!(
+            "ambiguous argument '{revision}': unknown revision or path not in the working tree."
+        );
+        emit_json_error(
+            EXIT_FATAL,
+            ("[AMBIGUOUS_ARGUMENT]", &msg),
+            Some("Use '--' to separate paths from revisions."),
+        );
+        std::process::exit(EXIT_FATAL);
+    }
     eprintln!(
         "fatal: ambiguous argument '{revision}': unknown revision or path not in the working tree."
     );

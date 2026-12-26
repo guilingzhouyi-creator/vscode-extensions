@@ -1,7 +1,9 @@
 # ==============================================================================
 # 模块归属: 集成测试流水线 (Tests · 自动化测试基础套件)
 # 文件路径: res://tests/integration/pipelines/test_mod_sdk_and_realm_security_pipeline.gd
-# 架构定位: Integration Test Pipeline / Mod SDK & Realm Security Harness 跨域依赖: 上游: TestRegistry | 下游: AntiBridgeGuard, WorldGatewayFSM, GameModeRoutingSolver | 配置: config/domains/world_gateway/core.json
+# 架构定位: Integration Test Pipeline / Mod SDK & Realm Security Harness 跨域依赖: 上游: TestRegistry |
+# 下游: AntiBridgeGuard, WorldGatewayFSM, GameModeRoutingSolver | 配置:
+# config/domains/world_gateway/core.json
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/, frontend/ | 下游: tests/reports/
 # 职责说明: 自动化全流程测试 MOD 开发者 SDK 同步与联机域安全净化、跨模式防污染与状态对称释放
 # 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 业务领域第一性原理与气密级防越权安全验收契约
@@ -37,20 +39,20 @@ static func test_single_player_third_party_mods_allowed() -> Dictionary:
 	]
 
 	# 1. 直接通过安全守卫裁定单机放行
-	var guard_res := AntiBridgeGuard.validate_mod_realm_discipline(
+	var guard_outcome := AntiBridgeGuard.validate_mod_realm_discipline(
 		WorldGatewayModel.GameMode.SINGLE_PLAYER,
 		mods
 	)
-	var guard_allowed: bool = bool(guard_res.get("allowed", false)) \
-		and str(guard_res.get("error_code", "")).is_empty()
+	var guard_allowed: bool = bool(guard_outcome.get("allowed", false)) \
+		and str(guard_outcome.get("error_code", "")).is_empty()
 
 	# 2. 网关状态机载入第三方 MOD 选定单机模式
 	var fsm := WorldGatewayFSM.new("ACC_MSS_SP_01")
 	fsm.enter_gateway()
 	fsm.set_active_mods(mods)
 
-	var select_res := fsm.select_mode(WorldGatewayModel.GameMode.SINGLE_PLAYER, {}, [])
-	var fsm_ok: bool = bool(select_res.get("success", false)) \
+	var select_outcome := fsm.select_mode(WorldGatewayModel.GameMode.SINGLE_PLAYER, {}, [])
+	var fsm_passed: bool = bool(select_outcome.get("success", false)) \
 		and fsm.context.selected_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER \
 		and fsm.get_active_mods().size() == 2
 
@@ -59,10 +61,10 @@ static func test_single_player_third_party_mods_allowed() -> Dictionary:
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 
-	var passed: bool = guard_allowed and fsm_ok
+	var passed: bool = guard_allowed and fsm_passed
 	return make_result("TC-MSS-01: 单机模式下全量加载第三方 MOD 正常放行", passed, {
 		"guard_allowed": guard_allowed,
-		"fsm_ok": fsm_ok
+		"fsm_ok": fsm_passed
 	})
 
 ## TC-MSS-02: 联机模式加载第三方 MOD 坚决拦截 (SECURITY_ERR_MULTIPLAYER_MOD_POISONING)
@@ -72,29 +74,29 @@ static func test_multiplayer_third_party_mods_blocked() -> Dictionary:
 	]
 
 	# 1. 守卫直接拦截判定
-	var guard_res := AntiBridgeGuard.validate_mod_realm_discipline(
+	var guard_outcome := AntiBridgeGuard.validate_mod_realm_discipline(
 		WorldGatewayModel.GameMode.MULTIPLAYER,
 		poison_mods
 	)
-	var guard_blocked: bool = not bool(guard_res.get("allowed", true)) \
-		and str(guard_res.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_MULTIPLAYER_MOD_POISONING
+	var guard_blocked: bool = not bool(guard_outcome.get("allowed", true)) \
+		and str(guard_outcome.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_MULTIPLAYER_MOD_POISONING
 
 	# 2. 网关状态机拦截选定联机模式
 	var fsm := WorldGatewayFSM.new("ACC_MSS_MP_02")
 	fsm.enter_gateway()
 	fsm.set_active_mods(poison_mods)
 
-	var select_res := fsm.select_mode(WorldGatewayModel.GameMode.MULTIPLAYER, {}, [])
-	var select_blocked: bool = not bool(select_res.get("success", false)) \
-		and str(select_res.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_MULTIPLAYER_MOD_POISONING \
+	var select_outcome := fsm.select_mode(WorldGatewayModel.GameMode.MULTIPLAYER, {}, [])
+	var select_blocked: bool = not bool(select_outcome.get("success", false)) \
+		and str(select_outcome.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_MULTIPLAYER_MOD_POISONING \
 		and fsm.context.selected_mode != WorldGatewayModel.GameMode.MULTIPLAYER
 
 	# 3. 模拟强行进入世界拦截
 	fsm.context.current_phase = WorldGatewayModel.GatewayPhase.WORLD_ENTRY_PERMITTED
 	fsm.context.selected_mode = WorldGatewayModel.GameMode.MULTIPLAYER
-	var enter_res := fsm.enter_world("WORLD_MP_TEST", false)
-	var enter_blocked: bool = not bool(enter_res.get("success", false)) \
-		and str(enter_res.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_MULTIPLAYER_MOD_POISONING \
+	var enter_outcome := fsm.enter_world("WORLD_MP_TEST", false)
+	var enter_blocked: bool = not bool(enter_outcome.get("success", false)) \
+		and str(enter_outcome.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_MULTIPLAYER_MOD_POISONING \
 		and fsm.context.current_phase != WorldGatewayModel.GatewayPhase.IN_WORLD
 
 	fsm.exit_to_gateway()
@@ -109,20 +111,20 @@ static func test_multiplayer_third_party_mods_blocked() -> Dictionary:
 ## TC-MSS-03: 带 MOD 单机槽位跨界渗透联机拦截 (SECURITY_ERR_SLOT_MODE_POISONING)
 static func test_slot_mode_poisoning_blocked() -> Dictionary:
 	# 1. 守卫直接亲和性拦截单机模式槽位渗透至联机
-	var direct_res := AntiBridgeGuard.validate_slot_mode_affinity(
+	var direct_outcome := AntiBridgeGuard.validate_slot_mode_affinity(
 		WorldGatewayModel.GameMode.SINGLE_PLAYER,
 		WorldGatewayModel.GameMode.MULTIPLAYER,
 		[ {"pack_id": "mod_sp_story"}]
 	)
-	var direct_blocked: bool = not bool(direct_res.get("allowed", true)) \
-		and str(direct_res.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_SLOT_MODE_POISONING
+	var direct_blocked: bool = not bool(direct_outcome.get("allowed", true)) \
+		and str(direct_outcome.get("error_code", "")) == AntiBridgeGuard.SECURITY_ERR_SLOT_MODE_POISONING
 
 	# 2. 路由解算器拦截带单机界域特征的槽位
 	var sp_slot := SaveSlotStateDTO.new()
 	sp_slot.slot_id = "SLOT_SP_MSS_01"
 	sp_slot.bound_world_id = "WORLD_DEFAULT_SP_01"
 
-	var route_res := GameModeRoutingSolver.resolve_mode_entry(
+	var route_outcome := GameModeRoutingSolver.resolve_mode_entry(
 		"ACC_MSS_ROUTER_01",
 		WorldGatewayModel.GameMode.MULTIPLAYER,
 		{},
@@ -131,8 +133,8 @@ static func test_slot_mode_poisoning_blocked() -> Dictionary:
 		"",
 		"SLOT_SP_MSS_01"
 	)
-	var solver_blocked: bool = not route_res.success \
-		and route_res.error_code == AntiBridgeGuard.SECURITY_ERR_SLOT_MODE_POISONING
+	var solver_blocked: bool = not route_outcome.success \
+		and route_outcome.error_code == AntiBridgeGuard.SECURITY_ERR_SLOT_MODE_POISONING
 
 	var passed: bool = direct_blocked and solver_blocked
 	return make_result("TC-MSS-03: 带 MOD 单机槽位跨界渗透联机拦截", passed, {
@@ -157,20 +159,20 @@ static func test_multiplayer_purge_and_fallback_to_vanilla() -> Dictionary:
 	fsm.purge_and_fallback_to_vanilla()
 	var retained := fsm.get_active_mods()
 
-	var count_ok: bool = retained.size() == 1
+	var count_passed: bool = retained.size() == 1
 	var has_official_base: bool = false
 	var has_third_party: bool = false
 	var has_spoofed_string: bool = false
 
-	for m in retained:
-		if m is Dictionary and str((m as Dictionary).get("pack_id", "")) == OFFICIAL_BASE_PACK_ID:
+	for matched_entry in retained:
+		if matched_entry is Dictionary and str((matched_entry as Dictionary).get("pack_id", "")) == OFFICIAL_BASE_PACK_ID:
 			has_official_base = true
-		elif m is Dictionary and str((m as Dictionary).get("pack_id", "")) == "third_party_addon":
+		elif matched_entry is Dictionary and str((matched_entry as Dictionary).get("pack_id", "")) == "third_party_addon":
 			has_third_party = true
-		elif m is String and (m as String) == "official_core_content":
+		elif matched_entry is String and (matched_entry as String) == "official_core_content":
 			has_spoofed_string = true
 
-	var purge_ok: bool = count_ok and has_official_base and not has_third_party and not has_spoofed_string
+	var purge_passed: bool = count_passed and has_official_base and not has_third_party and not has_spoofed_string
 
 	# 净化后符合联机安全纪律
 	var check_after := AntiBridgeGuard.validate_mod_realm_discipline(
@@ -182,9 +184,9 @@ static func test_multiplayer_purge_and_fallback_to_vanilla() -> Dictionary:
 	fsm.exit_to_gateway()
 	TestCase.unmount_mod_overlay_for_test()
 
-	var passed: bool = purge_ok and discipline_pass
+	var passed: bool = purge_passed and discipline_pass
 	return make_result("TC-MSS-04: 联机模式切入时本地 MOD 强制净化卸载与内存清理", passed, {
-		"purge_ok": purge_ok,
+		"purge_ok": purge_passed,
 		"discipline_pass": discipline_pass
 	})
 
@@ -196,36 +198,36 @@ static func test_multiplayer_official_vanilla_allowed() -> Dictionary:
 	]
 
 	# 1. 整体校验放行
-	var discipline_res := AntiBridgeGuard.validate_mod_realm_discipline(
+	var discipline_outcome := AntiBridgeGuard.validate_mod_realm_discipline(
 		WorldGatewayModel.GameMode.MULTIPLAYER,
 		vanilla_mods
 	)
-	var discipline_ok: bool = bool(discipline_res.get("allowed", false)) \
-		and str(discipline_res.get("error_code", "")).is_empty()
+	var discipline_passed: bool = bool(discipline_outcome.get("allowed", false)) \
+		and str(discipline_outcome.get("error_code", "")).is_empty()
 
 	# 2. 单项判别器断言（拒绝裸字符串伪造前缀，仅信任结构化官方签名）
 	var s1_blocked: bool = not AntiBridgeGuard.is_vanilla_pack("vanilla")
 	var s2_blocked: bool = not AntiBridgeGuard.is_vanilla_pack("official_lore")
-	var v_dict_ok: bool = AntiBridgeGuard.is_vanilla_pack({
+	var entry_mapping_passed: bool = AntiBridgeGuard.is_vanilla_pack({
 		"pack_id": "official_kalar",
 		"is_official": true,
 		"trust_tier": "OFFICIAL",
 		"pack_profile": "OFFICIAL_BASE"
 	})
-	var v_addon_blocked: bool = not AntiBridgeGuard.is_vanilla_pack({
+	var entry_addon_blocked: bool = not AntiBridgeGuard.is_vanilla_pack({
 		"pack_id": "official_spoof_addon",
 		"is_official": true,
 		"trust_tier": "COMMUNITY",
 		"pack_profile": "CONTENT_ADDON"
 	})
-	var inv_ok: bool = not AntiBridgeGuard.is_vanilla_pack("unauthorized_cheat_mod")
+	var inv_passed: bool = not AntiBridgeGuard.is_vanilla_pack("unauthorized_cheat_mod")
 
-	var classifier_ok: bool = s1_blocked and s2_blocked and v_dict_ok and v_addon_blocked and inv_ok
+	var classifier_passed: bool = s1_blocked and s2_blocked and entry_mapping_passed and entry_addon_blocked and inv_passed
 
-	var passed: bool = discipline_ok and classifier_ok
+	var passed: bool = discipline_passed and classifier_passed
 	return make_result("TC-MSS-05: 官方 Vanilla 原生包在联机模式下的安全放行", passed, {
-		"discipline_ok": discipline_ok,
-		"classifier_ok": classifier_ok
+		"discipline_ok": discipline_passed,
+		"classifier_ok": classifier_passed
 	})
 
 ## TC-MSS-06: 网关退出后模式重置与状态对称释放
@@ -246,24 +248,24 @@ static func test_gateway_exit_symmetric_cleanup() -> Dictionary:
 		and not fsm.get_active_mods().is_empty()
 
 	# 执行退出并重置会话状态
-	var exit_res := fsm.exit_to_gateway()
+	var exit_outcome := fsm.exit_to_gateway()
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
-	var exit_ok: bool = bool(exit_res.get("success", false))
+	var exit_passed: bool = bool(exit_outcome.get("success", false))
 
 	var mode_reset: bool = fsm.context.selected_mode == WorldGatewayModel.GameMode.UNSELECTED
 	var world_reset: bool = fsm.context.selected_world_id.is_empty()
 	var slot_reset: bool = fsm.context.selected_slot_id.is_empty()
-	var char_reset: bool = fsm.context.active_character_id.is_empty()
+	var character_reset: bool = fsm.context.active_character_id.is_empty()
 	var mods_cleared: bool = fsm.get_active_mods().is_empty()
 	var phase_reset: bool = fsm.context.current_phase == WorldGatewayModel.GatewayPhase.GATEWAY_ENTERED
 
-	var passed: bool = before_reset and exit_ok and mode_reset and world_reset \
-		and slot_reset and char_reset and mods_cleared and phase_reset
+	var passed: bool = before_reset and exit_passed and mode_reset and world_reset \
+		and slot_reset and character_reset and mods_cleared and phase_reset
 
 	return make_result("TC-MSS-06: 网关退出后模式重置与状态对称释放", passed, {
 		"before_reset": before_reset,
-		"exit_ok": exit_ok,
+		"exit_ok": exit_passed,
 		"mode_reset": mode_reset,
 		"mods_cleared": mods_cleared,
 		"phase_reset": phase_reset
@@ -290,7 +292,7 @@ static func test_switch_clean_purge_and_realm_fail_rollback() -> Dictionary:
 
 	# 2. 不传 custom_mods 的纯模式切换应自动清理本地 SP 扩展并清零显性选包
 	var clean_switch := fsm.switch_gateway_mode(WorldGatewayModel.GameMode.MULTIPLAYER, {}, [])
-	var clean_switch_ok: bool = bool(clean_switch.get("success", false)) \
+	var clean_switch_passed: bool = bool(clean_switch.get("success", false)) \
 		and fsm.context.selected_mode == WorldGatewayModel.GameMode.MULTIPLAYER \
 		and fsm.get_active_mods().size() <= 1 \
 		and not bool(fsm.get("_has_explicit_mod_selection")) \
@@ -300,7 +302,7 @@ static func test_switch_clean_purge_and_realm_fail_rollback() -> Dictionary:
 	var fail_verify := fsm.verify_and_reconcile_realm_manifest([
 		{"pack_id": "official_kalar", "version": "9.9.9", "content_sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
 	])
-	var fail_cleared_ok: bool = not bool(fail_verify.get("success", true)) \
+	var fail_cleared_passed: bool = not bool(fail_verify.get("success", true)) \
 		and fsm.get_active_mods().is_empty() \
 		and fsm.adapted_mod_manifest.is_empty()
 
@@ -313,10 +315,10 @@ static func test_switch_clean_purge_and_realm_fail_rollback() -> Dictionary:
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 
-	var passed: bool = poison_blocked and clean_switch_ok and fail_cleared_ok and exit_selection_cleared
+	var passed: bool = poison_blocked and clean_switch_passed and fail_cleared_passed and exit_selection_cleared
 	return make_result("TC-MSS-07: 切联机净场清理、传毒拦截、验签回滚与退出选包清零", passed, {
 		"poison_blocked": poison_blocked,
-		"clean_switch_ok": clean_switch_ok,
-		"fail_cleared_ok": fail_cleared_ok,
+		"clean_switch_ok": clean_switch_passed,
+		"fail_cleared_ok": fail_cleared_passed,
 		"exit_selection_cleared": exit_selection_cleared
 	})

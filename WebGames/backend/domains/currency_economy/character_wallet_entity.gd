@@ -2,8 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/currency_economy/character_wallet_entity.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/currency.json | 信号: EventBus 领域广播
-# 职责说明: 铜/银/金/白金换算比率、物理负重约束与战略能源魔单晶本位。 换算比率与单币质量由 config/currency.json 驱动，代码零硬编码。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/currency.json | 信号: EventBus 领域广播
+# 职责说明: 铜/银/金/白金换算比率、物理负重约束与战略能源魔单晶本位。 换算比率与单币质量由 config/currency.json 驱动，全配置驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -16,6 +17,12 @@ const COIN_GOLD: String = "gold"
 const COIN_PLATINUM: String = "platinum"
 const COIN_MONOCRYSTAL: String = "monocrystal"
 const COIN_MANA_MONOCRYSTALS: String = "mana_monocrystals"
+const DEFAULT_RATE_COPPER: int = 1
+const DEFAULT_RATE_SILVER: int = 100
+const DEFAULT_RATE_GOLD: int = 10000
+const DEFAULT_RATE_PLATINUM: int = 1000000
+const DEFAULT_COIN_MASS_KG: float = 0.010
+const DEFAULT_MAX_DEBT_COPPER: int = 1000000000
 
 ## 合法币种字段（apply_delta 的键域；新增币种时在此登记）
 const CURRENCY_FIELDS: Array[String] = [COIN_COPPER, COIN_SILVER, COIN_GOLD, COIN_PLATINUM, COIN_MANA_MONOCRYSTALS]
@@ -28,42 +35,45 @@ var mana_monocrystals: int = 0 # 战略能源高阶本位货币
 
 ## CurrencyConfigCache：货币汇率与质量配置缓存
 class CurrencyConfigCache extends RefCounted:
-	var rate_copper: int = 1
-	var rate_silver: int = 100
-	var rate_gold: int = 10000
-	var rate_platinum: int = 1000000
+	var rate_copper: int = CharacterWalletEntity.DEFAULT_RATE_COPPER
+	var rate_silver: int = CharacterWalletEntity.DEFAULT_RATE_SILVER
+	var rate_gold: int = CharacterWalletEntity.DEFAULT_RATE_GOLD
+	var rate_platinum: int = CharacterWalletEntity.DEFAULT_RATE_PLATINUM
 	var rates_map: Dictionary = {}
-	var mass_copper: float = 0.010
-	var mass_silver: float = 0.010
-	var mass_gold: float = 0.010
-	var mass_platinum: float = 0.010
-	var mass_monocrystal: float = 0.010
+	var mass_copper: float = CharacterWalletEntity.DEFAULT_COIN_MASS_KG
+	var mass_silver: float = CharacterWalletEntity.DEFAULT_COIN_MASS_KG
+	var mass_gold: float = CharacterWalletEntity.DEFAULT_COIN_MASS_KG
+	var mass_platinum: float = CharacterWalletEntity.DEFAULT_COIN_MASS_KG
+	var mass_monocrystal: float = CharacterWalletEntity.DEFAULT_COIN_MASS_KG
 	var masses_map: Dictionary = {}
-	var max_debt_copper: int = 1000000000
+	var max_debt_copper: int = CharacterWalletEntity.DEFAULT_MAX_DEBT_COPPER
 
 static var _currency_cache: CurrencyConfigCache = null
 static var _currency_config_version: int = -1
 
+## 按配置重载版本号懒刷新货币汇率、单币质量与负债上限缓存
 static func _ensure_currency_cache() -> CurrencyConfigCache:
+	# 1. 版本号命中时直接复用静态缓存
 	var config_version: int = GameConfig.config_reload_version()
 	if _currency_cache != null and _currency_config_version == config_version:
 		return _currency_cache
+	# 2. 装载四阶币种折算比率与单币质量表
 	var cache := CurrencyConfigCache.new()
-	cache.rate_copper = maxi(0, GameConfig.get_int("domains.currency", "rates/copper", 1))
-	cache.rate_silver = maxi(0, GameConfig.get_int("domains.currency", "rates/silver", 1))
-	cache.rate_gold = maxi(0, GameConfig.get_int("domains.currency", "rates/gold", 1))
-	cache.rate_platinum = maxi(0, GameConfig.get_int("domains.currency", "rates/platinum", 1))
+	cache.rate_copper = maxi(0, GameConfig.get_int(GameConfigTables.DOMAINS_CURRENCY, "rates/copper", DEFAULT_RATE_COPPER))
+	cache.rate_silver = maxi(0, GameConfig.get_int(GameConfigTables.DOMAINS_CURRENCY, "rates/silver", DEFAULT_RATE_COPPER))
+	cache.rate_gold = maxi(0, GameConfig.get_int(GameConfigTables.DOMAINS_CURRENCY, "rates/gold", DEFAULT_RATE_COPPER))
+	cache.rate_platinum = maxi(0, GameConfig.get_int(GameConfigTables.DOMAINS_CURRENCY, "rates/platinum", DEFAULT_RATE_COPPER))
 	cache.rates_map = {
 		COIN_COPPER: cache.rate_copper,
 		COIN_SILVER: cache.rate_silver,
 		COIN_GOLD: cache.rate_gold,
 		COIN_PLATINUM: cache.rate_platinum
 	}
-	cache.mass_copper = GameConfig.get_float("domains.currency", "coin_mass_kg/copper", 0.010)
-	cache.mass_silver = GameConfig.get_float("domains.currency", "coin_mass_kg/silver", 0.010)
-	cache.mass_gold = GameConfig.get_float("domains.currency", "coin_mass_kg/gold", 0.010)
-	cache.mass_platinum = GameConfig.get_float("domains.currency", "coin_mass_kg/platinum", 0.010)
-	cache.mass_monocrystal = GameConfig.get_float("domains.currency", "coin_mass_kg/monocrystal", 0.010)
+	cache.mass_copper = GameConfig.get_float(GameConfigTables.DOMAINS_CURRENCY, "coin_mass_kg/copper", DEFAULT_COIN_MASS_KG)
+	cache.mass_silver = GameConfig.get_float(GameConfigTables.DOMAINS_CURRENCY, "coin_mass_kg/silver", DEFAULT_COIN_MASS_KG)
+	cache.mass_gold = GameConfig.get_float(GameConfigTables.DOMAINS_CURRENCY, "coin_mass_kg/gold", DEFAULT_COIN_MASS_KG)
+	cache.mass_platinum = GameConfig.get_float(GameConfigTables.DOMAINS_CURRENCY, "coin_mass_kg/platinum", DEFAULT_COIN_MASS_KG)
+	cache.mass_monocrystal = GameConfig.get_float(GameConfigTables.DOMAINS_CURRENCY, "coin_mass_kg/monocrystal", DEFAULT_COIN_MASS_KG)
 	cache.masses_map = {
 		COIN_COPPER: cache.mass_copper,
 		COIN_SILVER: cache.mass_silver,
@@ -71,7 +81,8 @@ static func _ensure_currency_cache() -> CurrencyConfigCache:
 		COIN_PLATINUM: cache.mass_platinum,
 		COIN_MONOCRYSTAL: cache.mass_monocrystal
 	}
-	cache.max_debt_copper = maxi(0, GameConfig.get_int("domains.currency", "debt/max_debt_copper", 1000000000))
+	# 3. 写入负债上限并提交缓存版本锚点
+	cache.max_debt_copper = maxi(0, GameConfig.get_int(GameConfigTables.DOMAINS_CURRENCY, "debt/max_debt_copper", DEFAULT_MAX_DEBT_COPPER))
 	_currency_cache = cache
 	_currency_config_version = config_version
 	return cache
@@ -125,12 +136,9 @@ func incur_debt(debt_copper: int) -> Dictionary:
 # ==============================================================================
 
 ## 多币种增减统一入口：键 ∈ CURRENCY_FIELDS，值为整数增量（负数即扣减）。
+## 普通奖励只允许非负增量；扣款/追缴必须明确声明 can_allow_signed = true。
 ## 纯账本操作：不发事件、不做余额校验——带领域前置判定的定向扣减由调用方
 ## 先行检定后调用；需要「总额折算 + 阶梯扣除」语义时使用 try_spend。
-func apply_delta(delta: Dictionary) -> Dictionary:
-	return apply_transaction(delta, false)
-
-## 统一钱包提交边界。普通奖励只允许非负增量；扣款/追缴必须明确声明 signed。
 func apply_transaction(delta: Dictionary, can_allow_signed: bool = false) -> Dictionary:
 	if delta == null:
 		return {"success": false, "error_code": "INVALID_DELTA"}
@@ -209,12 +217,14 @@ func from_dictionary(values: Dictionary) -> void:
 ## 注意与「单/双币种定向扣减」的语义差异：本方法按折算总额扣，银不够金来凑；
 ## 想要保持「只看指定币种字段」的判定请继续使用显式字段操作。
 func try_spend(cost_copper: int) -> bool:
+	# 1. 校验正消费额与折算总额是否足额
 	if cost_copper <= 0:
 		return false
 	var total_copper_value := get_total_copper_value()
 	if total_copper_value < cost_copper:
 		return false
 
+	# 2. 优先扣除铜币，不足部分按银→金→白金阶梯拆零找零
 	var remaining_to_deduct := cost_copper
 
 	var deduct_copper: int = min(copper, remaining_to_deduct)
@@ -252,15 +262,10 @@ func _deduct_ladder(metal: String, remaining_to_deduct: int) -> int:
 # 配置读取
 # ==============================================================================
 
+## 查询指定金属币种的铜币折算比率（命中缓存或回退配置读取）
 func _rate(metal: String) -> int:
-	# L3：折算率非负下限（Inv-VD-2）——键缺失/写 0 时 0 折算，防负数错乘放大债务
+	# 折算率非负下限（Inv-VD-2）：键缺失或配置 <= 0 时按 0 折算，防止负数错乘放大债务
 	var cache := _ensure_currency_cache()
 	if cache.rates_map.has(metal):
 		return int(cache.rates_map[metal])
 	return maxi(0, GameConfig.get_int("domains.currency", "rates/" + metal, 1))
-
-func _mass_kg(metal: String) -> float:
-	var cache := _ensure_currency_cache()
-	if cache.masses_map.has(metal):
-		return float(cache.masses_map[metal])
-	return GameConfig.get_float("domains.currency", "coin_mass_kg/" + metal, 0.010)

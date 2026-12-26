@@ -132,9 +132,6 @@ export function calculateLoopAllocationPressure(
     return Math.round(penalty * SCORE_ROUNDING) / SCORE_ROUNDING;
 }
 
-/** Compatibility alias for hot-loop allocation pressure */
-export const calculateHotLoopAllocationPressure = calculateLoopAllocationPressure;
-
 /**
  * Measure hook configuration decoupling ratio.
  *

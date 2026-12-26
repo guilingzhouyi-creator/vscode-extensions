@@ -45,7 +45,7 @@ const cacheDir = path.join(root, 'reports');
 mkdirSync(cacheDir, { recursive: true });
 const eslintCacheFile = path.join(cacheDir, '.eslintcache');
 
-const result = await run([process.execPath, eslintBin, 'src', 'scripts', '--ext', 'ts', '-f', 'json', '--cache', '--cache-location', eslintCacheFile], {
+const result = await run([process.execPath, eslintBin, 'src', 'scripts', 'test', '--ext', 'ts', '-f', 'json', '--cache', '--cache-location', eslintCacheFile], {
     cwd: root,
     timeoutMs: 120000,
 });

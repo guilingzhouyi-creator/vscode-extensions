@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/version_governance/version_state_machine.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/version_governance.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/version_governance.json | 信号: EventBus 领域广播
 # 职责说明: 严格管控版本从发现、分群、推送、授权、下载、校验、本地存储、激活到运行的 9 大单向状态及 4 大异常状态跃迁
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
@@ -31,7 +32,7 @@ enum State {
 var current_state: int = State.DISCOVERED
 var current_version: String = "1.0.0"
 
-## 状态跃迁控制 (非法跃迁直接告警阻断；经 ErrorReporter 统一通道，不依赖旧版 EventBus)
+## 状态跃迁控制：非法跃迁经 ErrorReporter 通道输出告警并阻断
 func transition_to(new_state: int) -> bool:
 	if _is_valid_transition(current_state, new_state):
 		current_state = new_state
@@ -40,9 +41,13 @@ func transition_to(new_state: int) -> bool:
 		"current_state": current_state,
 		"target_state": new_state,
 		"version": current_version
-	}, "【VersionStateMachine】非法状态跃迁：无法从 %d 跃迁至 %d" % [current_state, new_state])
+	}, GameConfig.resolve_i18n_text("protocol.governance.illegal_state_transition", {
+		"from_state": current_state,
+		"to_state": new_state
+	}))
 	return false
 
+## 校验版本补丁包状态跃迁是否符合正向前进与受控恢复规则
 func _is_valid_transition(from_state: int, to_state: int) -> bool:
 	# 异常状态允许从任何在途状态跃迁入
 	if to_state in [State.FAILED, State.REJECTED, State.REVOKED, State.ROLLED_BACK]:

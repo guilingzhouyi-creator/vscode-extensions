@@ -26,6 +26,8 @@ import type {
     Severity,
 } from '../core/types';
 import {
+    LINE_FLAG_BLANK,
+    LINE_FLAG_COMMENT_ONLY,
     maskSourceText,
     getLanguageIdFromPath,
     maskPresetForLanguage,
@@ -193,7 +195,7 @@ export class DeclarativeModernAnalyzer implements Analyzer {
             maskedLines: masked,
             issues,
             options: context.options,
-            lineFlags: context.lineFlags,
+            lineFlags: canReuseContextMask ? context.lineFlags : undefined,
         });
 
         if (this.config.multiLineScanner) {
@@ -229,6 +231,10 @@ export class DeclarativeModernAnalyzer implements Analyzer {
         };
 
         for (let lineIndex = 0; lineIndex < totalLines; lineIndex++) {
+            const flag = lineFlags ? lineFlags[lineIndex] : undefined;
+            if (flag !== undefined && (flag & (LINE_FLAG_BLANK | LINE_FLAG_COMMENT_ONLY)) !== 0) {
+                continue;
+            }
             const rawLine = rawLines[lineIndex];
             const maskedLine = maskedLines[lineIndex];
             const trimmed = maskedLine.trim();
@@ -243,11 +249,7 @@ export class DeclarativeModernAnalyzer implements Analyzer {
             mutableCtx.trimmed = trimmed;
             mutableCtx.maskedLine = maskedLine;
 
-            this.evaluateRulesOnLine(
-                mutableCtx,
-                issues,
-                lineFlags ? lineFlags[lineIndex] : undefined,
-            );
+            this.evaluateRulesOnLine(mutableCtx, issues, flag);
         }
     }
 

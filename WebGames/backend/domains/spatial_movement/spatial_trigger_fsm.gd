@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/spatial_movement/spatial_trigger_fsm.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/spatial_movement.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/spatial_movement.json | 信号: EventBus 领域广播
 # 职责说明: 判定圆形半径与 AABB 矩形空间触发器进出事件 (ENTER/INSIDE/EXIT)
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -22,6 +23,7 @@ static var _pool_acquire_callback: Callable = Callable()
 static var _pool_release_callback: Callable = Callable()
 static var _local_trigger_pool: Array = []
 
+## 按配置热重载版本读取并缓存空间触发器默认半径
 static func _get_cached_default_radius() -> float:
 	var config_version: int = GameConfig.config_reload_version()
 	if _radius_config_version != config_version:
@@ -36,6 +38,7 @@ static func bind_trigger_pool_backend(ensure_callback: Callable, acquire_callbac
 	_pool_release_callback = release_callback
 	_is_trigger_pools_bound = false
 
+## 确保空间触发区域对象池已完成注册初始化
 static func _ensure_trigger_pool() -> void:
 	if _is_trigger_pools_bound:
 		return

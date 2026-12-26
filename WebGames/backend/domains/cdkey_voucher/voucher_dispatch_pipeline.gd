@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 经济、交易与物流集群 (Economy & Trade))
 # 文件路径: res://backend/domains/cdkey_voucher/voucher_dispatch_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/cdkey_voucher.json | 信号: EventBus 领域广播
-# 职责说明: 执行兑换结算，将货币与道具统一打包为邮件附件经邮件系统发放（唯一规范路径）； 道具发放走物品注册表三元组（template_id 必填为已登记 canonical_id， 未登记模板严格计入失败，不造临时物件）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/cdkey_voucher.json | 信号: EventBus 领域广播
+# 职责说明: 执行兑换结算，将货币与道具统一打包为邮件附件经邮件系统发放（唯一规范路径）； 道具发放走物品注册表三元组（template_id 必填为已登记 canonical_id，
+# 未登记模板严格计入失败，不造临时物件）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -59,14 +61,21 @@ static func dispatch_rewards_via_mail(
 	}
 
 # ==============================================================================
-# 配置读取（默认回退显示名由 config/narratives/cdkey_voucher.json 驱动）
+# 配置读取（提示文案由 config/narratives/cdkey_voucher.json 驱动）
 # ==============================================================================
 
-static func _default_item_name() -> String:
-	return GameConfig.get_string("narratives.cdkey_voucher", "item_dispatch_fallback_name", "物品")
-
+## 读取兑换奖励邮件标题（narratives cdkey_voucher 域）
 static func _mail_title() -> String:
-	return GameConfig.get_string("narratives.cdkey_voucher", "mail_title", "兑换码礼包")
+	return GameConfig.get_string(
+		GameConfigTables.NARRATIVES_CDKEY_VOUCHER,
+		"mail_title",
+		GameConfig.resolve_i18n_text("narratives.cdkey_voucher.mail_title")
+	)
 
+## 读取兑换奖励邮件正文（narratives cdkey_voucher 域）
 static func _mail_body() -> String:
-	return GameConfig.get_string("narratives.cdkey_voucher", "mail_body", "您的兑换码礼包已送达，请查收附件奖励。")
+	return GameConfig.get_string(
+		GameConfigTables.NARRATIVES_CDKEY_VOUCHER,
+		"mail_body",
+		GameConfig.resolve_i18n_text("narratives.cdkey_voucher.mail_body")
+	)

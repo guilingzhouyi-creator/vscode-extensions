@@ -13,6 +13,13 @@ class_name CombatView
 extends BaseScreen
 
 const SubpanelsClass = preload("res://frontend/views/combat_view/combat_subpanels.gd")
+const LOG_CHANNEL_SYSTEM: String = "SYSTEM"
+const ZERO_FLOAT: float = 0.0
+const MIN_STAT_MAX: float = 1.0
+const DEFAULT_PLAYER_HP: float = 100.0
+const DEFAULT_PLAYER_MP: float = 50.0
+const DEFAULT_PLAYER_AP: float = 10.0
+const DEFAULT_PART_MAX_HP: float = 100.0
 
 var _subpanels: Variant = null
 func _get_subpanels():
@@ -90,20 +97,20 @@ var boss_max_hp: float = 0.0
 var boss_parts: Array = []
 
 var player_name: String = ""
-var stat_hp_current: float = 100.0
-var stat_hp_max: float = 100.0
-var stat_mp_current: float = 50.0
-var stat_mp_max: float = 50.0
-var stat_ap_current: float = 10.0
-var stat_ap_max: float = 10.0
+var stat_hp_current: float = DEFAULT_PLAYER_HP
+var stat_hp_max: float = DEFAULT_PLAYER_HP
+var stat_mp_current: float = DEFAULT_PLAYER_MP
+var stat_mp_max: float = DEFAULT_PLAYER_MP
+var stat_ap_current: float = DEFAULT_PLAYER_AP
+var stat_ap_max: float = DEFAULT_PLAYER_AP
 
 var skill_slots: Array = [
-	{"slot": 1, "skill_id": "SKILL_SLASH", "cd_remain": 0.0},
-	{"slot": 2, "skill_id": "SKILL_FIREBALL", "cd_remain": 0.0},
+	{"slot": 1, "skill_id": "SKILL_SLASH", "cd_remain": ZERO_FLOAT},
+	{"slot": 2, "skill_id": "SKILL_FIREBALL", "cd_remain": ZERO_FLOAT},
 	{"slot": 3, "skill_id": "SKILL_ICE_LANCE", "cd_remain": 2.0},
-	{"slot": 4, "skill_id": "SKILL_HEAL", "cd_remain": 0.0},
+	{"slot": 4, "skill_id": "SKILL_HEAL", "cd_remain": ZERO_FLOAT},
 	{"slot": 5, "skill_id": "SKILL_BARRIER", "cd_remain": 5.0},
-	{"slot": 6, "skill_id": "", "cd_remain": 0.0},
+	{"slot": 6, "skill_id": "", "cd_remain": ZERO_FLOAT},
 ]
 
 var is_victory: bool = false
@@ -111,7 +118,7 @@ var reward_gold: int = 0
 var reward_exp: int = 0
 var reward_items: Array = []
 var mvp_player_name: String = ""
-var battle_duration_sec: float = 0.0
+var battle_duration_sec: float = ZERO_FLOAT
 
 # ==============================================================================
 # 生命周期
@@ -125,21 +132,21 @@ func _ready() -> void:
 	if not initial_combat_snapshot.is_empty():
 		apply_snapshot(initial_combat_snapshot)
 	else:
-		append_battle_log("SYSTEM", UIIntermediary.text("ui.fe04.log.battle_start"))
+		append_battle_log(LOG_CHANNEL_SYSTEM, UIIntermediary.text("ui.fe04.log.battle_start"))
 	ServiceLocator.get_instance().combat().get_combat_snapshot_async("ACTIVE_ENCOUNTER", func(combat_reply: Dictionary) -> void:
 		if not bool(combat_reply.get("success", false)) or combat_reply.is_empty():
 			return
 		apply_snapshot({
 			"boss_name": str(combat_reply.get("boss_name", UIIntermediary.text("ui.fe04.boss.name"))),
-			"boss_hp": float(combat_reply.get("boss_hp", 0.0)),
-			"boss_max_hp": maxf(1.0, float(combat_reply.get("boss_max_hp", 1.0))),
+			"boss_hp": float(combat_reply.get("boss_hp", ZERO_FLOAT)),
+			"boss_max_hp": maxf(MIN_STAT_MAX, float(combat_reply.get("boss_max_hp", MIN_STAT_MAX))),
 			"boss_parts": combat_reply.get("boss_parts", []) if combat_reply.get("boss_parts") is Array else [],
 			"player_hp_current": float(combat_reply.get("player_hp", stat_hp_current)),
-			"player_hp_max": maxf(1.0, float(combat_reply.get("player_max_hp", stat_hp_max))),
+			"player_hp_max": maxf(MIN_STAT_MAX, float(combat_reply.get("player_max_hp", stat_hp_max))),
 			"player_mp_current": float(combat_reply.get("player_mp", stat_mp_current)),
-			"player_mp_max": maxf(1.0, float(combat_reply.get("player_max_mp", stat_mp_max))),
+			"player_mp_max": maxf(MIN_STAT_MAX, float(combat_reply.get("player_max_mp", stat_mp_max))),
 			"player_ap_current": float(combat_reply.get("player_ap", stat_ap_current)),
-			"player_ap_max": maxf(1.0, float(combat_reply.get("player_max_ap", stat_ap_max))),
+			"player_ap_max": maxf(MIN_STAT_MAX, float(combat_reply.get("player_max_ap", stat_ap_max))),
 		})
 	)
 	_refresh_boss_bar()
@@ -273,7 +280,17 @@ func spawn_floating_damage(world_position: Vector2, damage_amount: float, is_cri
 
 func _on_settlement_back_pressed() -> void:
 	_get_subpanels().hide_settlement()
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe04.log.settlement_closed"))
+	append_battle_log(LOG_CHANNEL_SYSTEM, UIIntermediary.text("ui.fe04.log.settlement_closed"))
+
+## 路由至全屏战斗/死亡结算视图页（透传权威结算或惩罚快照）
+func open_result_settlement_screen(outcome_type: String = ResultSettlementSnapshot.OUTCOME_VICTORY) -> Control:
+	AppLifecycleFSM.get_instance().transition_to(AppLifecycleFSM.AppState.RESULT)
+	return NavManager.get_instance().push_screen("result_settlement", {
+		"outcome_type": outcome_type,
+		"reward_gold": reward_gold,
+		"reward_items": reward_items,
+		"mvp": mvp_player_name
+	})
 
 ## 更新底部玩家生命、魔力与行动点状态栏
 func update_player_status(health_points: float, health_max: float, mana_points: float, mana_max: float, action_points: float, action_max: float) -> void:
@@ -310,14 +327,14 @@ func _apply_boss_snapshot() -> void:
 			var localized_part_name := UIIntermediary.text(raw_part_name) if raw_part_name.begins_with("ui.") else raw_part_name
 			localized_parts.append({
 				"part_name": localized_part_name,
-				"hp": float(part_entry.get("hp", 0.0)),
-				"max_hp": float(part_entry.get("max_hp", 100.0)),
+				"hp": float(part_entry.get("hp", ZERO_FLOAT)),
+				"max_hp": float(part_entry.get("max_hp", DEFAULT_PART_MAX_HP)),
 				"is_broken": bool(part_entry.get("is_broken", false)),
 			})
 	_combat_view_model.update_from_snapshot({
 		"boss_name": localized_boss_name,
-		"boss_hp": float(snapshot.get("boss_hp", 0.0)),
-		"boss_max_hp": float(snapshot.get("boss_max_hp", 1.0)),
+		"boss_hp": float(snapshot.get("boss_hp", ZERO_FLOAT)),
+		"boss_max_hp": float(snapshot.get("boss_max_hp", MIN_STAT_MAX)),
 		"boss_parts": localized_parts,
 	})
 	boss_name = _combat_view_model.boss_name
@@ -340,19 +357,19 @@ func _apply_battle_logs_snapshot() -> void:
 			format_arguments["skill"] = UIIntermediary.text(str(log_item.get("skill_key", "")))
 		if log_item.has("seconds"):
 			format_arguments["seconds"] = str(log_item.get("seconds", ""))
-		append_battle_log(str(log_item.get("channel", "SYSTEM")), UIIntermediary.text(message_key, format_arguments))
+		append_battle_log(str(log_item.get("channel", LOG_CHANNEL_SYSTEM)), UIIntermediary.text(message_key, format_arguments))
 
 func _render_from_snapshot() -> void:
 	_apply_boss_snapshot()
 	_apply_battle_logs_snapshot()
 	if snapshot.has("player_hp_current") or snapshot.has("player_hp_max"):
 		update_player_status(
-			float(snapshot.get("player_hp_current", 0.0)),
-			float(snapshot.get("player_hp_max", 1.0)),
-			float(snapshot.get("player_mp_current", 0.0)),
-			float(snapshot.get("player_mp_max", 1.0)),
-			float(snapshot.get("player_ap_current", 0.0)),
-			float(snapshot.get("player_ap_max", 1.0)))
+			float(snapshot.get("player_hp_current", ZERO_FLOAT)),
+			float(snapshot.get("player_hp_max", MIN_STAT_MAX)),
+			float(snapshot.get("player_mp_current", ZERO_FLOAT)),
+			float(snapshot.get("player_mp_max", MIN_STAT_MAX)),
+			float(snapshot.get("player_ap_current", ZERO_FLOAT)),
+			float(snapshot.get("player_ap_max", MIN_STAT_MAX)))
 	if snapshot.has("settlement"):
 		var settlement_payload: Dictionary = snapshot.get("settlement", {})
 		is_victory = bool(settlement_payload.get("victory", false))
@@ -361,5 +378,5 @@ func _render_from_snapshot() -> void:
 		mvp_player_name = str(settlement_payload.get("mvp", ""))
 
 func _on_back_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe04.log.back_view"))
+	append_battle_log(LOG_CHANNEL_SYSTEM, UIIntermediary.text("ui.fe04.log.back_view"))
 	self.back()

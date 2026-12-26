@@ -15,6 +15,8 @@
 //!     an annotated tag can legitimately peel to a value that would otherwise be confused with
 //!     absence.
 
+use std::collections::BTreeMap;
+
 use fg_core::models::Oid;
 
 use crate::codec::{FieldReader, FieldWriter};
@@ -30,6 +32,9 @@ const PEELED_ABSENT: u8 = 0;
 /// Presence marker for a present peeled target.
 const PEELED_PRESENT: u8 = 1;
 
+/// Trailing optional subtable magic storing non-`HEAD` symbolic references natively inside `REFS`.
+const SYMR_MAGIC: [u8; 4] = *b"SYMR";
+
 /// One reference entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefRecord {
@@ -41,10 +46,11 @@ pub struct RefRecord {
     pub peeled: Option<Oid>,
 }
 
-/// Ordered reference table with binary-search lookup.
+/// Ordered reference table with binary-search lookup and native symbolic-ref storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefsSection {
     records: Vec<RefRecord>,
+    symrefs: BTreeMap<String, String>,
 }
 
 impl RefsSection {
@@ -52,30 +58,65 @@ impl RefsSection {
     pub const fn new() -> Self {
         Self {
             records: Vec::new(),
+            symrefs: BTreeMap::new(),
         }
     }
 
-    /// Returns the number of references.
+    /// Returns the number of direct and symbolic references.
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.records.len().saturating_add(self.symrefs.len())
     }
 
     /// Reports whether the table holds no references.
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
+        self.records.is_empty() && self.symrefs.is_empty()
     }
 
-    /// Returns the records in ascending name order.
+    /// Returns the direct reference records in ascending name order.
     pub fn records(&self) -> &[RefRecord] {
         &self.records
     }
 
-    /// Inserts or replaces a reference, preserving ascending order.
+    /// Returns non-`HEAD` symbolic references (`name -> target`) stored inside `REFS`.
+    pub const fn symrefs(&self) -> &BTreeMap<String, String> {
+        &self.symrefs
+    }
+
+    /// Looks up the target of a non-`HEAD` symbolic reference by exact name.
+    pub fn get_symbolic(&self, name: &str) -> Option<&str> {
+        self.symrefs.get(name).map(String::as_str)
+    }
+
+    /// Inserts or replaces a non-`HEAD` symbolic reference, removing any direct ref with the same name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeError::CountExceeded`] when the combined table exceeds [`MAX_RECORD_COUNT`].
+    pub fn upsert_symbolic(&mut self, name: String, target: String) -> NativeResult<()> {
+        self.remove(&name);
+        if !self.symrefs.contains_key(&name) && self.len() >= MAX_RECORD_COUNT {
+            return Err(NativeError::CountExceeded {
+                field: "refs",
+                declared: self.len() + 1,
+                ceiling: MAX_RECORD_COUNT,
+            });
+        }
+        self.symrefs.insert(name, target);
+        Ok(())
+    }
+
+    /// Removes a symbolic reference by exact name, returning its previous target if present.
+    pub fn remove_symbolic(&mut self, name: &str) -> Option<String> {
+        self.symrefs.remove(name)
+    }
+
+    /// Inserts or replaces a direct reference, preserving ascending order and clearing any symref alias.
     ///
     /// # Errors
     ///
     /// Returns [`NativeError::CountExceeded`] when the table is already at the record ceiling.
     pub fn upsert(&mut self, record: RefRecord) -> NativeResult<()> {
+        self.symrefs.remove(&record.name);
         match self
             .records
             .binary_search_by(|existing| existing.name.cmp(&record.name))
@@ -85,10 +126,10 @@ impl RefsSection {
                 Ok(())
             }
             Err(position) => {
-                if self.records.len() >= MAX_RECORD_COUNT {
+                if self.len() >= MAX_RECORD_COUNT {
                     return Err(NativeError::CountExceeded {
                         field: "refs",
-                        declared: self.records.len() + 1,
+                        declared: self.len() + 1,
                         ceiling: MAX_RECORD_COUNT,
                     });
                 }
@@ -104,6 +145,14 @@ impl RefsSection {
             .binary_search_by(|existing| existing.name.as_str().cmp(name))
             .ok()
             .map(|position| &self.records[position])
+    }
+
+    /// Removes a reference by exact name, returning the removed record if present.
+    pub fn remove(&mut self, name: &str) -> Option<RefRecord> {
+        self.records
+            .binary_search_by(|existing| existing.name.as_str().cmp(name))
+            .ok()
+            .map(|position| self.records.remove(position))
     }
 
     /// Serializes the section payload.
@@ -123,18 +172,46 @@ impl RefsSection {
             });
         }
 
-        let mut writer = FieldWriter::with_capacity(4 + self.records.len() * 48);
-        writer.write_u32(self.records.len() as u32);
+        let record_count =
+            u32::try_from(self.records.len()).map_err(|_| NativeError::CountExceeded {
+                field: "refs",
+                declared: self.records.len(),
+                ceiling: MAX_RECORD_COUNT,
+            })?;
+        let mut writer = FieldWriter::with_capacity(
+            4 + self.records.len() * 48
+                + if self.symrefs.is_empty() {
+                    0
+                } else {
+                    8 + self.symrefs.len() * 48
+                },
+        );
+        writer.write_u32(record_count);
 
         for record in &self.records {
             writer.write_string("ref_name", &record.name)?;
-            writer.write_oid(&record.oid);
+            writer.write_oid(&record.oid)?;
             match &record.peeled {
                 Some(peeled) => {
                     writer.write_u8(PEELED_PRESENT);
-                    writer.write_oid(peeled);
+                    writer.write_oid(peeled)?;
                 }
                 None => writer.write_u8(PEELED_ABSENT),
+            }
+        }
+
+        if !self.symrefs.is_empty() {
+            let sym_count =
+                u32::try_from(self.symrefs.len()).map_err(|_| NativeError::CountExceeded {
+                    field: "refs",
+                    declared: self.len(),
+                    ceiling: MAX_RECORD_COUNT,
+                })?;
+            writer.write_bytes(&SYMR_MAGIC);
+            writer.write_u32(sym_count);
+            for (name, target) in &self.symrefs {
+                writer.write_string("symref_name", name)?;
+                writer.write_string("symref_target", target)?;
             }
         }
 
@@ -190,8 +267,38 @@ impl RefsSection {
             records.push(RefRecord { name, oid, peeled });
         }
 
+        let mut symrefs = BTreeMap::new();
+        if reader.remaining() >= 4
+            && payload.get(reader.offset()..reader.offset() + 4) == Some(SYMR_MAGIC.as_slice())
+        {
+            let _ = reader.take("symr_magic", 4)?;
+            let sym_count = reader.read_u32("symref_count")? as usize;
+            if declared.saturating_add(sym_count) > MAX_RECORD_COUNT {
+                return Err(NativeError::CountExceeded {
+                    field: "refs",
+                    declared: declared.saturating_add(sym_count),
+                    ceiling: MAX_RECORD_COUNT,
+                });
+            }
+            let mut prev_sym: Option<String> = None;
+            for _ in 0..sym_count {
+                let sym_name = reader.read_string("symref_name")?;
+                if let Some(ref prev) = prev_sym {
+                    if prev.as_str() >= sym_name.as_str() {
+                        return Err(NativeError::SectionTableUnsorted {
+                            tag: SECTION_TAG,
+                            previous: leak_tag(&sym_name),
+                        });
+                    }
+                }
+                let sym_target = reader.read_string("symref_target")?;
+                prev_sym = Some(sym_name.clone());
+                symrefs.insert(sym_name, sym_target);
+            }
+        }
+
         reader.expect_exhausted(SECTION_TAG)?;
-        Ok(Self { records })
+        Ok(Self { records, symrefs })
     }
 }
 
@@ -330,12 +437,12 @@ mod tests {
         writer
             .write_string("ref_name", "refs/heads/z")
             .expect("write");
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(0);
         writer
             .write_string("ref_name", "refs/heads/a")
             .expect("write");
-        writer.write_oid(&oid_from(0x02));
+        writer.write_oid(&oid_from(0x02)).expect("write oid");
         writer.write_u8(0);
         let payload = writer.finish();
 
@@ -354,7 +461,7 @@ mod tests {
             writer
                 .write_string("ref_name", "refs/heads/main")
                 .expect("write");
-            writer.write_oid(&oid_from(0x01));
+            writer.write_oid(&oid_from(0x01)).expect("write oid");
             writer.write_u8(0);
         }
         let payload = writer.finish();
@@ -370,7 +477,7 @@ mod tests {
         writer
             .write_string("ref_name", "refs/heads/main")
             .expect("write");
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(7);
         let payload = writer.finish();
 

@@ -1,18 +1,17 @@
 /**
  * Module: Core Engine - Native Acceleration Types and Interfaces
  * File Path: src/core/native/native-types.ts
- * Architecture Role: Contract definitions for the native Rust acceleration core
- *   and pure JS fallback shim.
+ * Architecture Role: Contract definitions for the compiled Rust native acceleration core.
  * Dependencies & Triggers: Consumed by native-bridge.ts, execution schedulers, and diff pipelines.
  * Responsibilities: Declare interfaces for histogram diffs, graph topological analysis,
- *   AST pattern matching, and runtime engine status reporting.
+ *   AST pattern matching, clone detection, math operators, and runtime engine status reporting.
  * Exit Semantics & Design Rationale: Pure type definitions; zero runtime overhead.
  */
 
 /**
- * Identifier distinguishing compiled Rust native core from pure JS fallback shim.
+ * Identifier for the compiled Rust native acceleration core.
  */
-export type NativeCoreEngineType = 'rust-native' | 'pure-js-shim';
+export type NativeCoreEngineType = 'rust-native';
 
 /**
  * Diagnostic status and telemetry for the active native acceleration layer.
@@ -23,10 +22,7 @@ export interface NativeCoreStatus {
     readonly version?: string;
     readonly capabilities: string[];
     /**
-     * Why a shipped compiled addon was refused, populated only when the pure JS shim is active.
-     *
-     * Absent means either the addon loaded cleanly or none was found; present means an addon was
-     * present but rejected, and the text names the members or failure that caused it.
+     * Optional diagnostic reason preserved for status API compatibility.
      */
     readonly degradedReason?: string;
 }
@@ -60,29 +56,6 @@ export interface NativePatternMatch {
     readonly line: number;
     readonly column: number;
     readonly matchText: string;
-}
-
-/**
- * Lexical masking configuration consumed by the native source masking operator.
- */
-export interface NativeMaskConfig {
-    readonly lineComment: string;
-    readonly blockCommentOpen?: string;
-    readonly blockCommentClose?: string;
-    readonly quoteChars: string;
-    readonly multilineTemplates?: boolean;
-    readonly regexLiterals?: boolean;
-    readonly htmlComment?: boolean;
-}
-
-/**
- * Result of native source code masking including raw/masked lines and line counts.
- */
-export interface NativeMaskedSource {
-    readonly raw: string[];
-    readonly masked: string[];
-    readonly lines: number;
-    readonly nonBlankLines: number;
 }
 
 /**
@@ -193,7 +166,7 @@ export interface NativeStatisticalMoments {
 }
 
 /**
- * Detailed count of open and closed curly braces in a line.
+ * Detailed count of open and closing curly braces in a line.
  */
 export interface NativeBraceBalance {
     readonly opens: number;
@@ -201,40 +174,15 @@ export interface NativeBraceBalance {
     readonly delta: number;
 }
 
-/**
- * Compact input record describing a scope boundary for native scope arena construction.
- */
-export interface NativeScopeInput {
-    readonly parent?: number | null;
-    readonly kind: number;
-    readonly startLine: number;
-    readonly endLine: number;
+/** Fused single-pass preflight summary containing line counts and builtin trigger bits. */
+export interface NativePreflightSummary {
+    readonly lines: number;
+    readonly nonBlankLines: number;
+    readonly triggerBits: number;
 }
 
 /**
- * Compact input record describing a symbol binding for native scope arena construction.
- */
-export interface NativeBindingInput {
-    readonly scopeId: number;
-    readonly name: string;
-    readonly kind: number;
-    readonly line: number;
-}
-
-/**
- * Output diagnostic emitted when variable shadowing is discovered in the native scope arena.
- */
-export interface NativeShadowingResult {
-    readonly symbol: string;
-    readonly innerScopeId: number;
-    readonly innerLine: number;
-    readonly outerScopeId: number;
-    readonly outerLine: number;
-    readonly bindingKind: number;
-}
-
-/**
- * Unified interface implemented by both native Rust core and pure JS shim.
+ * Unified interface implemented by the compiled Rust native kernel facade.
  */
 export interface INativeCore {
     /**
@@ -254,23 +202,8 @@ export interface INativeCore {
 
     /**
      * Reports whether any pattern occurs, without materialising match records.
-     *
-     * Use this where only the existence of a match matters: each record costs two allocations for
-     * its pattern and match text, so a caller that discards the records pays for them anyway.
      */
     hasAnyPattern(sourceText: string, patterns: string[]): boolean;
-
-    /**
-     * Masks comment and literal regions using the native lexer state machine when the assembly
-     * layer selects it; the assembly layer currently always routes this operator to the pure JS
-     * implementation, so the compiled function is exported but never read.
-     */
-    maskSourceCode(content: string, config: NativeMaskConfig): NativeMaskedSource;
-
-    /**
-     * Masks comment and literal regions, returning a single compact string without line splitting.
-     */
-    maskSourceCodeCompact(content: string, config: NativeMaskConfig): string;
 
     /**
      * Counts duplicated non-blank lines in source content.
@@ -354,6 +287,9 @@ export interface INativeCore {
      */
     batchProbeTriggers(content: string, triggerGroups: readonly (readonly string[])[]): boolean[];
 
+    /** Single-pass fused line statistics and builtin analyzer trigger bitmask scan. */
+    scanBuiltinPreflight(content: string): NativePreflightSummary;
+
     /**
      * Computes Shannon Information Entropy H(X) in bits.
      */
@@ -384,35 +320,9 @@ export interface INativeCore {
     computeWarshallTransitiveClosure(matrix: Uint8Array, size: number): Uint8Array;
 
     /**
-     * Computes inner dot product between two vector slices.
-     */
-    computeVectorDotProduct(vectorA: readonly number[], vectorB: readonly number[]): number;
-
-    /**
-     * Computes cosine similarity between two vector slices.
-     */
-    computeVectorCosineSimilarity(vectorA: readonly number[], vectorB: readonly number[]): number;
-
-    /**
-     * Computes Euclidean distance between two vector slices.
-     */
-    computeVectorEuclideanDistance(vectorA: readonly number[], vectorB: readonly number[]): number;
-
-    /**
-     * Analyzes variable scope hierarchy and detects outer-scope symbol shadowing incidents.
-     */
-    analyzeScopeShadowing(
-        scopes: readonly NativeScopeInput[],
-        bindings: readonly NativeBindingInput[],
-    ): NativeShadowingResult[];
-
-    /**
      * High-performance native regex and Shannon entropy scanner for hardcoded credentials.
      */
-    scanSecretsNative?(
-        sourceText: string,
-        options?: NativeSecretScanOptions,
-    ): NativeSecretFinding[];
+    scanSecretsNative(sourceText: string, options?: NativeSecretScanOptions): NativeSecretFinding[];
 
     /**
      * Inspects active engine status and capabilities.

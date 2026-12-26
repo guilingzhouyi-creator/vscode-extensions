@@ -186,7 +186,7 @@ export class ProductionHygieneAnalyzer implements Analyzer {
     analyze(_sourceFile: unknown, context: AnalyzerContext): Issue[] {
         const file = context.filePath;
         const issues: Issue[] = [];
-        const rawLines = context.lines ?? context.content.split('\n');
+        const rawLines = context.lines ?? context.content.split(/\r?\n/);
 
         if (isProductionArtifact(file)) {
             auditDebugResidueAndPaths(file, rawLines, issues);

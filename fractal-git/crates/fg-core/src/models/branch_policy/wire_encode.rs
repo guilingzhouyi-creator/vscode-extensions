@@ -8,7 +8,7 @@
 use crate::error::{FractalError, FractalResult};
 use crate::models::policy::EnforcementTier;
 
-pub(super) fn commit_tier_to_u8(tier: EnforcementTier) -> u8 {
+pub(crate) fn commit_tier_to_u8(tier: EnforcementTier) -> u8 {
     match tier {
         EnforcementTier::Native => 0,
         EnforcementTier::Conventional => 1,
@@ -16,8 +16,28 @@ pub(super) fn commit_tier_to_u8(tier: EnforcementTier) -> u8 {
     }
 }
 
-pub(super) fn write_len_str(out: &mut Vec<u8>, text: &str) -> FractalResult<()> {
-    if text.as_bytes().contains(&0) {
+pub(crate) fn write_u8(out: &mut Vec<u8>, value: u8) {
+    out.push(value);
+}
+
+pub(crate) fn write_bool(out: &mut Vec<u8>, value: bool) {
+    out.push(u8::from(value));
+}
+
+pub(crate) fn write_u16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn write_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn write_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn write_len_str(out: &mut Vec<u8>, text: &str) -> FractalResult<()> {
+    if crate::simd::contains_zero_byte_simd(text.as_bytes()) {
         return Err(FractalError::PolicyViolation(
             "policy string field contains forbidden NUL byte".to_owned(),
         ));
@@ -30,7 +50,7 @@ pub(super) fn write_len_str(out: &mut Vec<u8>, text: &str) -> FractalResult<()> 
     Ok(())
 }
 
-pub(super) fn write_str_list(out: &mut Vec<u8>, entries: &[String]) -> FractalResult<()> {
+pub(crate) fn write_str_list(out: &mut Vec<u8>, entries: &[String]) -> FractalResult<()> {
     let count = u16::try_from(entries.len()).map_err(|_| {
         FractalError::PolicyViolation("policy string list exceeds u16 count ceiling".to_owned())
     })?;
@@ -41,7 +61,7 @@ pub(super) fn write_str_list(out: &mut Vec<u8>, entries: &[String]) -> FractalRe
     Ok(())
 }
 
-pub(super) fn write_pair_list(
+pub(crate) fn write_pair_list(
     out: &mut Vec<u8>,
     entries: &[(String, String)],
 ) -> FractalResult<()> {

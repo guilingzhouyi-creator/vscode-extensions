@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/ground_loot/ground_loot_pickup_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/ground_loot.json | 信号: EventBus 领域广播
-# 职责说明: 四重拾取检定——衰变失效、空间物理距离 (D <= pickup_radius_meters)、 击杀归属保护期（保护期内仅归属人可拾取）、背包空间与负重容量； 通过后移交物品实体并同步物品统计（GAP-01 注入式遥测）。 纯静态工具类（无状态），错误文案经 GameConfig.msg("ground_loot", key) 配置驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/ground_loot.json | 信号: EventBus 领域广播
+# 职责说明: 四重拾取检定——衰变失效、空间物理距离 (D <= pickup_radius_meters)、 击杀归属保护期（保护期内仅归属人可拾取）、背包空间与负重容量；
+# 通过后移交物品实体并同步物品统计（GAP-01 注入式遥测）。 纯静态工具类（无状态），错误文案经 GameConfig.msg("ground_loot", key) 配置驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -42,7 +44,7 @@ static func attempt_pickup(
 		return {
 			"success": false,
 			"error_code": "OUT_OF_PICKUP_RANGE",
-			"error_message": _msg("too_far") % drop.pickup_radius_meters
+			"error_message": GameConfig.msg_fmt("ground_loot", "too_far", {"radius": drop.pickup_radius_meters})
 		}
 
 	# 3. 归属保护期检定（保护期内仅归属账号可拾取，防止抢怪截胡）
@@ -51,7 +53,7 @@ static func attempt_pickup(
 			return {
 				"success": false,
 				"error_code": "PROTECTED_BY_KILLER",
-				"error_message": _msg("kill_protected") % drop.protection_remain_seconds
+				"error_message": GameConfig.msg_fmt("ground_loot", "kill_protected", {"seconds": drop.protection_remain_seconds})
 			}
 
 	# 4. 背包空间与负重检定（满包/超负重拒绝，物品保持在地面）
@@ -83,6 +85,6 @@ static func attempt_pickup(
 # 二、配置读取
 # ==============================================================================
 
-## 拾取失败文案读取（config/narratives/ground_loot 消息键，零硬编码）
+## 按消息键从 config/narratives/ground_loot 读取拾取失败提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("ground_loot", key)

@@ -12,7 +12,6 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
 use std::fs;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fg_index::quarantine::{
@@ -188,6 +187,34 @@ fn handle_restore(ctx: &CliContext, args: &[String]) {
     let quarantine_directory = default_quarantine_dir(&ctx.git_dir);
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
 
+    let existing_record = QuarantineRegistry::find_by_id(&quarantine_directory, quarantine_id)
+        .unwrap_or_else(|query_error| fail_io("query quarantine record", query_error))
+        .unwrap_or_else(|| {
+            reject(
+                CliTag::ERROR,
+                format!("Quarantine record '{}' not found", quarantine_id),
+            );
+        });
+    let first_comp = existing_record
+        .rel_path
+        .split(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if first_comp.eq_ignore_ascii_case(".git") || first_comp.eq_ignore_ascii_case(".taxis") {
+        reject(
+            CliTag::ERROR,
+            format!(
+                "Refusing to restore repository metadata path '{}'",
+                existing_record.rel_path
+            ),
+        );
+    }
+    super::blackboard::assert_blackboard_paths_permitted(
+        &ctx.git_dir,
+        &[existing_record.rel_path.as_str()],
+    );
+
     let restored_record =
         QuarantineRegistry::restore_to_workspace(&quarantine_directory, quarantine_id, &work_root)
             .unwrap_or_else(|restore_error| fail_io("restore quarantine record", restore_error));
@@ -260,11 +287,23 @@ fn handle_isolate(ctx: &CliContext, args: &[String]) {
     let reason = find_arg_value(args, &["--reason"]).unwrap_or("Manual quarantine isolation");
 
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
-    let file_to_read = if Path::new(rel_path).is_absolute() {
-        Path::new(rel_path).to_path_buf()
-    } else {
-        work_root.join(rel_path)
-    };
+    let first_comp = rel_path
+        .split(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if first_comp.eq_ignore_ascii_case(".git") || first_comp.eq_ignore_ascii_case(".taxis") {
+        reject(
+            CliTag::ERROR,
+            format!("Refusing to isolate repository metadata path '{rel_path}'"),
+        );
+    }
+    super::blackboard::assert_blackboard_paths_permitted(&ctx.git_dir, &[rel_path.as_str()]);
+    if let Err(err) = fg_core::models::quarantine::validate_safe_rel_path(&work_root, rel_path) {
+        reject(CliTag::ERROR, err);
+    }
+    let file_to_read =
+        fg_core::safe_join(&work_root, rel_path).unwrap_or_else(|err| reject(CliTag::ERROR, err));
 
     let content = fs::read_to_string(&file_to_read).unwrap_or_else(|read_error| {
         fail_io(format!("read file {}", file_to_read.display()), read_error)
@@ -288,10 +327,9 @@ fn handle_isolate(ctx: &CliContext, args: &[String]) {
     .unwrap_or_else(|isolate_error| fail_io("isolate file mutation", isolate_error));
 
     // Revert/clean contaminated workspace file
-    let index_file = ctx.git_dir.join("index");
     let mut reverted_from_index = false;
-    if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
-        if let Some(entry) = git_index.entries().iter().find(|e| e.path == *rel_path) {
+    if let Ok(Some(staged_index)) = super::native_index::StagingIndex::load(&ctx.git_dir) {
+        if let Some(entry) = staged_index.entries().iter().find(|e| e.path == *rel_path) {
             let dummy_ctx = CliContext {
                 git_dir: ctx.git_dir.clone(),
                 json_mode: false,
@@ -299,14 +337,21 @@ fn handle_isolate(ctx: &CliContext, args: &[String]) {
             };
             if let Ok(view) = super::repo_view::RepoView::open(&dummy_ctx) {
                 if let Ok(blob) = view.blob_payload(&entry.oid) {
-                    let _ = fg_core::write_file_atomic(&file_to_read, &blob, true);
+                    if let Err(err) = fg_core::write_file_atomic(&file_to_read, &blob, true) {
+                        fail_io("restore quarantined file from index", err);
+                    }
                     reverted_from_index = true;
                 }
             }
         }
     }
     if !reverted_from_index && file_to_read.is_file() {
-        let _ = fs::remove_file(&file_to_read);
+        if let Err(err) = fs::remove_file(&file_to_read) {
+            fail_io(
+                format!("remove isolated file {}", file_to_read.display()),
+                err,
+            );
+        }
     }
 
     if ctx.json_mode {

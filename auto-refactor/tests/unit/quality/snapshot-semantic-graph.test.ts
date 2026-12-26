@@ -54,6 +54,21 @@ const files = {
 afterEach(() => vi.restoreAllMocks());
 
 describe('snapshot semantic graph generation', () => {
+    it('records Rust AST precision only when semantic extraction succeeds', async () => {
+        const source = snapshot({
+            'src/valid.rs': 'pub(crate) async fn compute() {}',
+            'src/invalid.rs': 'pub fn broken(',
+        });
+        const result = await executeReview(source, { requestId: 'rust-precision' }, runtime());
+        const graph = result.semanticGraph;
+        expect(graph?.identity.extractors).toEqual([
+            expect.objectContaining({ path: 'src/invalid.rs', status: 'failed', graphExtraction: null }),
+            expect.objectContaining({ path: 'src/valid.rs', status: 'observed', graphExtraction: 'ast' }),
+        ]);
+        expect(graph?.getNodesByFile('src/invalid.rs')).toEqual([]);
+        expect(graph?.getNodesByFile('src/valid.rs').map((node) => node.name)).toContain('compute');
+    });
+
     it('binds graph to source and actual configuration and observes incoming module impact', async () => {
         const source = snapshot(files);
         const result = await executeReview(source, { requestId: 'graph-identity' }, runtime());

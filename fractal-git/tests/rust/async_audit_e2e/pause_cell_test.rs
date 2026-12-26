@@ -9,6 +9,7 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
+use fractal_git::{DiskRefStore, RefStore};
 use serde_json::Value;
 
 use crate::cli_harness::scratch_scoped_dir;
@@ -27,7 +28,6 @@ fn test_taxis_pause_resume_cli_wakeup_and_multi_cell_promotion() {
     let taxis_dir = repo_dir.join(".taxis");
     fs::create_dir_all(repo_dir.join("src")).expect("mkdir src");
     init_dev_repo(repo_dir);
-    let _ = fs::create_dir_all(taxis_dir.join("refs/heads"));
     let _ = fs::create_dir_all(taxis_dir.join("refs/fractal/cell/alpha"));
     let _ = fs::create_dir_all(taxis_dir.join("refs/fractal/cell/beta"));
 
@@ -119,13 +119,18 @@ fn test_taxis_pause_resume_cli_wakeup_and_multi_cell_promotion() {
     let alpha_oid = expect_commit_oid(&daemon_meta, &alpha_req, "alpha");
     let beta_oid = expect_commit_oid(&daemon_meta, &beta_req, "beta");
 
+    let ref_store = DiskRefStore::new(&taxis_dir);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !taxis_dir
-        .join("refs/fractal/audit/cell/alpha/main")
-        .is_file()
-        || !taxis_dir
-            .join("refs/fractal/audit/cell/beta/main")
-            .is_file()
+    while ref_store
+        .get_ref("refs/fractal/audit/cell/alpha/main")
+        .ok()
+        .flatten()
+        .is_none()
+        || ref_store
+            .get_ref("refs/fractal/audit/cell/beta/main")
+            .ok()
+            .flatten()
+            .is_none()
     {
         assert!(
             Instant::now() < deadline,

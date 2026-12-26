@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/account/save_slot_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/account.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/account.json | 信号: EventBus 领域广播
 # 职责说明: 毫秒级轻量存档封面元数据契约，支持死斗模式与生平传记查看。 默认值由 config/domains/account.json 的 save_slot/defaults 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -26,6 +27,7 @@ var is_fallen: bool = GameConfig.get_bool("domains.account", "save_slot/defaults
 var last_saved_time_utc: int = GameConfig.get_int("domains.account", "save_slot/defaults/last_saved_time_utc", 0)
 var save_file_sha256: String = GameConfig.get_string("domains.account", "save_slot/defaults/save_file_sha256", "")
 var prologue_completed: bool = GameConfig.get_bool("domains.account", "save_slot/defaults/prologue_completed", false)
+var prologue_checkpoint: Dictionary = {}
 var world_slot_status: String = GameConfig.get_string("domains.account", "save_slot/defaults/world_slot_status", "OCCUPIED")
 var world_id: String = GameConfig.get_string("domains.account", "save_slot/defaults/world_id", "WORLD_DEFAULT_SP_01")
 
@@ -64,6 +66,7 @@ func serialize() -> Dictionary:
 		"last_saved_time_utc": last_saved_time_utc,
 		"save_file_sha256": save_file_sha256,
 		"prologue_completed": prologue_completed,
+		"prologue_checkpoint": prologue_checkpoint.duplicate(true),
 		"world_slot_status": world_slot_status,
 		"world_id": world_id,
 		"character_profile": character_profile.serialize() if character_profile != null else {}
@@ -84,6 +87,9 @@ static func deserialize(slot_payload: Dictionary) -> SaveSlotDTO:
 	slot_summary.last_saved_time_utc = slot_payload.get("last_saved_time_utc", slot_summary.last_saved_time_utc)
 	slot_summary.save_file_sha256 = slot_payload.get("save_file_sha256", slot_summary.save_file_sha256)
 	slot_summary.prologue_completed = bool(slot_payload.get("prologue_completed", slot_summary.prologue_completed))
+	var saved_checkpoint: Variant = slot_payload.get("prologue_checkpoint", {})
+	if saved_checkpoint is Dictionary:
+		slot_summary.prologue_checkpoint = saved_checkpoint.duplicate(true)
 	slot_summary.world_slot_status = String(slot_payload.get("world_slot_status", slot_summary.world_slot_status))
 	slot_summary.world_id = String(slot_payload.get("world_id", slot_summary.world_id))
 	var raw_profile: Variant = slot_payload.get("character_profile", {})
@@ -109,3 +115,4 @@ func reset_state() -> void:
 	world_slot_status = GameConfig.get_string("domains.account", "save_slot/defaults/world_slot_status", "OCCUPIED")
 	world_id = GameConfig.get_string("domains.account", "save_slot/defaults/world_id", "WORLD_DEFAULT_SP_01")
 	character_profile = null
+	prologue_checkpoint.clear()

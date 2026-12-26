@@ -115,12 +115,16 @@ fn symbols_in_line(line: &str) -> Vec<CandidateSymbol> {
         {
             continue;
         }
-        found.push(CandidateSymbol {
-            name: name.to_string(),
-            kind: keyword_kind(token),
-        });
+        push_candidate(&mut found, name, keyword_kind(token));
     }
     found
+}
+
+fn push_candidate(out: &mut Vec<CandidateSymbol>, name: &str, kind: &'static str) {
+    out.push(CandidateSymbol {
+        name: name.to_owned(),
+        kind,
+    });
 }
 
 /// Maps a declaration keyword to a readable kind.
@@ -150,7 +154,7 @@ pub fn extract_citations(verification_content: &str) -> Vec<String> {
             if in_code {
                 let trimmed = current.trim();
                 if !trimmed.is_empty() && is_identifier(trimmed) {
-                    citations.push(trimmed.to_string());
+                    push_citation(&mut citations, trimmed);
                 }
                 current.clear();
             }
@@ -162,6 +166,10 @@ pub fn extract_citations(verification_content: &str) -> Vec<String> {
         }
     }
     citations
+}
+
+fn push_citation(out: &mut Vec<String>, span: &str) {
+    out.push(span.to_owned());
 }
 
 /// Whether a backticked span is a single identifier rather than a command line.

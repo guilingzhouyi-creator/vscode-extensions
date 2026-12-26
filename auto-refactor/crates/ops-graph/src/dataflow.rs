@@ -2,7 +2,7 @@
 //! Crate: ops-graph
 //! Architecture Role: Bit-parallel intra-procedural forward and backward dataflow equations solver.
 
-use crate::{IndexedGraph, BITS_PER_U64_WORD, MAX_DATAFLOW_ITERATIONS};
+use crate::{CsrAdjacency, IndexedGraph, BITS_PER_U64_WORD, MAX_DATAFLOW_ITERATIONS};
 use std::collections::{BTreeSet, HashMap};
 
 /// Result of intra-procedural dataflow equation analysis.
@@ -25,67 +25,63 @@ pub struct DataflowConfig<'a> {
 }
 
 /// Helper for executing a single forward dataflow node convergence step over 64-bit word bitsets.
+/// Returns `true` iff `out_words` changed for `node_idx`.
 fn step_forward_dataflow_bits(
     node_idx: usize,
     words_per_node: usize,
-    preds: &[usize],
+    preds: &[u32],
     gen_words: &[u64],
     kill_words: &[u64],
     in_words: &mut [u64],
     out_words: &mut [u64],
 ) -> bool {
     let base = node_idx * words_per_node;
-    let mut changed = false;
+    let mut out_changed = false;
 
     for w in 0..words_per_node {
         let mut new_in_word = 0u64;
         for &p in preds {
-            new_in_word |= out_words[p * words_per_node + w];
+            new_in_word |= out_words[p as usize * words_per_node + w];
         }
-        if in_words[base + w] != new_in_word {
-            in_words[base + w] = new_in_word;
-            changed = true;
-        }
+        in_words[base + w] = new_in_word;
         let new_out_word = gen_words[base + w] | (new_in_word & !kill_words[base + w]);
         if out_words[base + w] != new_out_word {
             out_words[base + w] = new_out_word;
-            changed = true;
+            out_changed = true;
         }
     }
 
-    changed
+    out_changed
 }
 
 /// Helper for executing a single backward dataflow node convergence step over 64-bit word bitsets.
+/// Returns `true` iff `in_words` changed for `node_idx`.
 fn step_backward_dataflow_bits(
     node_idx: usize,
     words_per_node: usize,
-    succs: &[usize],
+    succs: &[u32],
     gen_words: &[u64],
     kill_words: &[u64],
     in_words: &mut [u64],
     out_words: &mut [u64],
 ) -> bool {
     let base = node_idx * words_per_node;
-    let mut changed = false;
+    let mut in_changed = false;
 
     for w in 0..words_per_node {
         let mut new_out_word = 0u64;
         for &s in succs {
-            new_out_word |= in_words[s * words_per_node + w];
+            new_out_word |= in_words[s as usize * words_per_node + w];
         }
-        if out_words[base + w] != new_out_word {
-            out_words[base + w] = new_out_word;
-            changed = true;
-        }
+        out_words[base + w] = new_out_word;
         let new_in_word = gen_words[base + w] | (new_out_word & !kill_words[base + w]);
         if in_words[base + w] != new_in_word {
             in_words[base + w] = new_in_word;
-            changed = true;
+            in_changed = true;
         }
     }
 
-    changed
+    in_changed
 }
 
 /// Solves intra-procedural forward or backward dataflow equations using backward-compatible signature.
@@ -159,52 +155,179 @@ fn encode_fact_bits(
     }
 }
 
-fn run_dataflow_fixpoint(
-    graph: &IndexedGraph,
-    forward: bool,
+fn push_dfs_component(
+    seed: usize,
+    succs: &CsrAdjacency,
+    visited: &mut [bool],
+    stack: &mut Vec<(usize, usize)>,
+    post_order: &mut Vec<usize>,
+) {
+    if visited[seed] {
+        return;
+    }
+    visited[seed] = true;
+    stack.push((seed, succs.offsets[seed] as usize));
+    while let Some((node, cursor)) = stack.last_mut() {
+        let node_id = *node;
+        let end = succs.offsets[node_id + 1] as usize;
+        if *cursor < end {
+            let nxt = succs.edges[*cursor] as usize;
+            *cursor += 1;
+            if !visited[nxt] {
+                visited[nxt] = true;
+                stack.push((nxt, succs.offsets[nxt] as usize));
+            }
+        } else {
+            stack.pop();
+            post_order.push(node_id);
+        }
+    }
+}
+
+fn compute_full_dfs_orders(entry_id: usize, graph: &IndexedGraph<'_>) -> (Vec<usize>, Vec<usize>) {
+    let total = graph.all_node_names.len();
+    let mut visited = vec![false; total];
+    let mut post_order = Vec::with_capacity(total);
+    let mut stack = Vec::with_capacity(total.min(256));
+
+    if entry_id < total {
+        push_dfs_component(
+            entry_id,
+            &graph.succs,
+            &mut visited,
+            &mut stack,
+            &mut post_order,
+        );
+    }
+    for seed in 0..total {
+        push_dfs_component(
+            seed,
+            &graph.succs,
+            &mut visited,
+            &mut stack,
+            &mut post_order,
+        );
+    }
+
+    let mut rpo = post_order.clone();
+    rpo.reverse();
+    (rpo, post_order)
+}
+
+#[inline]
+fn mark_dirty_neighbors(
+    neighbors: &[u32],
+    current_pos: usize,
+    iterations: usize,
+    order_pos: &[usize],
+    dirty: &mut [u64],
+    next_dirty: &mut [u64],
+) -> bool {
+    let mut queued_next = false;
+    for &nbr in neighbors {
+        let idx = nbr as usize;
+        let word = idx / BITS_PER_U64_WORD;
+        let bit = 1u64 << (idx % BITS_PER_U64_WORD);
+        if order_pos[idx] > current_pos {
+            dirty[word] |= bit;
+            if iterations == 1 {
+                next_dirty[word] |= bit;
+                queued_next = true;
+            }
+        } else {
+            next_dirty[word] |= bit;
+            queued_next = true;
+        }
+    }
+    queued_next
+}
+
+struct DataflowBuffers<'a> {
     words_per_node: usize,
-    gen_words: &[u64],
-    kill_words: &[u64],
-    in_words: &mut [u64],
-    out_words: &mut [u64],
+    gen_words: &'a [u64],
+    kill_words: &'a [u64],
+    in_words: &'a mut [u64],
+    out_words: &'a mut [u64],
+}
+
+fn run_dataflow_fixpoint(
+    entry_id: usize,
+    graph: &IndexedGraph<'_>,
+    forward: bool,
+    bufs: &mut DataflowBuffers<'_>,
 ) -> usize {
     let total = graph.all_node_names.len();
-    let mut iterations = 0usize;
-    let mut changed = true;
+    if total == 0 {
+        return 0;
+    }
 
-    while changed && iterations < MAX_DATAFLOW_ITERATIONS {
-        changed = false;
+    let (rpo, post_order) = compute_full_dfs_orders(entry_id, graph);
+    let order = if forward { &rpo } else { &post_order };
+    let mut order_pos = vec![0usize; total];
+    for (pos, &node_idx) in order.iter().enumerate() {
+        order_pos[node_idx] = pos;
+    }
+
+    let num_node_words = total.div_ceil(BITS_PER_U64_WORD);
+    let mut dirty = vec![!0u64; num_node_words];
+    let rem_bits = total % BITS_PER_U64_WORD;
+    if rem_bits != 0 {
+        dirty[num_node_words - 1] = (1u64 << rem_bits) - 1;
+    }
+    let mut next_dirty = vec![0u64; num_node_words];
+
+    let mut iterations = 0usize;
+    let mut any_dirty = true;
+
+    while any_dirty && iterations < MAX_DATAFLOW_ITERATIONS {
+        any_dirty = false;
+        next_dirty.fill(0);
         iterations += 1;
 
-        for node_idx in 0..total {
-            let neighbors = if forward {
-                &graph.preds[node_idx]
-            } else {
-                &graph.succs[node_idx]
-            };
-            let node_changed = if forward {
-                step_forward_dataflow_bits(
+        for (pos, &node_idx) in order.iter().enumerate() {
+            if (dirty[node_idx / BITS_PER_U64_WORD] & (1u64 << (node_idx % BITS_PER_U64_WORD))) == 0
+            {
+                continue;
+            }
+            if forward {
+                if step_forward_dataflow_bits(
                     node_idx,
-                    words_per_node,
-                    neighbors,
-                    gen_words,
-                    kill_words,
-                    in_words,
-                    out_words,
-                )
-            } else {
-                step_backward_dataflow_bits(
-                    node_idx,
-                    words_per_node,
-                    neighbors,
-                    gen_words,
-                    kill_words,
-                    in_words,
-                    out_words,
-                )
-            };
-            changed |= node_changed;
+                    bufs.words_per_node,
+                    graph.preds.neighbors(node_idx),
+                    bufs.gen_words,
+                    bufs.kill_words,
+                    bufs.in_words,
+                    bufs.out_words,
+                ) {
+                    any_dirty |= mark_dirty_neighbors(
+                        graph.succs.neighbors(node_idx),
+                        pos,
+                        iterations,
+                        &order_pos,
+                        &mut dirty,
+                        &mut next_dirty,
+                    );
+                }
+            } else if step_backward_dataflow_bits(
+                node_idx,
+                bufs.words_per_node,
+                graph.succs.neighbors(node_idx),
+                bufs.gen_words,
+                bufs.kill_words,
+                bufs.in_words,
+                bufs.out_words,
+            ) {
+                any_dirty |= mark_dirty_neighbors(
+                    graph.preds.neighbors(node_idx),
+                    pos,
+                    iterations,
+                    &order_pos,
+                    &mut dirty,
+                    &mut next_dirty,
+                );
+            }
         }
+        std::mem::swap(&mut dirty, &mut next_dirty);
     }
     iterations
 }
@@ -212,6 +335,7 @@ fn run_dataflow_fixpoint(
 /// Solves intra-procedural forward or backward dataflow equations using structured config object.
 pub fn solve_dataflow_configured(config: &DataflowConfig<'_>) -> DataflowResult {
     let graph = IndexedGraph::build(config.entry, config.nodes, config.edges);
+    let entry_id = *graph.name_to_id.get(config.entry).unwrap_or(&0);
     let total = graph.all_node_names.len();
     let (fact_names, fact_to_id) = build_fact_index(config.gen_map, config.kill_map);
 
@@ -238,15 +362,14 @@ pub fn solve_dataflow_configured(config: &DataflowConfig<'_>) -> DataflowResult 
         );
     }
 
-    let iterations = run_dataflow_fixpoint(
-        &graph,
-        config.forward,
+    let mut bufs = DataflowBuffers {
         words_per_node,
-        &gen_words,
-        &kill_words,
-        &mut in_words,
-        &mut out_words,
-    );
+        gen_words: &gen_words,
+        kill_words: &kill_words,
+        in_words: &mut in_words,
+        out_words: &mut out_words,
+    };
+    let iterations = run_dataflow_fixpoint(entry_id, &graph, config.forward, &mut bufs);
 
     let mut in_map = HashMap::with_capacity(total);
     let mut out_map = HashMap::with_capacity(total);

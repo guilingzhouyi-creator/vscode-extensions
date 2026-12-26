@@ -46,8 +46,10 @@ function makeScratch(prefix) {
   process.on('exit', () => {
     try {
       fs.rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // 清理失败不影响测试结论
+    } catch (err) {
+      if (err && err.code !== 'ENOENT' && err.code !== 'EBUSY') {
+        process.stderr.write(`[test-gate-guards] temp cleanup warning: ${err.message || String(err)}\n`);
+      }
     }
   });
   return dir;
@@ -335,10 +337,16 @@ check(
   'docs consistency guard leaves session-capacity figures alone',
   DOCS_CONSISTENCY.scanTextForClaims('单日会话记录超过 20 条时按 FIFO 淘汰', claimDetectors).length === 0,
 );
+const catalogParsed = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'rule-catalog.json'), 'utf8'),
+);
+const liveAutoRefactor = catalogParsed.counts.autoRefactor;
+const liveWebGames = catalogParsed.counts.webGames;
+
 check(
   'docs consistency guard judges a project row against its own total',
   DOCS_CONSISTENCY.scanTextForClaims('| **`WebGames`** | 29 条 | Godot 专属契约 |', claimDetectors).length === 1 &&
-    DOCS_CONSISTENCY.scanTextForClaims('| **`WebGames`** | 50 条 | Godot 专属契约 |', claimDetectors).length === 0,
+    DOCS_CONSISTENCY.scanTextForClaims(`| **\`WebGames\`** | ${liveWebGames} 条 | Godot 专属契约 |`, claimDetectors).length === 0,
 );
 check(
   'docs consistency guard judges a family figure against its own family',
@@ -402,10 +410,6 @@ check(
 
 // 三种形态曾同时逃过全部既有探测器：覆盖率比值、按项目分解、规范/别名拆分。它们都不把
 // 「条」写在数字旁边，因此旧正则连匹配都匹配不到，PASS 只证明守卫没看懂这些写法。
-const catalogParsed = JSON.parse(
-  fs.readFileSync(path.join(__dirname, 'rule-catalog.json'), 'utf8'),
-);
-const liveAutoRefactor = catalogParsed.counts.autoRefactor;
 const CANONICAL_RULE_ID_PATTERN = /^[A-Z][A-Z0-9]{1,5}(?:-[A-Z0-9]{2,10}){1,3}-\d{3}$/;
 const liveCanonical = (catalogParsed.rules || []).filter(
   (r) => r.project === 'auto-refactor' && CANONICAL_RULE_ID_PATTERN.test(r.id),
@@ -428,9 +432,9 @@ check(
 );
 check(
   'docs consistency guard reads a per-project decomposition',
-  DOCS_CONSISTENCY.scanTextForClaims('收录规则 (autoRefactor: 362, webGames: 50)', claimDetectors).length === 1 &&
+  DOCS_CONSISTENCY.scanTextForClaims(`收录规则 (autoRefactor: 362, webGames: ${liveWebGames})`, claimDetectors).length === 1 &&
     DOCS_CONSISTENCY.scanTextForClaims(
-      `收录规则 (autoRefactor: ${liveAutoRefactor}, webGames: 50)`,
+      `收录规则 (autoRefactor: ${liveAutoRefactor}, webGames: ${liveWebGames})`,
       claimDetectors,
     ).length === 0,
 );
@@ -735,7 +739,7 @@ check(
           }
           return;
         }
-        for (const match of line.matchAll(/(?<![0-9.])(\d{2,4})(?![0-9])/g)) {
+        for (const match of line.matchAll(/(?<![0-9.])(\d{2,4})(?![0-9]|\.\.|\{,\}\d)/g)) {
           if (!MUTATION_TARGETS.includes(match[1])) continue;
           mutatedSites += 1;
           const mutated = `${line.slice(0, match.index)}${RETIRED_FIGURE}${line.slice(match.index + match[0].length)}`;
@@ -779,7 +783,7 @@ check(
     const psCompileMatch = /\$hasArCompile\s*=.*-match\s+"([^"]+)"/.exec(psSrc);
     const psCratesMatch = /\$hasArCrates\s*=.*-match\s+"([^"]+)"/.exec(psSrc);
     if (!shCompileMatch || !shCratesMatch || !psCompileMatch || !psCratesMatch) return false;
-    const probeFiles = ['auto-refactor/crates/ops-mask/src/lib.rs', 'auto-refactor/crates/Cargo.toml'];
+    const probeFiles = ['auto-refactor/crates/ops-diff/src/lib.rs', 'auto-refactor/crates/Cargo.toml'];
     const patterns = [shCompileMatch[1], shCratesMatch[1], psCompileMatch[1], psCratesMatch[1]].map(
       (raw) => new RegExp(raw),
     );
@@ -811,7 +815,7 @@ check(
     if (!fs.existsSync(vitestEntry)) return true;
     const probe = spawnSync(
       process.execPath,
-      [vitestEntry, 'related', 'scripts/gate-self.js', '--run', '--passWithNoTests=false'],
+      [vitestEntry, 'related', 'scripts/test-parallel.ts', '--run', '--passWithNoTests=false'],
       { cwd: path.join(REPO_ROOT_DIR, 'auto-refactor'), encoding: 'utf8' },
     );
     return probe.status !== 0;
@@ -821,11 +825,12 @@ check(
 check(
   'rule dictionary closure guard detects unregistered orphan rule ids',
   (() => {
-    const closureScript = path.join(REPO_ROOT_DIR, 'auto-refactor/scripts/validate-rule-dictionary-closure.js');
-    if (!fs.existsSync(closureScript)) return false;
+    const closureSource = path.join(REPO_ROOT_DIR, 'auto-refactor/scripts/validate-rule-dictionary-closure.ts');
+    const closureScript = path.join(REPO_ROOT_DIR, 'auto-refactor/scripts/dist/validate-rule-dictionary-closure.js');
+    if (!fs.existsSync(closureSource)) return false;
     const registryDist = path.join(REPO_ROOT_DIR, 'auto-refactor/dist/core/rules/registry.js');
-    if (!fs.existsSync(registryDist)) {
-      return fs.readFileSync(closureScript, 'utf8').includes('orphan detection rejects an unregistered key');
+    if (!fs.existsSync(closureScript) || !fs.existsSync(registryDist)) {
+      return fs.readFileSync(closureSource, 'utf8').includes('orphan detection rejects an unregistered key');
     }
     const { spawnSync } = require('child_process');
     const run = spawnSync(process.execPath, [closureScript], {
@@ -955,6 +960,33 @@ check(
       missingHelp.some((err) => err.includes("'Help'")) &&
       missingViewLog.some((err) => err.includes("'ViewLog'")) &&
       clean.length === 0
+    );
+  })(),
+);
+
+// --- 命名单源契约与棘轮守卫负向自证 ---
+const NAMING_GOV = require('./lib/naming-governance-core');
+const SLICE_ANALYZERS = require('./lib/staged-slice-analyzers');
+const FAST_NOMENCLATURE = require('./lib/fast-staged-nomenclature');
+
+check(
+  'naming governance core self-probes all match',
+  NAMING_GOV.runSelfProbes().length === 0,
+  NAMING_GOV.runSelfProbes().join('; '),
+);
+check(
+  'naming governance workspace baseline audit passes cleanly',
+  NAMING_GOV.auditWorkspaceNaming().ok === true,
+);
+check(
+  'fast staged nomenclature blocks non-kebab file and AST slice blocks snake_case function',
+  (() => {
+    const fileViolations = [];
+    FAST_NOMENCLATURE.validateFilenameLength('scripts/common/badCamelFile.ts', fileViolations);
+    const fnFindings = SLICE_ANALYZERS.collectSourceSliceFindings('function bad_fn_name() { return 1; }\n', 'src/sample.ts', {}, null);
+    return (
+      fileViolations.some((v) => v.ruleId === 'HYG-NAM-001') &&
+      fnFindings.some((f) => f.rule === 'NAM-MBR-001')
     );
   })(),
 );

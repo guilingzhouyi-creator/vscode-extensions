@@ -35,7 +35,7 @@ import {
     DIMENSION_STANDARDIZATION,
     DIMENSION_SEMANTIC_PURITY,
     DIMENSION_DUPLICATION,
-} from './dimensionLiterals';
+} from './dimension-literals';
 import type { DimensionRule } from './dimension-rule-table-frontend';
 
 /** Hygiene rule flagging naming drift (kebab-case / snake_case violations). */
@@ -50,7 +50,7 @@ const RULE_HYG_DEAD_CODE = 'HYG-DED-001';
  * @param fragments - Substrings a custom rule name may carry.
  * @returns Predicate over a finding.
  */
-function ruleMatches(
+export function ruleMatches(
     rules: readonly string[],
     fragments: readonly string[],
 ): (issue: Issue) => boolean {

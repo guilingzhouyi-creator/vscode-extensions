@@ -2,8 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/event_extractor/composite_event_extractor.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: item_statistics, telemetry_account_lifecycle | 配置: config/domains/event_extractor.json | 信号: EventBus 领域广播
-# 职责说明: 配置驱动的通用提取管线「分组 → 组合 → 物化 → 投影」： - 分组：以 (account_id, transaction_id) 为组合键分组原始事件批次； - 组合：每组折叠为一个 CompositeEventDTO（物品流 + 货币增量 + 元数据）； - 物化：批量落账号 UID 递归树（复用 ItemStatisticsSolver 既有路径，减量下限 0）； - 投影：配置驱动派生视图（按账号/按物品汇总）。 规则表由 config/domains/event_extractor.json 驱动（零硬编码）； 空键守卫：transaction_id 缺失的原始事件不组合、保持逐条落账（不吞没）； 幂等：processed_keys 字典跨批次共享，已处理组键跳过。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: item_statistics,
+# telemetry_account_lifecycle | 配置: config/domains/event_extractor.json | 信号: EventBus 领域广播
+# 职责说明: 配置驱动的通用提取管线「分组 → 组合 → 物化 → 投影」： - 分组：以 (account_id, transaction_id) 为组合键分组原始事件批次； - 组合：
+# 每组折叠为一个 CompositeEventDTO（物品流 + 货币增量 + 元数据）； - 物化：批量落账号 UID 递归树（复用 ItemStatisticsSolver 既有路径，
+# 减量下限 0）； - 投影：配置驱动派生视图（按账号/按物品汇总）。 规则表由 config/domains/event_extractor.json 驱动（零硬编码）； 空键守卫：
+# transaction_id 缺失的原始事件不组合、保持逐条落账（不吞没）； 幂等：processed_keys 字典跨批次共享，已处理组键跳过。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
@@ -11,8 +15,7 @@
 class_name CompositeEventExtractor
 extends RefCounted
 
-## L10: 组合键长度前缀编码（Inv-EC-1）——对任意字段内容无歧义。
-## 旧实现以 KEY_SEP("|") 直接拼接：字段含 "|" 时跨账号分组碰撞（account="a|b" vs "a"+"b|c" 同键）。
+## 组合键长度前缀编码（Inv-EC-1）：对任意字段内容无歧义，防止分隔符拼接引发跨账号键碰撞。
 static func _encode_composite_key(parts: Array) -> String:
 	var key := ""
 	for part in parts:
@@ -94,6 +97,7 @@ static func extract(
 # 步骤1 分组
 # ==============================================================================
 
+## 创建单组事件聚合容器字典
 static func _new_group_entry(rule_id: String, account_id: String, transaction_id: String, projection: String) -> Dictionary:
 	return {
 		"rule_id": rule_id,
@@ -122,6 +126,7 @@ static func group_primitive_events(batch: Array, grouping_rules: Array) -> Dicti
 # 步骤2 组合
 # ==============================================================================
 
+## 将单条原始事件的物品流、货币增量与首条元数据并入组合事件 DTO
 static func _merge_primitive_into_dto(composite_event: CompositeEventDTO, primitive_event: Dictionary) -> void:
 	composite_event.add_item_flow(str(primitive_event["canonical_id"]), str(primitive_event["event_type"]), int(primitive_event["quantity"]))
 	var currency_delta_map: Dictionary = primitive_event.get("currency_delta", {})
@@ -173,6 +178,7 @@ static func materialize(composite_event: CompositeEventDTO, library: AccountItem
 # 步骤4 投影
 # ==============================================================================
 
+## 确保投影结果中存在指定 canonical_id 的子统计桶
 static func _ensure_item_projection_subdict(items: Dictionary, canonical_id: String) -> Dictionary:
 	if not items.has(canonical_id):
 		items[canonical_id] = {}
@@ -267,6 +273,7 @@ static func _resolve_rule(primitive_event: Dictionary, grouping_rules: Array) ->
 		return {"rule_id": "raw", "composite_event": "transaction.raw", "projection": ""}
 	return _match_rule(str(primitive_event["event_type"]), grouping_rules)
 
+## 按 source_event 匹配首条分组规则，未命中时回退 raw 默认规则
 static func _match_rule(event_type: String, grouping_rules: Array) -> Dictionary:
 	for raw_rule in grouping_rules:
 		var rule: Dictionary = raw_rule as Dictionary
@@ -276,6 +283,7 @@ static func _match_rule(event_type: String, grouping_rules: Array) -> Dictionary
 			return rule
 	return {"rule_id": "raw", "composite_event": "transaction.raw", "projection": ""}
 
+## 按 rule_id 精确查找分组规则，未命中时构造回退规则字典
 static func _rule_by_id(rule_id: String, grouping_rules: Array) -> Dictionary:
 	for raw_rule in grouping_rules:
 		var rule: Dictionary = raw_rule as Dictionary
@@ -286,9 +294,9 @@ static func _rule_by_id(rule_id: String, grouping_rules: Array) -> Dictionary:
 	return {"rule_id": rule_id, "composite_event": "transaction.%s" % rule_id, "projection": ""}
 
 # ==============================================================================
-# 配置读取（零硬编码：规则全部来自 event_extractor.json）
 # ==============================================================================
 
+## 从 domains.event_extractor 配置读取分组规则与投影视图定义
 static func _load_rules() -> Dictionary:
 	return {
 		"grouping_rules": GameConfig.get_array("domains.event_extractor", "grouping_rules", []),

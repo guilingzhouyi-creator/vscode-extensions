@@ -1,21 +1,25 @@
 //! Module: taxis_cmd::policy — Encrypted Binary Policy Vault Controller (`TXPF`)
 //! File Path: src/bin/taxis_cmd/policy/mod.rs
-//! Architecture Role: Sole authorized CLI surface for `.taxis-policy.txp` (`TXPF` v1)
+//! Architecture Role: Sole authorized CLI surface for `.taxis-policy.txp` (`TXPF` v4)
 //!   and `.taxis-policy.seal` management.
 //! Dependencies & Triggers: Dispatched by `taxis policy <subcommand>`.
 //! Responsibilities: Dispatch subcommands, enforce `AuthoritySecret`, and format vault summaries.
 //! Exit Semantics & Design Rationale: Unauthenticated mutations reject with `AUTHORITY_BREACH`.
 
+mod hook_actions;
+mod hook_parse;
+mod hygiene_actions;
 mod mutations;
 mod queries;
+mod taxonomy_actions;
 
 use std::path::Path;
 
-use fg_gate::authority::resolve_authority_secret;
+use fg_gate::authority::verify_human_authority;
 use fg_topology::{LoadedPolicyVault, PolicyVaultState, PolicyVaultStore};
 use fractal_git::constants::cli::CliTag;
 
-use super::common::{fail_usage, print_json, reject, CliContext};
+use super::common::{fail_usage, find_arg_value, print_json, reject, CliContext};
 
 /// Prints CLI usage summary for `taxis policy`.
 pub fn print_policy_help() {
@@ -31,6 +35,11 @@ pub fn print_policy_help() {
            add-cell <cell-id>          Register an additional kebab-case workspace domain cell\n\
            lock | unlock               Toggle authority lock (requires AuthoritySecret)\n\
            reset                       Restore compiled strict defaults (requires AuthoritySecret)\n\
+           ext <list|set|remove|reset|strict-unknown|inspect>  Configure dual-track file extension taxonomy\n\
+           hygiene <show|set>          Configure project hygiene strictness profile & capability overrides\n\
+           hook <list|add|enable|disable|remove>  Manage kernel-controlled custom lifecycle hooks\n\
+           log-gc <show|set>           Configure automated 7d/14d structured log disk GC & ±3d anomaly pinning\n\
+           limits <show|set|reset>     Configure four-tier projection & commit batch limits\n\
            check <branch>              Evaluate a branch name against current vault grammar"
     );
 }
@@ -56,6 +65,11 @@ pub fn handle_policy(ctx: &CliContext) {
         "lock" => mutations::handle_set_lock(ctx, true),
         "unlock" => mutations::handle_set_lock(ctx, false),
         "reset" => mutations::handle_policy_reset(ctx),
+        "ext" => taxonomy_actions::handle_policy_ext(ctx),
+        "hygiene" => hygiene_actions::handle_policy_hygiene(ctx),
+        "hook" | "hooks" => hook_actions::handle_policy_hook(ctx),
+        "log-gc" | "log_gc" => hygiene_actions::handle_policy_log_gc(ctx),
+        "limits" => taxonomy_actions::handle_policy_limits(ctx),
         "check" => queries::handle_policy_check(ctx),
         other => fail_usage(format!(
             "unknown policy subcommand '{other}'; run 'taxis policy --help'"
@@ -63,11 +77,12 @@ pub fn handle_policy(ctx: &CliContext) {
     }
 }
 
-pub(super) fn require_authority(git_dir: &Path, action: &str) {
-    if let Err(auth_err) = resolve_authority_secret(git_dir) {
+pub(super) fn require_authority(ctx: &CliContext, action: &str) {
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    if let Err(auth_err) = verify_human_authority(&ctx.git_dir, token_arg) {
         reject(
             CliTag::AUTHORITY_BREACH,
-            format!("taxis policy {action} requires verified AuthoritySecret: {auth_err}"),
+            format!("taxis policy {action} requires verified human authority: {auth_err}"),
         );
     }
 }

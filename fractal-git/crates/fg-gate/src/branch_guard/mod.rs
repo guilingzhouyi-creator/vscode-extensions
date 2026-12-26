@@ -71,14 +71,13 @@ impl BranchGuard {
                     TopologyVerifier::assert_legal_fork(parent, child)?;
                 }
                 let mut warnings = Vec::new();
-                let parsed_child =
-                    match FractalRef::from_git_ref_checked(child_raw, &floor.spec, false) {
-                        Ok(valid) => Some(valid),
-                        Err(advisory_err) => {
-                            warnings.push(format!("FGT-TOP-001 (advisory): {advisory_err}"));
-                            parsed_loose
-                        }
-                    };
+                let parsed_child = match FractalRef::from_git_ref_checked(child_raw, &floor.spec) {
+                    Ok(valid) => Some(valid),
+                    Err(advisory_err) => {
+                        warnings.push(format!("FGT-TOP-001 (advisory): {advisory_err}"));
+                        parsed_loose
+                    }
+                };
                 Ok(BranchGateOutcome {
                     warnings,
                     parsed_child,
@@ -95,7 +94,7 @@ impl BranchGuard {
                         parsed_child: parsed_loose,
                     });
                 }
-                let strict_child = FractalRef::from_git_ref_checked(child_raw, &floor.spec, false)?;
+                let strict_child = FractalRef::from_git_ref_checked(child_raw, &floor.spec)?;
                 Self::assert_strict_parent_fork(
                     &strict_child,
                     parent_ref.as_ref(),

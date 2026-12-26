@@ -135,8 +135,10 @@ function controlledProjects() {
     if (dynamicNames && dynamicNames.length > 0) {
       return dynamicNames;
     }
-  } catch {
-    // Fall back to dictionary if resolver fails
+  } catch (err) {
+    if (err && err.code !== "MODULE_NOT_FOUND") {
+      process.stderr.write(`[commit-contract] registry resolver fallback: ${err.message || String(err)}\n`);
+    }
   }
   try {
     const dictionary = JSON.parse(
@@ -148,9 +150,10 @@ function controlledProjects() {
         ? rule.controlledProjects
         : [];
     if (declared.length > 0) return declared.map((p) => p.toLowerCase());
-  } catch {
-    // A missing dictionary must not silently accept every project name; fall back to the shipped
-    // enumeration so the guard still rejects an unauthorised identifier.
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      process.stderr.write(`[commit-contract] dictionary fallback: ${err.message || String(err)}\n`);
+    }
   }
   return [
     "workspace-timing",

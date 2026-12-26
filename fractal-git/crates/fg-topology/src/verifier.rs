@@ -10,10 +10,26 @@ use fg_core::error::{FractalError, FractalResult};
 /// Verifier for legal topological branch promotions.
 pub struct TopologyVerifier;
 
+#[cold]
+fn scope_violation_err(path: &str, scopes: &[String]) -> FractalError {
+    FractalError::TopologyBreach {
+        source_ref: path.to_owned(),
+        target_ref: format!("Scope({scopes:?})"),
+        reason: "Scope violation: modified file falls outside worktree delegated region".into(),
+    }
+}
+
 impl TopologyVerifier {
     /// Validates whether merging `source` into `target` is mathematically
     /// and architecturally legal.
     pub fn assert_legal_merge(source: &FractalRef, target: &FractalRef) -> FractalResult<()> {
+        if source.is_ephemeral_checkpoint() || target.is_ephemeral_checkpoint() {
+            return Err(FractalError::TopologyBreach {
+                source_ref: source.to_git_ref(),
+                target_ref: target.to_git_ref(),
+                reason: "Ephemeral checkpoint refs cannot be directly merged; use 'taxis checkpoint promote' so Ring 0 gates run".into(),
+            });
+        }
         match (source, target) {
             // Level 1: SubAgent can only merge into its direct parent Card worktree
             (
@@ -94,7 +110,6 @@ impl TopologyVerifier {
         new_ref: &FractalRef,
         old_raw: &str,
         new_raw: &str,
-        allow_card_migrate: bool,
     ) -> FractalResult<()> {
         if old_ref.is_protected() {
             return Err(FractalError::TopologyBreach {
@@ -122,7 +137,7 @@ impl TopologyVerifier {
                 },
                 FractalRef::CardWorktree {
                     cell_id: new_cell,
-                    card_id: new_card,
+                    ..
                 },
             ) => {
                 if old_cell != new_cell {
@@ -131,19 +146,6 @@ impl TopologyVerifier {
                         target_ref: new_raw.to_owned(),
                         reason: format!(
                             "cross-cell rename forbidden: card '{old_card}' belongs to cell '{old_cell}', cannot rename into '{new_cell}'"
-                        ),
-                    });
-                }
-                if allow_card_migrate
-                    && (old_card != new_card
-                        || !FractalRef::is_predecessor_card_ref(old_raw)
-                        || FractalRef::is_predecessor_card_ref(new_raw))
-                {
-                    return Err(FractalError::TopologyBreach {
-                        source_ref: old_raw.to_owned(),
-                        target_ref: new_raw.to_owned(),
-                        reason: format!(
-                            "migration rename must keep card_id '{old_card}' and target canonical 'cell/{old_cell}/card/{old_card}/main'"
                         ),
                     });
                 }
@@ -193,15 +195,67 @@ impl TopologyVerifier {
     ) -> FractalResult<()> {
         for path in modified_paths {
             if !worktree.projection.contains_path(path) {
-                return Err(FractalError::TopologyBreach {
-                    source_ref: path.clone(),
-                    target_ref: format!("Scope({:?})", worktree.projection.scopes),
-                    reason:
-                        "Scope violation: modified file falls outside worktree delegated region"
-                            .into(),
-                });
+                return Err(scope_violation_err(path, &worktree.projection.scopes));
             }
         }
         Ok(())
+    }
+
+    /// Asserts that `child_scope` stays within `parent_scope` and preserves intersecting
+    /// parent exclusion patterns across worktree delegation boundaries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::TopologyBreach`] when `child_scope` widens beyond `parent_scope`
+    /// or omits an intersecting parent exclusion.
+    pub fn assert_parent_worktree_subsumption(
+        parent_scope: &crate::worktree::ScopeProjection,
+        child_scope: &crate::worktree::ScopeProjection,
+        parent_ref: &str,
+        child_ref: &str,
+    ) -> FractalResult<()> {
+        parent_scope
+            .assert_subsumes(child_scope)
+            .map_err(|err| match err {
+                FractalError::TopologyBreach { reason, .. } => FractalError::TopologyBreach {
+                    source_ref: child_ref.to_owned(),
+                    target_ref: parent_ref.to_owned(),
+                    reason,
+                },
+                other => other,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TopologyVerifier;
+    use crate::worktree::ScopeProjection;
+
+    #[test]
+    fn parent_worktree_subsumption_enforces_subset_and_excludes() {
+        let parent = ScopeProjection::scoped(vec!["crates/fg-core".to_owned()])
+            .with_excludes(vec!["crates/fg-core/private".to_owned()]);
+        let valid_child = ScopeProjection::scoped(vec!["crates/fg-core/src".to_owned()]);
+        assert!(TopologyVerifier::assert_parent_worktree_subsumption(
+            &parent,
+            &valid_child,
+            "fractal/cell/core/card/a",
+            "fractal/cell/core/card/a/sub/b",
+        )
+        .is_ok());
+
+        let breaching_child = ScopeProjection::scoped(vec!["crates/fg-core/private".to_owned()]);
+        let err = TopologyVerifier::assert_parent_worktree_subsumption(
+            &parent,
+            &breaching_child,
+            "fractal/cell/core/card/a",
+            "fractal/cell/core/card/a/sub/b",
+        )
+        .expect_err("breaching child must be rejected");
+        assert!(matches!(
+            err,
+            fg_core::error::FractalError::TopologyBreach { .. }
+        ));
     }
 }

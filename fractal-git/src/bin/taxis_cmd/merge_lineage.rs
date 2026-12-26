@@ -6,8 +6,6 @@
 //! Responsibilities: Preserve topological audit history and remove completed card/sub branches.
 //! Exit Semantics & Design Rationale: Best-effort ledger persistence and atomic container ref sync.
 
-use fg_native::sections::refs::RefsSection;
-use fg_native::RepoDocument;
 use fg_topology::lineage::{LineageEventKind, LineageLedger, LineageRecordParams};
 use fractal_git::{DiskRefStore, FractalRef, Oid, RefStore};
 
@@ -67,17 +65,6 @@ pub(super) fn maybe_reclaim_merged_source(view: &RepoView, ctx: &MergeLineageCon
     let ref_store = DiskRefStore::new(view.git_dir());
     if ref_store.delete_ref(&full_ref).ok() != Some(true) {
         return;
-    }
-    let container_path = fg_native::container_path(view.git_dir());
-    if let Ok(mut doc) = RepoDocument::load(&container_path) {
-        let mut new_refs = RefsSection::new();
-        for r in doc.refs.records() {
-            if r.name != full_ref {
-                let _ = new_refs.upsert(r.clone());
-            }
-        }
-        doc.refs = new_refs;
-        let _ = doc.save_atomic(&container_path);
     }
     let (cell_opt, _, _) = extract_ref_coordinates(Some(&parsed));
     let commit_hex = ctx.merged_commit.to_hex();

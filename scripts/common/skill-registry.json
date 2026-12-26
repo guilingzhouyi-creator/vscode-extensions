@@ -5,35 +5,187 @@
     "template": "【触发：{triggers}】{pitch}",
     "separator": "/",
     "descriptionWindow": {
-      "min": 50,
-      "max": 200
+      "min": 40,
+      "max": 135
     },
     "triggerWindow": {
-      "min": 6,
-      "max": 9
+      "min": 4,
+      "max": 7
     },
     "maxTriggerReuse": 3,
     "classes": {
       "intent": [
-        "写", "实现", "重构", "修复", "排查", "排错", "提交", "打包", "发布", "审查", "调查", "设计", "优化", "测试",
-        "归档", "同步", "派发", "授权", "校准", "建模", "拆分", "消融", "新增", "修改", "删除", "迁移", "治理", "验收",
-        "澄清", "回归", "加固", "隔离", "联调", "评审", "校对", "调样式", "发版", "排障",
-        "split", "merge", "route", "mask", "debug", "verify", "build", "audit", "sync", "guard", "cache", "prune",
-        "hash", "parse", "lint", "pack", "bench", "lease", "review", "clean", "test", "commit", "fix", "write",
-        "design", "clarify", "author", "bump", "release", "archive", "isolate", "stage", "style", "score", "model",
-        "unwrap", "drain", "spawn", "deploy", "triage"
+        "写",
+        "实现",
+        "重构",
+        "修复",
+        "排查",
+        "排错",
+        "提交",
+        "打包",
+        "发布",
+        "审查",
+        "调查",
+        "设计",
+        "优化",
+        "测试",
+        "归档",
+        "同步",
+        "派发",
+        "授权",
+        "校准",
+        "建模",
+        "拆分",
+        "消融",
+        "新增",
+        "修改",
+        "删除",
+        "迁移",
+        "治理",
+        "验收",
+        "澄清",
+        "回归",
+        "加固",
+        "隔离",
+        "联调",
+        "评审",
+        "校对",
+        "调样式",
+        "发版",
+        "排障",
+        "split",
+        "merge",
+        "route",
+        "mask",
+        "debug",
+        "verify",
+        "build",
+        "audit",
+        "sync",
+        "guard",
+        "cache",
+        "prune",
+        "hash",
+        "parse",
+        "lint",
+        "pack",
+        "bench",
+        "lease",
+        "review",
+        "clean",
+        "test",
+        "commit",
+        "fix",
+        "write",
+        "design",
+        "clarify",
+        "author",
+        "bump",
+        "release",
+        "archive",
+        "isolate",
+        "stage",
+        "style",
+        "score",
+        "model",
+        "unwrap",
+        "drain",
+        "spawn",
+        "deploy",
+        "triage"
       ],
       "symptom": [
-        "报错", "崩溃", "卡顿", "泄漏", "冲突", "失败", "死循环", "超时", "漂移", "膨胀", "堵塞", "抖动", "悬挂",
-        "越界", "返工", "注水", "套娃", "降级", "复发", "卡住", "丢失", "不一致",
-        "crash", "leak", "drift", "stale", "bloat", "panic", "stall", "fail", "loop", "skew", "corrupt", "broken",
-        "bypass", "oom", "cycle", "slow", "jank", "rework", "orphan", "flaky", "glitch", "dead", "torn", "ghost",
-        "gaming", "lag", "nested", "reject", "partial", "churn", "block", "breach", "dirty"
+        "报错",
+        "崩溃",
+        "卡顿",
+        "泄漏",
+        "冲突",
+        "失败",
+        "死循环",
+        "超时",
+        "漂移",
+        "膨胀",
+        "堵塞",
+        "抖动",
+        "悬挂",
+        "越界",
+        "返工",
+        "注水",
+        "套娃",
+        "降级",
+        "复发",
+        "卡住",
+        "丢失",
+        "不一致",
+        "crash",
+        "leak",
+        "drift",
+        "stale",
+        "bloat",
+        "panic",
+        "stall",
+        "fail",
+        "loop",
+        "skew",
+        "corrupt",
+        "broken",
+        "bypass",
+        "oom",
+        "cycle",
+        "slow",
+        "jank",
+        "rework",
+        "orphan",
+        "flaky",
+        "glitch",
+        "dead",
+        "torn",
+        "ghost",
+        "gaming",
+        "lag",
+        "nested",
+        "reject",
+        "partial",
+        "churn",
+        "block",
+        "breach",
+        "dirty"
       ],
       "technical": [
-        "SSOT", "CAS", "LUT", "SoA", "CSS", "JSON", "YAML", "Rust", "Cargo", "taxis", "Godot", "GDScript", "vsix",
-        "commit", "audit", "subagent", "Praxis", "ELOC", "LOC", "CC", "Depth", "JSDoc", "CAI", "ARCH", "FGT", "SSCCE",
-        "Doubt", "TDD", "HotSync", "RingBuffer", "git", "pwsh", "bash", "X-Y"
+        "SSOT",
+        "CAS",
+        "LUT",
+        "SoA",
+        "CSS",
+        "JSON",
+        "YAML",
+        "Rust",
+        "Cargo",
+        "taxis",
+        "Godot",
+        "GDScript",
+        "vsix",
+        "commit",
+        "audit",
+        "subagent",
+        "Praxis",
+        "ELOC",
+        "LOC",
+        "CC",
+        "Depth",
+        "JSDoc",
+        "CAI",
+        "ARCH",
+        "FGT",
+        "SSCCE",
+        "Doubt",
+        "TDD",
+        "HotSync",
+        "RingBuffer",
+        "git",
+        "pwsh",
+        "bash",
+        "X-Y"
       ]
     }
   },
@@ -77,36 +229,54 @@
         "coding-craft",
         "complexity-budget",
         "facade-discipline",
-        "defensive-security-and-taint-safety",
-        "debugging-and-error-recovery",
-        "constraint-driven-development",
-        "tiered-cache-and-wal-persistence"
+        "gate-governance",
+        "constraint-driven-development"
       ],
       "scenarios": [
         {
           "intent": "Add or update taxis CLI subcommands and plumbing",
           "posture": "construct",
-          "skills": ["fractal-git-dev", "rust-engineering", "test-benchmark-engineering"]
+          "skills": [
+            "fractal-git-dev",
+            "rust-engineering",
+            "test-benchmark-engineering"
+          ]
         },
         {
           "intent": "taxis binary output differs byte-for-byte from git",
           "posture": "explore",
-          "skills": ["fractal-git-dev", "taxis-daemon-and-agent-control", "algorithmic-operator-engineering"]
+          "skills": [
+            "fractal-git-dev",
+            "taxis-daemon-and-agent-control",
+            "algorithmic-operator-engineering"
+          ]
         },
         {
           "intent": "Persistent daemon IPC, blackboard leases, or quarantine replay",
           "posture": "construct",
-          "skills": ["taxis-daemon-and-agent-control", "state-concurrency-and-crash-recovery", "test-benchmark-engineering"]
+          "skills": [
+            "taxis-daemon-and-agent-control",
+            "state-concurrency-and-crash-recovery",
+            "test-benchmark-engineering"
+          ]
         },
         {
           "intent": "Concurrent index tree write crash recovery or unsafe proofs",
           "posture": "explore",
-          "skills": ["fractal-git-dev", "state-concurrency-and-crash-recovery", "defensive-security-and-taint-safety"]
+          "skills": [
+            "fractal-git-dev",
+            "state-concurrency-and-crash-recovery",
+            "gate-governance"
+          ]
         },
         {
           "intent": "Enrich thin crate facades and eliminate trampolines",
-          "posture": "refactor",
-          "skills": ["fractal-git-dev", "facade-discipline", "rust-engineering"]
+          "posture": "construct",
+          "skills": [
+            "fractal-git-dev",
+            "facade-discipline",
+            "rust-engineering"
+          ]
         }
       ]
     },
@@ -130,42 +300,65 @@
         "coding-craft",
         "complexity-budget",
         "facade-discipline",
-        "debugging-and-error-recovery",
         "constraint-driven-development",
         "rule-catalog-governance",
-        "state-concurrency-and-crash-recovery",
-        "tiered-cache-and-wal-persistence"
+        "state-concurrency-and-crash-recovery"
       ],
       "scenarios": [
         {
           "intent": "Add analyzer or rule and register SSOT metadata",
           "posture": "construct",
-          "skills": ["auto-refactor-dev", "sparse-moe-and-ast-routing", "rule-catalog-governance", "test-benchmark-engineering"]
+          "skills": [
+            "auto-refactor-dev",
+            "sparse-moe-and-ast-routing",
+            "rule-catalog-governance",
+            "test-benchmark-engineering"
+          ]
         },
         {
           "intent": "Optimize 5-tier Sparse MoE routing and lazy AST projection",
-          "posture": "refactor",
-          "skills": ["sparse-moe-and-ast-routing", "algorithmic-operator-engineering", "tiered-cache-and-wal-persistence"]
+          "posture": "construct",
+          "skills": [
+            "sparse-moe-and-ast-routing",
+            "algorithmic-operator-engineering",
+            "state-concurrency-and-crash-recovery"
+          ]
         },
         {
           "intent": "Debug LayerVFS forks, 3-ply MCTS, or preset recipe plugins",
           "posture": "construct",
-          "skills": ["praxis-vfs-and-trajectory-learning", "auto-refactor-dev", "test-benchmark-engineering"]
+          "skills": [
+            "praxis-vfs-and-trajectory-learning",
+            "auto-refactor-dev",
+            "test-benchmark-engineering"
+          ]
         },
         {
           "intent": "Rust native operator output diverges from TS shim",
-          "posture": "explore",
-          "skills": ["auto-refactor-dev", "rust-engineering", "debugging-and-error-recovery"]
+          "posture": "review",
+          "skills": [
+            "auto-refactor-dev",
+            "rust-engineering",
+            "test-benchmark-engineering"
+          ]
         },
         {
           "intent": "Detect score padding, gaming, or telemetry boundary failures",
           "posture": "review",
-          "skills": ["telemetry-statistical-modeling", "constraint-driven-development", "auto-refactor-dev"]
+          "skills": [
+            "telemetry-statistical-modeling",
+            "constraint-driven-development",
+            "auto-refactor-dev"
+          ]
         },
         {
           "intent": "Split bloated modules and dissolve pass-through trampolines",
-          "posture": "refactor",
-          "skills": ["auto-refactor-dev", "facade-discipline", "complexity-budget"]
+          "posture": "construct",
+          "skills": [
+            "auto-refactor-dev",
+            "facade-discipline",
+            "complexity-budget"
+          ]
         }
       ]
     },
@@ -180,40 +373,53 @@
         "state-concurrency-and-crash-recovery",
         "interaction-design-physics",
         "test-benchmark-engineering",
-        "release-package-workflow"
+        "batch-commit"
       ],
       "supports": [
         "spec-driven-development",
         "coding-craft",
         "complexity-budget",
         "facade-discipline",
-        "debugging-and-error-recovery",
-        "defensive-security-and-taint-safety",
         "constraint-driven-development",
         "algorithmic-operator-engineering",
-        "gate-governance",
-        "tiered-cache-and-wal-persistence"
+        "gate-governance"
       ],
       "scenarios": [
         {
           "intent": "Webview jank, frame drops, or IME send glitch",
-          "posture": "explore",
-          "skills": ["workspace-timing-dev", "interaction-design-physics", "algorithmic-operator-engineering"]
+          "posture": "review",
+          "skills": [
+            "workspace-timing-dev",
+            "interaction-design-physics",
+            "algorithmic-operator-engineering"
+          ]
         },
         {
           "intent": "Buffer loss on process kill or journal replay divergence",
-          "posture": "explore",
-          "skills": ["workspace-timing-dev", "state-concurrency-and-crash-recovery", "test-benchmark-engineering"]
+          "posture": "review",
+          "skills": [
+            "workspace-timing-dev",
+            "state-concurrency-and-crash-recovery",
+            "test-benchmark-engineering"
+          ]
         },
         {
           "intent": "Package vsix and run HotSync with changelog alignment",
           "posture": "construct",
-          "skills": ["release-package-workflow", "workspace-timing-dev", "gate-governance"]
+          "skills": [
+            "batch-commit",
+            "workspace-timing-dev",
+            "gate-governance"
+          ]
         },
         {
           "intent": "Consolidate multi-parameter APIs and extension facades",
-          "posture": "refactor",
-          "skills": ["workspace-timing-dev", "facade-discipline", "coding-craft"]
+          "posture": "construct",
+          "skills": [
+            "workspace-timing-dev",
+            "facade-discipline",
+            "coding-craft"
+          ]
         }
       ]
     },
@@ -234,147 +440,148 @@
         "coding-craft",
         "complexity-budget",
         "state-concurrency-and-crash-recovery",
-        "debugging-and-error-recovery",
         "constraint-driven-development"
       ],
       "scenarios": [
         {
           "intent": "Draft 4-stage spec before building new gameplay",
           "posture": "construct",
-          "skills": ["spec-driven-development", "webgames-workflow", "test-benchmark-engineering"]
+          "skills": [
+            "spec-driven-development",
+            "webgames-workflow",
+            "test-benchmark-engineering"
+          ]
         },
         {
           "intent": "Eliminate per-frame object allocation in gameplay loops",
-          "posture": "refactor",
-          "skills": ["webgames-workflow", "algorithmic-operator-engineering", "complexity-budget"]
+          "posture": "construct",
+          "skills": [
+            "webgames-workflow",
+            "algorithmic-operator-engineering",
+            "complexity-budget"
+          ]
         },
         {
           "intent": "GameConfig schema mismatches UI snapshot state",
-          "posture": "explore",
-          "skills": ["webgames-workflow", "debugging-and-error-recovery", "coding-craft"]
+          "posture": "review",
+          "skills": [
+            "webgames-workflow",
+            "test-benchmark-engineering",
+            "coding-craft"
+          ]
         },
         {
           "intent": "Implement damped motion and power-law vignette curves",
           "posture": "construct",
-          "skills": ["webgames-workflow", "interaction-design-physics", "test-benchmark-engineering"]
-        }
-      ]
-    },
-    {
-      "id": "gate-infra",
-      "order": 5,
-      "title": "Gate & Shell Infrastructure",
-      "subtitle": "scripts / pre-commit / CI",
-      "archetype": "infra-tool",
-      "chain": [
-        "gate-governance",
-        "defensive-security-and-taint-safety",
-        "coding-craft",
-        "test-benchmark-engineering",
-        "release-package-workflow"
-      ],
-      "supports": [
-        "constraint-driven-development",
-        "debugging-and-error-recovery",
-        "docs-archive-governance",
-        "rule-catalog-governance"
-      ],
-      "scenarios": [
-        {
-          "intent": "Add gate step and register step/rule IDs",
-          "posture": "construct",
-          "skills": ["gate-governance", "rule-catalog-governance", "test-benchmark-engineering"]
+          "skills": [
+            "webgames-workflow",
+            "interaction-design-physics",
+            "test-benchmark-engineering"
+          ]
         },
         {
-          "intent": "PowerShell and Bash gate semantics diverge",
-          "posture": "explore",
-          "skills": ["gate-governance", "coding-craft", "debugging-and-error-recovery"]
-        },
-        {
-          "intent": "Audit recursive delete or path-traversal taint risks",
-          "posture": "guardian",
-          "skills": ["defensive-security-and-taint-safety", "gate-governance", "coding-craft"]
-        }
-      ]
-    },
-    {
-      "id": "skill-rule-governance",
-      "order": 6,
-      "title": "Skill & Rule Meta-Governance",
-      "subtitle": ".agents / rule-catalog",
-      "archetype": "skill-governance",
-      "chain": [
-        "skill-governance",
-        "rule-catalog-governance",
-        "docs-archive-governance",
-        "batch-commit"
-      ],
-      "supports": [
-        "coding-craft",
-        "complexity-budget",
-        "gate-governance",
-        "subagent-orchestration",
-        "constraint-driven-development"
-      ],
-      "scenarios": [
-        {
-          "intent": "Add or optimize skills, JIT references, and mirror parity",
-          "posture": "construct",
-          "skills": ["skill-governance", "docs-archive-governance", "batch-commit"]
-        },
-        {
-          "intent": "Register rule IDs and verify bidirectional SSOT closure",
-          "posture": "construct",
-          "skills": ["rule-catalog-governance", "skill-governance", "gate-governance"]
-        },
-        {
-          "intent": "技能描述命中率低或调用含义不清",
+          "intent": "Build visual adapters, canary switches, chronicle DLC or .kmod sandboxes",
           "posture": "review",
-          "skills": ["skill-governance", "subagent-orchestration", "coding-craft"]
-        },
-        {
-          "intent": "多智能体任务装配与沙箱隔离",
-          "posture": "construct",
-          "skills": ["subagent-orchestration", "skill-governance", "gate-governance"]
+          "skills": [
+            "webgames-workflow",
+            "state-concurrency-and-crash-recovery",
+            "constraint-driven-development"
+          ]
         }
       ]
     },
     {
       "id": "workspace-meta",
-      "order": 7,
-      "title": "Parallel Delivery & Meta-Governance",
-      "subtitle": "commits / archive / release",
+      "order": 5,
+      "title": "Workspace Gates, Skills & Delivery",
+      "subtitle": "scripts / .agents / rule-catalog / commits",
       "archetype": "workspace-meta",
       "chain": [
-        "batch-commit",
-        "constraint-driven-development",
+        "gate-governance",
+        "skill-governance",
+        "rule-catalog-governance",
         "docs-archive-governance",
-        "release-package-workflow"
+        "batch-commit",
+        "constraint-driven-development"
       ],
       "supports": [
         "subagent-orchestration",
-        "rule-catalog-governance",
         "coding-craft",
         "complexity-budget",
-        "test-benchmark-engineering",
-        "debugging-and-error-recovery",
-        "gate-governance"
+        "test-benchmark-engineering"
       ],
       "scenarios": [
         {
-          "intent": "Stage atomic commits alongside dirty parallel sessions",
+          "intent": "Add gate step, register IDs, or fix shell parity and taint guards",
           "posture": "guardian",
-          "skills": ["batch-commit", "subagent-orchestration", "constraint-driven-development"]
+          "skills": [
+            "gate-governance",
+            "rule-catalog-governance",
+            "test-benchmark-engineering"
+          ]
         },
         {
-          "intent": "Diagnose commit-msg-gate or forbidden-term rejection",
+          "intent": "PowerShell and Bash gate semantics diverge",
           "posture": "review",
-          "skills": ["batch-commit", "rule-catalog-governance", "gate-governance"]
+          "skills": [
+            "gate-governance",
+            "coding-craft",
+            "test-benchmark-engineering"
+          ]
+        },
+        {
+          "intent": "Add or optimize skills, JIT references, and export parity",
+          "posture": "guardian",
+          "skills": [
+            "skill-governance",
+            "docs-archive-governance",
+            "batch-commit"
+          ]
+        },
+        {
+          "intent": "Register rule IDs and verify bidirectional SSOT closure",
+          "posture": "guardian",
+          "skills": [
+            "rule-catalog-governance",
+            "skill-governance",
+            "gate-governance"
+          ]
+        },
+        {
+          "intent": "技能描述命中率低或调用含义不清",
+          "posture": "review",
+          "skills": [
+            "skill-governance",
+            "subagent-orchestration",
+            "coding-craft"
+          ]
+        },
+        {
+          "intent": "多智能体任务装配与沙箱隔离",
+          "posture": "guardian",
+          "skills": [
+            "subagent-orchestration",
+            "skill-governance",
+            "gate-governance"
+          ]
+        },
+        {
+          "intent": "Stage atomic commits, vsix release, or diagnose commit gate block",
+          "posture": "guardian",
+          "skills": [
+            "batch-commit",
+            "subagent-orchestration",
+            "constraint-driven-development"
+          ]
         },
         {
           "intent": "Align version bumps, changelogs, and milestone archives",
           "posture": "review",
-          "skills": ["release-package-workflow", "docs-archive-governance", "batch-commit"]
+          "skills": [
+            "batch-commit",
+            "docs-archive-governance",
+            "rule-catalog-governance"
+          ]
         }
       ]
     }
@@ -382,24 +589,37 @@
   "skills": {
     "algorithmic-operator-engineering": {
       "layer": "universal-methodology",
-      "pitch": "Apply 5-step SoA/LUT complexity reduction and differential parity verification on hot-loop bottlenecks.",
+      "pitch": "SoA/LUT complexity reduction and differential parity on hot loops.",
       "purpose": "Drop algorithmic complexity via SoA inversion, LUTs, and single-pass fusion backed by byte-parity microbenchmarks.",
-      "triggers": ["bench", "route", "slow", "jank", "SoA", "LUT", "SWAR", "SIMD"],
+      "triggers": [
+        "bench",
+        "route",
+        "slow",
+        "SoA",
+        "LUT",
+        "SIMD"
+      ],
       "situations": [
         "An operator hits O(n^2) slowdown on large repos",
         "Object-heavy loops need TypedArray/SoA layout inversion",
         "Optimized native code needs byte-parity proof against baseline"
       ],
       "verification": [
-        "node auto-refactor/scripts/bench-hot-paths.js",
+        "npm --prefix auto-refactor run build && npm --prefix auto-refactor run hotpath-bench",
         "node auto-refactor/scripts/validate-native-benchmark.js"
       ]
     },
     "auto-refactor-dev": {
       "layer": "domain-adapter",
-      "pitch": "Govern auto-refactor 6-layer engine, Rust/TS byte parity, Stage 0-3 analyzers, Praxis SDK, and telemetry guards.",
+      "pitch": "auto-refactor 6-layer engine, Rust/TS parity, MoE analyzers & telemetry.",
       "purpose": "Ensure engine/analyzer edits preserve Rust+TS parity, PathClassifier SSOT, project neutrality, and gate ratchets.",
-      "triggers": ["refactor", "audit", "broken", "skew", "Praxis", "Oxc", "Stage0"],
+      "triggers": [
+        "audit",
+        "refactor",
+        "skew",
+        "Praxis",
+        "Oxc"
+      ],
       "situations": [
         "Add or split a built-in analyzer without losing Rust/TS parity",
         "Audit telemetry ingesters or preset-based trajectory plugins",
@@ -412,9 +632,16 @@
     },
     "batch-commit": {
       "layer": "workspace-governance",
-      "pitch": "Plan 6-layer atomic commits, strip forbidden prose, enforce 5D diff bounds, and run offline commit-msg gates.",
+      "pitch": "6-layer atomic commits, 5D bounds, VSIX -HotSync, semver & changelogs.",
       "purpose": "Split multi-file changes into revertible atomic commits while avoiding forbidden terms and parallel-session bleed.",
-      "triggers": ["commit", "stage", "fix", "reject", "block", "git", "5D", "slang"],
+      "triggers": [
+        "commit",
+        "stage",
+        "reject",
+        "pack",
+        "release",
+        "vsix"
+      ],
       "situations": [
         "Split cross-layer changes into clean revertible batches",
         "Fix commit-msg-gate rejections or STAGED-DIFF-14 overflows",
@@ -422,14 +649,22 @@
       ],
       "verification": [
         "pwsh -File scripts/ps1/commit-msg-gate.ps1 <msg-file>",
-        "pwsh -File scripts/ps1/pre-commit-gate.ps1"
+        "pwsh -File scripts/ps1/pre-commit-gate.ps1",
+        "pwsh -File scripts/ps1/package.ps1 -HotSync"
       ]
     },
     "coding-craft": {
       "layer": "universal-methodology",
-      "pitch": "Enforce contract naming, explicit errors, exhaustive types, minimal exports, and unidirectional dependencies.",
+      "pitch": "Contract naming, typed errors, exhaustive types, minimal exports & DAG deps.",
       "purpose": "Apply language-agnostic function/module craft aligned with 536 SSOT rules on every code write or review.",
-      "triggers": ["write", "design", "review", "broken", "cycle", "SSOT", "types", "export"],
+      "triggers": [
+        "write",
+        "design",
+        "cycle",
+        "types",
+        "export",
+        "SSOT"
+      ],
       "situations": [
         "Design exported APIs with explicit Result/typed-error semantics",
         "Eliminate empty catches, any casts, and cyclic module imports",
@@ -442,9 +677,16 @@
     },
     "complexity-budget": {
       "layer": "universal-methodology",
-      "pitch": "Enforce CC<=15, Depth<=4, ELOC<=900, LOC<=1400, 6-field JSDoc, and zero loop allocations when splitting hot files.",
+      "pitch": "Enforce CC<=15, Depth<=4, ELOC<=900, 6-field JSDoc & zero loop allocs.",
       "purpose": "Compress nested branches into guard clauses and decompose oversized modules while eliminating VOL-DOC-001 alerts.",
-      "triggers": ["split", "prune", "bloat", "nested", "ELOC", "CC", "Depth", "JSDoc"],
+      "triggers": [
+        "split",
+        "prune",
+        "bloat",
+        "nested",
+        "ELOC",
+        "CC"
+      ],
       "situations": [
         "Split >= 800 ELOC files cleanly within dual-track budgets",
         "Flatten nested conditionals to early-return guard clauses",
@@ -457,9 +699,16 @@
     },
     "constraint-driven-development": {
       "layer": "universal-methodology",
-      "pitch": "Run Floor Guard ratchets and adversarial Doubt loops before delivery; forbid baseline weakening or partial hacks.",
+      "pitch": "Floor Guard ratchets and adversarial Doubt loops; ban baseline weakening.",
       "purpose": "Falsify edge assumptions and verify complete, unrelaxed gates before claiming completion or merging.",
-      "triggers": ["verify", "merge", "bypass", "partial", "Doubt", "Floor", "ratchet", "gate"],
+      "triggers": [
+        "verify",
+        "merge",
+        "bypass",
+        "partial",
+        "Doubt",
+        "Floor"
+      ],
       "situations": [
         "Stress-test boundary assumptions before final merge verdict",
         "Prevent threshold lowering or skipped assertions under failures",
@@ -469,40 +718,18 @@
         "pwsh -File scripts/ps1/audit-all.ps1"
       ]
     },
-    "debugging-and-error-recovery": {
-      "layer": "universal-methodology",
-      "pitch": "Debug via Observe-Hypothesize-SSCCE-MinimalFix and strict stop-after-2-failures discipline without guesswork.",
-      "purpose": "Isolate root causes with minimal reproducible harnesses and halt guessing after two failed fix attempts.",
-      "triggers": ["debug", "triage", "crash", "fail", "flaky", "SSCCE", "stack", "repro"],
-      "situations": [
-        "Pinpoint intermittent test or runtime crashes with an SSCCE",
-        "Halt speculative edits after two failed fix hypotheses",
-        "Trace regression origin cleanly before patching production code"
-      ],
-      "verification": [
-        "cd auto-refactor && npm test"
-      ]
-    },
-    "defensive-security-and-taint-safety": {
-      "layer": "universal-methodology",
-      "pitch": "Guard recursive deletes (GUARD-DESTR-001), read-only auto vars (GUARD-VAR-001), junctions, and taint boundaries.",
-      "purpose": "Enforce 3-step destination taint proofs before rm/cleanup and block credential leaks or traversal vectors.",
-      "triggers": ["clean", "guard", "bypass", "corrupt", "rm", "taint", "path", "secrets"],
-      "situations": [
-        "Validate staging/worktree cleanup paths before recursive remove",
-        "Check Windows NTFS junctions before pruning temporary worktrees",
-        "Prevent $HOME/$PID overwrites and external-input injection"
-      ],
-      "verification": [
-        "node scripts/common/validate-destructive-ops.js",
-        "node scripts/common/validate-shell-parity.js"
-      ]
-    },
     "docs-archive-governance": {
       "layer": "workspace-governance",
-      "pitch": "Maintain blueprints, milestone archives, and end-user READMEs with live relative links and zero jargon.",
+      "pitch": "Maintain blueprints, archives & user READMEs with relative links and no slang.",
       "purpose": "Keep top-level architecture blueprints and delivery records free of dead links, absolute paths, and internal slang.",
-      "triggers": ["archive", "write", "stale", "dead", "README", "link", "docs", "specs"],
+      "triggers": [
+        "archive",
+        "stale",
+        "dead",
+        "README",
+        "link",
+        "specs"
+      ],
       "situations": [
         "Archive completed phase outcomes into roadmap artifacts",
         "Purge drive letters, file:// URIs, or broken relative links",
@@ -515,39 +742,61 @@
     },
     "facade-discipline": {
       "layer": "universal-methodology",
-      "pitch": "Dissolve <=3-line pure trampolines (ARCH-ABS-001), pack >=4 args, and enforce substantive frozen facades (>=15 ELOC).",
+      "pitch": "Dissolve <=3-line trampolines, pack >=4 args & enforce >=15 ELOC facades.",
       "purpose": "Replace empty passthrough wrappers with cohesive domain facades carrying validation, freezing, or contract checks.",
-      "triggers": ["prune", "refactor", "bloat", "dead", "ARCH", "facade", "wrap", "argobj"],
+      "triggers": [
+        "prune",
+        "bloat",
+        "dead",
+        "ARCH",
+        "facade",
+        "argobj"
+      ],
       "situations": [
         "Inline trivial index/lib trampolines adding indirection without logic",
         "Enrich Rust crate or TS module facades above >= 15 ELOC floor",
         "Collapse >= 4 positional parameters into typed immutable options"
       ],
       "verification": [
-        "node auto-refactor/scripts/validate-facade-governance.js",
-        "node auto-refactor/scripts/validate-redundancy-governance.js"
+        "npm --prefix auto-refactor run validate-facade-governance",
+        "npm --prefix auto-refactor run gate:redundancy"
       ]
     },
     "fractal-git-dev": {
       "layer": "domain-adapter",
-      "pitch": "Govern fractal-git 10-crate topology, multi-hash Oid, PackWindowReader, CCD v2 poset merge, and taxis subcommands.",
+      "pitch": "fractal-git 10-crate DAG, multi-hash Oid, PackWindowReader & taxis CLI.",
       "purpose": "Keep Taxis crates unidirectional, Git Plumbing byte-identical across 57 parity vectors, and CAS index trees lock-free.",
-      "triggers": ["build", "hash", "skew", "panic", "taxis", "CAS", "Oid", "Pack"],
+      "triggers": [
+        "build",
+        "hash",
+        "skew",
+        "taxis",
+        "CAS",
+        "Oid"
+      ],
       "situations": [
         "Implement or fix taxis Git drop-in commands (switch/stash/worktree)",
         "Update fg-core::Oid multi-hash codecs or windowed PackFile readers",
         "Maintain CCD v2 poset conflict detection and 3-part // SAFETY: proofs"
       ],
       "verification": [
-        "node fractal-git/scripts/common/validate-crate-topology.js",
+        "cargo run --quiet --manifest-path fractal-git/Cargo.toml --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --project-root fractal-git",
         "pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1"
       ]
     },
     "gate-governance": {
       "layer": "workspace-governance",
-      "pitch": "Enforce Tier 1/1.5/2 gates, single-pass pre-commit streaming, pwsh/bash cwd isolation, and step-registry closure.",
+      "pitch": "Tier 1/1.5/2 gates, pwsh/bash cwd parity & taint-guarded delete safety.",
       "purpose": "Align PowerShell 7+, Bash, and Node gate scripts with remote Linux sandbox orchestration and zero-bleed execution.",
-      "triggers": ["lint", "audit", "fail", "drift", "pwsh", "bash", "CI", "sandbox"],
+      "triggers": [
+        "lint",
+        "fail",
+        "drift",
+        "pwsh",
+        "bash",
+        "rm",
+        "taint"
+      ],
       "situations": [
         "Update single-pass gate-differential-bounds.js --stream hooks",
         "Debug pwsh vs bash parity mismatches or cwd isolation errors",
@@ -560,9 +809,16 @@
     },
     "interaction-design-physics": {
       "layer": "universal-methodology",
-      "pitch": "Enforce dark lightness steps, single-border CSS, damped spring motion, power-law vignettes, and IME compose locks.",
+      "pitch": "Dark lightness scale, single-border CSS, damped springs & IME compose locks.",
       "purpose": "Eliminate nested borders, layout thrash, and premature IME submits via physical animation and dark-UI math.",
-      "triggers": ["style", "design", "jank", "glitch", "CSS", "IME", "dark", "motion"],
+      "triggers": [
+        "style",
+        "design",
+        "jank",
+        "glitch",
+        "CSS",
+        "IME"
+      ],
       "situations": [
         "Fix nested pill borders or jarring white outlines in dark mode",
         "Block Enter submission while CJK IME composition is active",
@@ -574,9 +830,16 @@
     },
     "praxis-vfs-and-trajectory-learning": {
       "layer": "domain-adapter",
-      "pitch": "Govern LayerVFS CAS forks, 3-ply MCTS exploration, AAS auto-fix transforms, and preset trajectory plugins.",
+      "pitch": "LayerVFS CAS forks, 3-ply MCTS search, AAS fixes & trajectory plugins.",
       "purpose": "Ensure zero-spill sandbox search, real before/after quality deltas, and project-neutral trajectory recipe extraction.",
-      "triggers": ["isolate", "test", "dirty", "gaming", "LayerVFS", "MCTS", "recipe", "plugin"],
+      "triggers": [
+        "isolate",
+        "dirty",
+        "gaming",
+        "LayerVFS",
+        "MCTS",
+        "plugin"
+      ],
       "situations": [
         "Run 3-ply MCTS multi-step patches with baseline snapshot diffs",
         "Wire AAS actionable.patch transforms (SIM-TRN-001, HYG-WRAP-001)",
@@ -584,29 +847,21 @@
       ],
       "verification": [
         "cd auto-refactor && npm test",
-        "node auto-refactor/scripts/validate-trajectory-learning.js"
-      ]
-    },
-    "release-package-workflow": {
-      "layer": "workspace-governance",
-      "pitch": "Build VSIX bundles, run -HotSync rotation, bump semver cleanly, and align Keep-a-Changelog user release notes.",
-      "purpose": "Keep extension packaging, registry self-healing, and public release notes synchronized and jargon-free.",
-      "triggers": ["pack", "release", "bump", "broken", "vsix", "HotSync", "semver", "dist"],
-      "situations": [
-        "Package updated VSIX and run -HotSync across IDE targets",
-        "Synchronize CHANGELOG entries after version bumps",
-        "Verify extension display assets and package hygiene"
-      ],
-      "verification": [
-        "bash scripts/sh/check-display-assets.sh",
-        "pwsh -File scripts/ps1/package.ps1 -HotSync"
+        "npm --prefix auto-refactor run validate-trajectory-learning"
       ]
     },
     "rule-catalog-governance": {
       "layer": "workspace-governance",
-      "pitch": "Maintain single-source rule-catalog.json (536 rules), 3-3-3 IDs, family taxonomy, and RCFG-RULE-DRIFT closure.",
+      "pitch": "SSOT rule-catalog.json, 3-3-3 rule IDs, doc metrics & RCFG-RULE-DRIFT.",
       "purpose": "Prevent unregistered rule IDs, cross-project count drift, and diagnostic/presentation deduplication coupling.",
-      "triggers": ["sync", "audit", "drift", "ghost", "SSOT", "rules", "family", "metrics"],
+      "triggers": [
+        "sync",
+        "audit",
+        "drift",
+        "ghost",
+        "rules",
+        "metrics"
+      ],
       "situations": [
         "Register new rule IDs across analyzer, catalog, and skill taxonomy",
         "Run sync-doc-metrics.js --write after catalog or skill changes",
@@ -620,9 +875,16 @@
     },
     "rust-engineering": {
       "layer": "domain-adapter",
-      "pitch": "Enforce Type-State, thiserror errors, zero panics/loop alloc, 3-part // SAFETY: proofs, and Clippy -D warnings.",
+      "pitch": "Type-State, thiserror, zero prod panic/loop alloc, // SAFETY: & Clippy.",
       "purpose": "Hold Rust crates in auto-refactor and fractal-git to zero-panic, zero-warning, proven-unsafe standards.",
-      "triggers": ["unwrap", "build", "panic", "leak", "Rust", "Cargo", "Clippy", "unsafe"],
+      "triggers": [
+        "unwrap",
+        "panic",
+        "leak",
+        "Rust",
+        "Cargo",
+        "unsafe"
+      ],
       "situations": [
         "Audit unsafe blocks for Preconditions/Invariants/Postconditions",
         "Replace bare panic/unwrap and &String params in production code",
@@ -635,9 +897,16 @@
     },
     "skill-governance": {
       "layer": "workspace-governance",
-      "pitch": "Govern 4-part skill layout, registry triggers, JIT progressive disclosure, and 100% plugin bundle mirror parity.",
+      "pitch": "4-part skill layout, registry triggers, JIT disclosure & export parity.",
       "purpose": "Keep SKILL.md entrypoints concise, orphaned assets forbidden, and plugin bundles byte-identical to .agents/skills/.",
-      "triggers": ["author", "sync", "bloat", "orphan", "skills", "JIT", "catalog", "mirror"],
+      "triggers": [
+        "author",
+        "sync",
+        "orphan",
+        "skills",
+        "JIT",
+        "mirror"
+      ],
       "situations": [
         "Create or trim skills inside 50-300 line JIT window budgets",
         "Sync registry metadata, skill-catalog.md, and plugin mirrors",
@@ -650,23 +919,38 @@
     },
     "sparse-moe-and-ast-routing": {
       "layer": "domain-adapter",
-      "pitch": "Govern 5-tier Sparse MoE routing, uint32 bitmasks, LineFeatureTape, lazy AST/CFG projection, and analyzer pooling.",
+      "pitch": "5-tier Sparse MoE uint32 bitmasks, LineFeatureTape & lazy AST pooling.",
       "purpose": "Ensure 32-bit unsigned bitmask parity (Bit 31), zero eager parsing, and O(1) resetState() reuse across analyzers.",
-      "triggers": ["route", "mask", "slow", "stale", "MoE", "AST", "tape", "pool"],
+      "triggers": [
+        "route",
+        "mask",
+        "slow",
+        "stale",
+        "MoE",
+        "AST",
+        "pool"
+      ],
       "situations": [
         "Preserve unsigned (bit >>> 0) indexing on AnalyzerBit 0..31",
         "Move expensive checks behind LineFeatureTape flags and fast triggers",
         "Use NormalizedAst / oxc-parser slices without secondary parsing"
       ],
       "verification": [
-        "cd auto-refactor && npm test && node scripts/bench-hot-paths.js"
+        "cd auto-refactor && npm test && npm run hotpath-bench"
       ]
     },
     "spec-driven-development": {
       "layer": "universal-methodology",
-      "pitch": "Clarify ambiguous specs one question at a time, expose X-Y traps, and lock contracts before architecture edits.",
+      "pitch": "Clarify ambiguous specs one question at a time; lock contracts pre-edit.",
       "purpose": "Eliminate costly rework by resolving ambiguity and interface boundaries prior to touching code.",
-      "triggers": ["clarify", "design", "rework", "churn", "spec", "X-Y", "contract", "scope"],
+      "triggers": [
+        "clarify",
+        "design",
+        "rework",
+        "churn",
+        "spec",
+        "X-Y"
+      ],
       "situations": [
         "A vague feature request hides conflicting edge constraints",
         "Cross-subsystem changes risk an X-Y detour without contract sign-off",
@@ -678,9 +962,17 @@
     },
     "state-concurrency-and-crash-recovery": {
       "layer": "universal-methodology",
-      "pitch": "Enforce symmetric resource disposal, bounded queues, idempotent journal replay, and atomic temp-rename durability.",
+      "pitch": "Symmetric disposal, bounded queues, L1/L2 cache, DAG invalidation & atomic WAL.",
       "purpose": "Prevent leaked timers/handles, OOM socket buffers, and torn writes across async dispatchers and recovery paths.",
-      "triggers": ["drain", "isolate", "leak", "crash", "async", "mutex", "atomic", "handle"],
+      "triggers": [
+        "drain",
+        "leak",
+        "crash",
+        "async",
+        "mutex",
+        "WAL",
+        "cache"
+      ],
       "situations": [
         "Bind socket read caps, drain backpressure, and worker rssGuard",
         "Guarantee symmetric dispose/timer cleanup on daemon shutdown",
@@ -693,9 +985,15 @@
     },
     "subagent-orchestration": {
       "layer": "workspace-governance",
-      "pitch": "派发或编排 SubAgent、处理五层上下文预算治理(75% 脱水)时必须使用。强制同构模型、独占 Zero-Intersection Path Jail 物理防冲突与交叉复审。",
+      "pitch": "SubAgent 五层预算与 75% 脱水、同构模型、独占 Path Jail 与交叉复审。",
       "purpose": "回答『这个任务怎么拆给子 Agent 且不互相覆盖文件』，产出派发契约与隔离边界。",
-      "triggers": ["subagent", "派发任务", "多agent协同", "并发开发", "隔离边界", "上下文预算", "交叉复审"],
+      "triggers": [
+        "subagent",
+        "派发任务",
+        "多agent协同",
+        "隔离边界",
+        "交叉复审"
+      ],
       "situations": [
         "两个子 Agent 同时改同一批文件",
         "主会话上下文到 75% 需要脱水",
@@ -709,9 +1007,16 @@
     },
     "taxis-daemon-and-agent-control": {
       "layer": "domain-adapter",
-      "pitch": "Govern Taxis persistent daemon IPC, fg-native N-API, blackboard leases, quarantine, FGT-MSG/gate-slice, and TS UI.",
+      "pitch": "Taxis daemon IPC, fg-native N-API, blackboard leases, quarantine & TS UI.",
       "purpose": "Guard resident Taxis IPC/N-API parity, multi-agent DiskBlackboardStore write mutexes, live Praxis/PROM gates, and binary git diffs.",
-      "triggers": ["lease", "verify", "corrupt", "breach", "daemon", "IPC", "N-API", "FGT"],
+      "triggers": [
+        "lease",
+        "corrupt",
+        "breach",
+        "daemon",
+        "IPC",
+        "FGT"
+      ],
       "situations": [
         "Modify persistent taxis daemon IPC caching or fg-native N-API bridge",
         "Enforce DiskBlackboardStore leases, quarantine restore, or gate-slice",
@@ -725,23 +1030,37 @@
     },
     "telemetry-statistical-modeling": {
       "layer": "universal-methodology",
-      "pitch": "Enforce zero-padded telemetry, Jeffreys Beta(0.5,0.5) posteriors, CAI 2.0, and BLOCK_GAMING_DETECTED circuit breaking.",
+      "pitch": "Zero-padded telemetry, Jeffreys Beta posteriors & BLOCK_GAMING_DETECTED.",
       "purpose": "Keep scoring engines mathematically sound with empty-baseline calibration checks and anti-gaming detection.",
-      "triggers": ["score", "model", "gaming", "skew", "Bayes", "CAI", "Beta", "QED"],
+      "triggers": [
+        "score",
+        "model",
+        "gaming",
+        "Bayes",
+        "CAI",
+        "Beta"
+      ],
       "situations": [
         "Verify effectiveApply multipliers and harvest-calibration outcomes",
         "Compute Jeffreys credible intervals or Popoviciu polyglot balance",
         "Detect low semantic churn regressions triggering BLOCK_GAMING_DETECTED"
       ],
       "verification": [
-        "node auto-refactor/scripts/validate-autonomy-scorer.js && node auto-refactor/scripts/validate-project-neutrality.js"
+        "npm --prefix auto-refactor run validate-autonomy-scorer && npm --prefix auto-refactor run validate-project-neutrality"
       ]
     },
     "test-benchmark-engineering": {
       "layer": "workspace-governance",
-      "pitch": "Enforce red-green TDD, deterministic clocks/seeds, suite-manifest closure, and monotonic benchmark ratchets.",
+      "pitch": "Red-green TDD, deterministic clocks/PRNG, SSCCE repro, stop-after-2 & ratchets.",
       "purpose": "Require reproducible failing tests before fixes, register new suites cleanly, and guard timing/latency ratchets.",
-      "triggers": ["test", "bench", "flaky", "orphan", "TDD", "clock", "seed", "OnceLock"],
+      "triggers": [
+        "test",
+        "bench",
+        "flaky",
+        "debug",
+        "TDD",
+        "SSCCE"
+      ],
       "situations": [
         "Register new validation scripts inside test-parallel manifest",
         "Speed up isolated Rust integration harnesses without shared drift",
@@ -753,26 +1072,19 @@
         "pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1"
       ]
     },
-    "tiered-cache-and-wal-persistence": {
-      "layer": "universal-methodology",
-      "pitch": "Govern L1/L2/L3 caches, ARC2 tail truncation, DAG invalidation, checkpointSync fallbacks, and PID-salted atomic WAL.",
-      "purpose": "Prevent OOM cache blowups, stale downstream graph hits, and half-written state across crashes and restarts.",
-      "triggers": ["cache", "flush", "torn", "oom", "WAL", "ARC2", "L1L2", "DAG"],
-      "situations": [
-        "Truncate corrupt ARC2 L2 delta tails before appending new frames",
-        "Add synchronous checkpoint fallback when worker threads fail",
-        "Evict transitive DAG dependents only on public signature mutations"
-      ],
-      "verification": [
-        "cd auto-refactor && npm test",
-        "cd workspace-timing && npm run test:fast"
-      ]
-    },
     "webgames-workflow": {
       "layer": "domain-adapter",
-      "pitch": "Enforce GameConfig-driven logic, zero view-layer math, apply_snapshot decoupling, and zero loop alloc (ADV-PRF-002).",
+      "pitch": "GameConfig SSOT, apply_snapshot decoupling, zero loop alloc, adapters & canary.",
       "purpose": "Keep Godot/GDScript domains decoupled from presentation nodes and free of per-frame heap allocations.",
-      "triggers": ["fix", "spawn", "lag", "alloc", "Godot", "GDScript", "WebGames", "config"],
+      "triggers": [
+        "fix",
+        "spawn",
+        "lag",
+        "alloc",
+        "Godot",
+        "GDScript",
+        "config"
+      ],
       "situations": [
         "Move domain state transitions out of frontend Godot views",
         "Pool nodes and pre-allocate buffers to clear ADV-PRF-002",
@@ -780,14 +1092,22 @@
       ],
       "verification": [
         "pwsh -File WebGames/scripts/ps1/check-gdscript.ps1 && pwsh -File WebGames/scripts/ps1/test-run.ps1",
-        "cd WebGames && pwsh scripts/ps1/audit-all.ps1"
+        "cd WebGames && pwsh scripts/ps1/audit-all.ps1",
+        "python WebGames/scripts/py/audit_docs.py && python WebGames/scripts/py/audit_arch_static.py"
       ]
     },
     "workspace-timing-dev": {
       "layer": "domain-adapter",
-      "pitch": "Govern workspace-timing 5-layer decoupling, RingBuffer+Journal crash safety, zh-CN/en i18n parity, and dark UI.",
+      "pitch": "workspace-timing 5-layer flow, RingBuffer+Journal durability & i18n parity.",
       "purpose": "Guard VS Code timing persistence across midnights/kills, strict declaration flags, and 100% bilingual UI parity.",
-      "triggers": ["write", "sync", "crash", "lost", "timing", "RingBuf", "i18n", "zh-CN"],
+      "triggers": [
+        "write",
+        "crash",
+        "lost",
+        "timing",
+        "RingBuf",
+        "zh-CN"
+      ],
       "situations": [
         "Harden RingBuffer + journal recovery across midnight rollovers",
         "Add bilingual zh-CN and en strings for new dashboard telemetry",

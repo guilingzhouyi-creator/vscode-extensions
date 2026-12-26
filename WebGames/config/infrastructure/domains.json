@@ -698,6 +698,16 @@
       "depends_on": [
         "world_navigation"
       ],
+      "save": {
+        "enabled": true,
+        "domain_version": 1,
+        "serializer": "RuntimeSessionState",
+        "strategy": "dirty",
+        "hot_reload": {
+          "allow": false,
+          "requires_rebuild": true
+        }
+      },
       "sub_tables": [
         "domains.world_state.core"
       ],

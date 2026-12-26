@@ -6,13 +6,22 @@
 //! Responsibilities: Maintain 64-entry rolling score history and snapshot blob maps.
 //! Exit Semantics & Design Rationale: Never panics on poisoned mutexes; returns fallback state.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fg_core::models::Oid;
 use fractal_git::audit_runner::NativeAuditOutcome;
 
 use super::{AuditedSnapshotBaseline, SchedulerTelemetry};
+
+pub(super) const MAX_AUDITED_BASELINES: usize = 64;
+const MAX_TRACKED_TELEMETRY_INSTANCES: usize = 64;
+
+static BASELINE_LRU_REGISTRY: OnceLock<Mutex<HashMap<usize, VecDeque<String>>>> = OnceLock::new();
+
+fn baseline_registry() -> &'static Mutex<HashMap<usize, VecDeque<String>>> {
+    BASELINE_LRU_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub(super) struct TelemetryUpdate<'a> {
     pub(super) telemetry: &'a Arc<Mutex<SchedulerTelemetry>>,
@@ -25,18 +34,45 @@ pub(super) struct TelemetryUpdate<'a> {
     pub(super) outcome: &'a NativeAuditOutcome,
 }
 
+/// Checks the tree identity under the telemetry lock, touching the same LRU as a full read.
+pub(super) fn touch_matching_tree_baseline(
+    telemetry: &Arc<Mutex<SchedulerTelemetry>>,
+    audit_ref_key: &str,
+    tree_oid: Oid,
+) -> bool {
+    let Ok(guard) = telemetry.lock() else {
+        return false;
+    };
+    let matches = guard
+        .audited_baselines
+        .get(audit_ref_key)
+        .is_some_and(|baseline| baseline.tree_oid == tree_oid);
+    if matches {
+        touch_lru_key(Arc::as_ptr(telemetry) as usize, audit_ref_key);
+    }
+    matches
+}
+
 pub(super) fn read_telemetry_inputs(
     telemetry: &Arc<Mutex<SchedulerTelemetry>>,
     audit_ref_key: &str,
 ) -> (Vec<f64>, Option<String>, Option<AuditedSnapshotBaseline>) {
-    match telemetry.lock() {
-        Ok(guard) => (
-            guard.score_history.clone(),
-            guard.last_evidence_digest.clone(),
-            guard.audited_baselines.get(audit_ref_key).cloned(),
-        ),
-        Err(_) => (Vec::new(), None, None),
-    }
+    let instance_key = Arc::as_ptr(telemetry) as usize;
+    let baseline = match telemetry.lock() {
+        Ok(guard) => {
+            let entry = guard.audited_baselines.get(audit_ref_key).cloned();
+            if entry.is_some() {
+                touch_lru_key(instance_key, audit_ref_key);
+            }
+            return (
+                guard.score_history.clone(),
+                guard.last_evidence_digest.clone(),
+                entry,
+            );
+        }
+        Err(_) => None,
+    };
+    (Vec::new(), None, baseline)
 }
 
 pub(super) fn update_telemetry_after_audit(update: TelemetryUpdate<'_>) {
@@ -69,7 +105,10 @@ pub(super) fn update_telemetry_after_audit(update: TelemetryUpdate<'_>) {
     if guard.score_history.len() > 64 {
         guard.score_history.remove(0);
     }
-    guard.audited_baselines.insert(
+    let instance_key = Arc::as_ptr(update.telemetry) as usize;
+    insert_bounded_baseline(
+        instance_key,
+        &mut guard.audited_baselines,
         update.audit_ref_key,
         AuditedSnapshotBaseline {
             tree_oid: update.tree_oid,
@@ -78,4 +117,61 @@ pub(super) fn update_telemetry_after_audit(update: TelemetryUpdate<'_>) {
             blobs: update.blobs,
         },
     );
+}
+
+fn touch_lru_key(instance_key: usize, audit_ref_key: &str) {
+    let Ok(mut registry) = baseline_registry().lock() else {
+        return;
+    };
+    if let Some(order) = registry.get_mut(&instance_key) {
+        order.retain(|existing| existing != audit_ref_key);
+        order.push_back(audit_ref_key.to_owned());
+    }
+}
+
+pub(super) fn insert_bounded_baseline(
+    instance_key: usize,
+    baselines: &mut BTreeMap<String, AuditedSnapshotBaseline>,
+    audit_ref_key: String,
+    baseline: AuditedSnapshotBaseline,
+) {
+    let Ok(mut registry) = baseline_registry().lock() else {
+        evict_without_order(baselines, &audit_ref_key);
+        baselines.insert(audit_ref_key, baseline);
+        return;
+    };
+    if registry.len() >= MAX_TRACKED_TELEMETRY_INSTANCES && !registry.contains_key(&instance_key) {
+        registry.clear();
+    }
+    let order = registry.entry(instance_key).or_default();
+    order.retain(|existing| existing != &audit_ref_key);
+    let needs_eviction = !baselines.contains_key(&audit_ref_key);
+    while (needs_eviction && baselines.len() >= MAX_AUDITED_BASELINES)
+        || baselines.len() > MAX_AUDITED_BASELINES
+    {
+        if let Some(oldest_key) = order.pop_front() {
+            if baselines.remove(&oldest_key).is_some() {
+                continue;
+            }
+        }
+        if baselines.pop_first().is_none() {
+            break;
+        }
+    }
+    order.push_back(audit_ref_key.clone());
+    baselines.insert(audit_ref_key, baseline);
+}
+
+fn evict_without_order(
+    baselines: &mut BTreeMap<String, AuditedSnapshotBaseline>,
+    incoming_key: &str,
+) {
+    let needs_eviction = !baselines.contains_key(incoming_key);
+    while (needs_eviction && baselines.len() >= MAX_AUDITED_BASELINES)
+        || baselines.len() > MAX_AUDITED_BASELINES
+    {
+        if baselines.pop_first().is_none() {
+            break;
+        }
+    }
 }

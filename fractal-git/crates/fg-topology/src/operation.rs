@@ -19,6 +19,7 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FastOidSet, Oid};
 use fg_native::document::RepoDocument;
 use fg_native::sections::oplog::{OpLogEntry, OpLogParts, OpLogSection};
+use fg_native::MutationOutcome;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,8 @@ use std::path::{Path, PathBuf};
 pub struct RepoViewSnapshot {
     /// Object id the head pointed at, if any.
     pub head_oid: Option<Oid>,
+    /// Symbolic branch target when `HEAD` was symbolic (`None` when detached or unspecified).
+    pub head_target: Option<String>,
     /// Branches and the object each pointed at.
     pub branches: BTreeMap<String, Oid>,
     /// Promotion request ids that were staged.
@@ -76,6 +79,7 @@ impl Operation {
         let parts = OpLogParts {
             parent_ids: parent_ids.clone(),
             head_oid: view.head_oid,
+            head_target: view.head_target.clone(),
             branches: view
                 .branches
                 .iter()
@@ -128,6 +132,22 @@ impl OperationGraph {
         }
     }
 
+    /// Builds an `OperationGraph` directly from an already-decoded `OPLG` section.
+    #[must_use]
+    pub fn from_oplog_section(section: &OpLogSection, disk_path: Option<PathBuf>) -> Self {
+        let operations = section
+            .entries()
+            .iter()
+            .map(|record| (record.op_id, to_operation(record)))
+            .collect::<BTreeMap<Oid, Operation>>();
+        let current_head = Self::leaf_head(&operations);
+        Self {
+            current_head,
+            operations,
+            disk_path,
+        }
+    }
+
     /// Loads or initializes the operation DAG from the repository container.
     ///
     /// # Errors
@@ -135,7 +155,8 @@ impl OperationGraph {
     /// Returns [`FractalError::CorruptStore`] when the container exists but cannot be decoded, and
     /// [`FractalError::Io`] for a filesystem failure other than absence.
     pub fn load_or_init(git_dir: &Path) -> FractalResult<Self> {
-        let disk_path = fg_native::container_path(git_dir);
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir);
+        let disk_path = fg_native::container_path(&common_dir);
         if !disk_path.exists() {
             return Ok(Self {
                 current_head: None,
@@ -144,21 +165,8 @@ impl OperationGraph {
             });
         }
 
-        let document = RepoDocument::load(&disk_path).map_err(native_to_domain)?;
-        let operations = document
-            .oplog
-            .entries()
-            .iter()
-            .map(|record| (record.op_id, to_operation(record)))
-            .collect::<BTreeMap<Oid, Operation>>();
-
-        let current_head = Self::leaf_head(&operations);
-
-        Ok(Self {
-            current_head,
-            operations,
-            disk_path: Some(disk_path),
-        })
+        let oplog = RepoDocument::load_oplog_section(&disk_path).map_err(native_to_domain)?;
+        Ok(Self::from_oplog_section(&oplog, Some(disk_path)))
     }
 
     /// Finds the greatest operation id that no other operation claims as a parent.
@@ -182,12 +190,12 @@ impl OperationGraph {
             .copied()
     }
 
-    /// Records a new atomic repository operation and advances the current head.
+    /// Records a new atomic repository operation in memory without writing to disk.
     ///
     /// # Errors
     ///
-    /// Propagates canonical-encoding and publication failures.
-    pub fn record_operation(
+    /// Propagates canonical-encoding failures.
+    pub fn record_operation_in_memory(
         &mut self,
         view: RepoViewSnapshot,
         actor: impl Into<String>,
@@ -211,18 +219,34 @@ impl OperationGraph {
         let new_id = operation_node.op_id;
         self.operations.insert(new_id, operation_node);
         self.current_head = Some(new_id);
+        Ok(new_id)
+    }
 
+    /// Records a new atomic repository operation and advances the current head.
+    ///
+    /// # Errors
+    ///
+    /// Propagates canonical-encoding and publication failures.
+    pub fn record_operation(
+        &mut self,
+        view: RepoViewSnapshot,
+        actor: impl Into<String>,
+        command: impl Into<String>,
+        description: impl Into<String>,
+        timestamp_ms: i64,
+    ) -> FractalResult<Oid> {
+        let new_id =
+            self.record_operation_in_memory(view, actor, command, description, timestamp_ms)?;
         self.persist_to_disk()?;
         Ok(new_id)
     }
 
-    /// Performs a time-travel undo: reverts to the parent operation of the current head.
+    /// Reverts the in-memory operation graph to the parent of `current_head` without disk I/O.
     ///
     /// # Errors
     ///
-    /// Returns [`FractalError::CorruptStore`] when the head or its parent is absent from the graph,
-    /// and propagates publication failures.
-    pub fn undo(&mut self) -> FractalResult<Option<Operation>> {
+    /// Returns [`FractalError::CorruptStore`] when the head or its parent is absent from the graph.
+    pub fn undo_in_memory(&mut self) -> FractalResult<Option<Operation>> {
         let active_head = match self.current_head {
             Some(head_id) => head_id,
             None => return Ok(None),
@@ -255,8 +279,21 @@ impl OperationGraph {
 
         self.operations.remove(&active_head);
         self.current_head = Some(previous_head);
-        self.persist_to_disk()?;
         Ok(Some(previous_op))
+    }
+
+    /// Performs a time-travel undo: reverts to the parent operation of the current head.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`] when the head or its parent is absent from the graph,
+    /// and propagates publication failures.
+    pub fn undo(&mut self) -> FractalResult<Option<Operation>> {
+        let previous = self.undo_in_memory()?;
+        if previous.is_some() {
+            self.persist_to_disk()?;
+        }
+        Ok(previous)
     }
 
     /// Returns the history of operations tracing back from the current head.
@@ -279,7 +316,7 @@ impl OperationGraph {
         result
     }
 
-    /// Atomically publishes the operation DAG into the repository container.
+    /// Atomically publishes the operation DAG into the repository container under `ContainerFileLock`.
     ///
     /// # Errors
     ///
@@ -288,18 +325,18 @@ impl OperationGraph {
         let Some(ref path) = self.disk_path else {
             return Ok(());
         };
-
-        let mut document = if path.exists() {
-            RepoDocument::load(path).map_err(native_to_domain)?
-        } else {
+        if !path.exists() {
             return Err(FractalError::CorruptStore(format!(
                 "operation graph has no repository container at '{}'; run `taxis init` first",
                 path.display()
             )));
-        };
-
-        document.oplog = self.to_oplog_section()?;
-        document.save_atomic(path).map_err(native_to_domain)
+        }
+        let section = self.to_oplog_section()?;
+        RepoDocument::mutate_sections_atomic(path, |txn| {
+            *txn.oplog_mut()? = section;
+            Ok(MutationOutcome::Commit(()))
+        })
+        .map_err(native_to_domain)
     }
 
     /// Projects the in-memory graph onto the container's `OPLG` section.
@@ -313,6 +350,7 @@ impl OperationGraph {
             let record = OpLogEntry::new(OpLogParts {
                 parent_ids: operation.parent_ids.clone(),
                 head_oid: operation.view.head_oid,
+                head_target: operation.view.head_target.clone(),
                 branches: operation
                     .view
                     .branches
@@ -339,6 +377,7 @@ fn to_operation(record: &OpLogEntry) -> Operation {
         parent_ids: record.parent_ids.clone(),
         view: RepoViewSnapshot {
             head_oid: record.head_oid,
+            head_target: record.head_target.clone(),
             branches: record
                 .branches
                 .iter()

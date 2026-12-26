@@ -228,15 +228,6 @@ const DISALLOWED_ENGLISH_PAST_TENSE: &[&str] = &[
 /// Compounds where the first-person character is a bound morpheme, not a narrator.
 const BOUND_MORPHEME_COMPOUNDS: &[&str] = &["自我", "自举", "自身", "自省"];
 
-/// Non-canonical project spellings mapped to their canonical form and pre-lowercased target.
-const CANONICAL_PROJECT_TRIPLETS: &[(&str, &str, &str)] = &[
-    ("autorefactor", "auto-refactor", "auto-refactor"),
-    ("workspacetiming", "workspace-timing", "workspace-timing"),
-    ("timing扩展", "workspace-timing", "workspace-timing"),
-    ("fractalgit", "fractal-git", "fractal-git"),
-    ("网页游戏", "WebGames", "webgames"),
-];
-
 /// Checks the header subject for imperative mood.
 ///
 /// Only the subject text after the `type(scope):` prefix is examined, because the type itself is
@@ -360,19 +351,6 @@ fn scan_style_line(line: &str, findings: &mut Vec<StyleFinding>) {
                 pronoun
             ),
         });
-    }
-
-    for &(misnomer, canonical, canonical_lower) in CANONICAL_PROJECT_TRIPLETS {
-        if lowered.contains(misnomer) && !lowered.contains(canonical_lower) {
-            findings.push(StyleFinding {
-                rule_id: fg_core::constants::rules::RULE_FGT_MSG_007,
-                token: misnomer.to_string(),
-                message: format!(
-                    "Commit message spells the project '{}'; the canonical name is '{}'",
-                    misnomer, canonical
-                ),
-            });
-        }
     }
 }
 

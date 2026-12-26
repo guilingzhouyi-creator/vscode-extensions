@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::cli_harness::{run_taxis, test_temp_dir};
+use crate::cli_harness::{run_taxis, run_taxis_ok, test_temp_dir};
 
 fn scratch_repo(label: &str) -> PathBuf {
     crate::cli_harness::scratch_repo("taxis_wt_co", label)
@@ -31,9 +31,10 @@ fn test_checkout_new_branch_on_unborn_head() {
     let stderr = String::from_utf8_lossy(&co_out.stderr);
     assert!(stderr.contains("Switched to a new branch 'feature/unborn-test'"));
 
-    // Verify HEAD points to the new branch
-    let head_content = fs::read_to_string(repo.join(".taxis").join("HEAD")).unwrap();
-    assert_eq!(head_content.trim(), "ref: refs/heads/feature/unborn-test");
+    // Verify HEAD points to the new branch inside repo.txc with zero loose HEAD file
+    assert!(!repo.join(".taxis").join("HEAD").exists());
+    let head_content = run_taxis_ok(&repo, &["symbolic-ref", "HEAD"]);
+    assert_eq!(head_content.trim(), "refs/heads/feature/unborn-test");
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -54,8 +55,9 @@ fn test_switch_create_on_unborn_head_and_rejects_bad_start_point() {
     );
     let stderr = String::from_utf8_lossy(&sw_out.stderr);
     assert!(stderr.contains("Switched to a new branch 'feat/unborn-switch'"));
-    let head_content = fs::read_to_string(repo.join(".taxis").join("HEAD")).unwrap();
-    assert_eq!(head_content.trim(), "ref: refs/heads/feat/unborn-switch");
+    assert!(!repo.join(".taxis").join("HEAD").exists());
+    let head_content = run_taxis_ok(repo, &["symbolic-ref", "HEAD"]);
+    assert_eq!(head_content.trim(), "refs/heads/feat/unborn-switch");
 
     // Nonexistent explicit start-point must still fail even on unborn HEAD
     let bad = run_taxis(repo, &["switch", "-c", "feat/bad", "nonexistent-start"]);

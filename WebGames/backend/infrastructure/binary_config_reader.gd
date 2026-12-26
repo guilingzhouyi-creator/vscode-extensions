@@ -5,7 +5,7 @@
 # 依赖与触发: 上游: GameConfig, AuxiliaryWorkerPool | 下游: FileAccess, StreamPeerBuffer | 配置: 无 | 信号: 无
 # 职责说明: 高性能流式解析 .kdat 高纯度紧凑二进制流；
 #           负责魔数拦截、CRC32 完整性校验、DEFLATE 解压、字符串驻留池还原与 TLV 装配；
-#           支持单表极速读取与全库单包融合模式 (Monolithic Bundle) 的 TOC 索引解析。
+#           支持单表快速读取与全库单包融合模式 (Monolithic Bundle) 的 TOC 索引解析。
 # 退出语义与设计依据: 生产级二进制容器规约 (Inv-KDAT-MAGIC-PARITY-1 / Inv-ZERO-HEAP-DECODE-2)
 # ==============================================================================
 
@@ -30,6 +30,17 @@ const FLAG_ENCRYPTED: int = 0x0010
 const COMPRESS_RAW: int = 0
 const COMPRESS_DEFLATE: int = 1
 const COMPRESS_ZSTD: int = 2
+const CRC_TABLE_SIZE: int = 256
+const BYTE_LOW_MASK: int = 0xFF
+const BITS_PER_BYTE: int = 8
+const CRC_POLYNOMIAL_REFLECTED: int = 0xEDB88320
+const INT31_SHIFT_MASK: int = 0x7FFFFFFF
+const UINT24_SHIFT_MASK: int = 0x00FFFFFF
+const UINT32_INIT_XOR_MASK: int = 0xFFFFFFFF
+const WORD_ALIGN_BYTES: int = 4
+const BYTE_SHIFT_8: int = 8
+const BYTE_SHIFT_16: int = 16
+const BYTE_SHIFT_24: int = 24
 
 const PAYLOAD_SINGLE_TABLE: int = 1
 const PAYLOAD_MONOLITHIC_BUNDLE: int = 2
@@ -67,25 +78,25 @@ static func _ensure_crc_table() -> void:
 		var table1 := PackedInt32Array()
 		var table2 := PackedInt32Array()
 		var table3 := PackedInt32Array()
-		table0.resize(256)
-		table1.resize(256)
-		table2.resize(256)
-		table3.resize(256)
-		for byte_index in range(256):
+		table0.resize(CRC_TABLE_SIZE)
+		table1.resize(CRC_TABLE_SIZE)
+		table2.resize(CRC_TABLE_SIZE)
+		table3.resize(CRC_TABLE_SIZE)
+		for byte_index in range(CRC_TABLE_SIZE):
 			var crc_value: int = byte_index
-			for _bit_index in range(8):
+			for _bit_index in range(BITS_PER_BYTE):
 				if (crc_value & 1) != 0:
-					crc_value = 0xEDB88320 ^ ((crc_value >> 1) & 0x7FFFFFFF)
+					crc_value = CRC_POLYNOMIAL_REFLECTED ^ ((crc_value >> 1) & INT31_SHIFT_MASK)
 				else:
-					crc_value = (crc_value >> 1) & 0x7FFFFFFF
+					crc_value = (crc_value >> 1) & INT31_SHIFT_MASK
 			table0[byte_index] = crc_value
-		for entry_index in range(256):
+		for entry_index in range(CRC_TABLE_SIZE):
 			var chained_crc: int = table0[entry_index]
-			chained_crc = table0[chained_crc & 0xFF] ^ ((chained_crc >> 8) & 0x00FFFFFF)
+			chained_crc = table0[chained_crc & BYTE_LOW_MASK] ^ ((chained_crc >> BYTE_SHIFT_8) & UINT24_SHIFT_MASK)
 			table1[entry_index] = chained_crc
-			chained_crc = table0[chained_crc & 0xFF] ^ ((chained_crc >> 8) & 0x00FFFFFF)
+			chained_crc = table0[chained_crc & BYTE_LOW_MASK] ^ ((chained_crc >> BYTE_SHIFT_8) & UINT24_SHIFT_MASK)
 			table2[entry_index] = chained_crc
-			chained_crc = table0[chained_crc & 0xFF] ^ ((chained_crc >> 8) & 0x00FFFFFF)
+			chained_crc = table0[chained_crc & BYTE_LOW_MASK] ^ ((chained_crc >> BYTE_SHIFT_8) & UINT24_SHIFT_MASK)
 			table3[entry_index] = chained_crc
 		_crc_table = table0
 		_crc_table_1 = table1
@@ -100,19 +111,19 @@ static func compute_crc32(bytes: PackedByteArray) -> int:
 	var table1: PackedInt32Array = _crc_table_1
 	var table2: PackedInt32Array = _crc_table_2
 	var table3: PackedInt32Array = _crc_table_3
-	var crc_value: int = 0xFFFFFFFF
+	var crc_value: int = UINT32_INIT_XOR_MASK
 	var byte_count: int = bytes.size()
 	var byte_offset: int = 0
 	var aligned_limit: int = byte_count & ~3
 	while byte_offset < aligned_limit:
 		var word_value: int = bytes.decode_u32(byte_offset) ^ crc_value
-		crc_value = table3[word_value & 0xFF] ^ table2[(word_value >> 8) & 0xFF] ^ table1[(word_value >> 16) & 0xFF] ^ table0[(word_value >> 24) & 0xFF]
-		byte_offset += 4
+		crc_value = table3[word_value & BYTE_LOW_MASK] ^ table2[(word_value >> BYTE_SHIFT_8) & BYTE_LOW_MASK] ^ table1[(word_value >> BYTE_SHIFT_16) & BYTE_LOW_MASK] ^ table0[(word_value >> BYTE_SHIFT_24) & BYTE_LOW_MASK]
+		byte_offset += WORD_ALIGN_BYTES
 	while byte_offset < byte_count:
-		var table_index: int = (crc_value ^ bytes[byte_offset]) & 0xFF
-		crc_value = table0[table_index] ^ ((crc_value >> 8) & 0x00FFFFFF)
+		var table_index: int = (crc_value ^ bytes[byte_offset]) & BYTE_LOW_MASK
+		crc_value = table0[table_index] ^ ((crc_value >> BYTE_SHIFT_8) & UINT24_SHIFT_MASK)
 		byte_offset += 1
-	return (crc_value ^ 0xFFFFFFFF) & 0xFFFFFFFF
+	return (crc_value ^ UINT32_INIT_XOR_MASK) & UINT32_INIT_XOR_MASK
 
 # ==============================================================================
 # 三、核心解码与文件加载 API
@@ -160,7 +171,7 @@ static func load_kdat_buffer(buffer: PackedByteArray) -> Variant:
 
 	var payload_to_decompress: PackedByteArray
 	if (flags & FLAG_ENCRYPTED) != 0:
-		payload_to_decompress = ClientSecretVault.unmask_stream(payload_slice)
+		payload_to_decompress = ClientSecretVault.xor_stream(payload_slice)
 	else:
 		payload_to_decompress = payload_slice
 

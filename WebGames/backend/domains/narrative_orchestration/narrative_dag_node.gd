@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/narrative_dag_node.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
 # 职责说明: 剧情因果有向无环图节点实体，表达标准步进、条件分支、并行与汇聚
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
@@ -81,6 +82,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativeDAGNode:
 	node.node_type = parse_node_type(str(raw_type)) if raw_type is String else int(raw_type)
 	node.narrative_key = str(serialized_payload.get("narrative_key", ""))
 
+	# 解析内联文本（兼容多语言字典与纯字符串格式）
 	var raw_inline: Variant = serialized_payload.get("inline_text", "")
 	if raw_inline is Dictionary:
 		var localized_text_map: Dictionary = raw_inline
@@ -90,6 +92,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativeDAGNode:
 	else:
 		node.inline_text = str(raw_inline)
 
+	# 深拷贝分支选项、前置依赖与完结变更列表
 	node.choices.clear()
 	for choice_entry in (serialized_payload.get("choices", []) as Array):
 		if choice_entry is Dictionary:
@@ -107,5 +110,6 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativeDAGNode:
 	node.is_optional = bool(serialized_payload.get("is_optional", false))
 	return node
 
+## 深拷贝单个分支选项字典并追加到节点选项列表
 static func _append_choice_clone(node: NarrativeDAGNode, choice: Dictionary) -> void:
 	node.choices.append(choice.duplicate(true))

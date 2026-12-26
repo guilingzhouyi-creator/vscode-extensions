@@ -15,10 +15,11 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{parse_commit_header, parse_loose_header, ObjectKind, Oid};
 use fg_core::traits::{OdbStore, RefStore};
 use fg_storage::commit_materializer::read_full_tree_entries;
+use fg_storage::OdbRouter;
 use fg_topology::refs::DiskRefStore;
 use fractal_git::LooseOdb;
 
-use crate::taxis_cmd::daemon::daemon_runtime::DaemonHotSession;
+use crate::taxis_cmd::daemon::daemon_runtime::AuditSessionSnapshot;
 use crate::taxis_cmd::daemon::daemon_transport::resolve_taxis_runtime_dir;
 
 pub(super) struct ClonedSnapshotData {
@@ -32,34 +33,25 @@ pub(super) struct ClonedSnapshotData {
     pub(super) manifest_paths: Vec<String>,
 }
 
-pub(super) fn clone_snapshot_under_lock(
+pub(super) fn build_snapshot_outside_lock(
     git_dir: &Path,
-    session: &DaemonHotSession,
+    snap: AuditSessionSnapshot,
 ) -> FractalResult<ClonedSnapshotData> {
     let odb = LooseOdb::new(git_dir);
-    let head_ref = std::fs::read_to_string(git_dir.join("HEAD"))
-        .ok()
-        .map(|raw| {
-            raw.trim()
-                .strip_prefix("ref:")
-                .map_or(raw.trim(), str::trim)
-                .to_owned()
-        });
-    let head_commit_oid = head_ref
-        .as_deref()
-        .and_then(|ref_name| DiskRefStore::new(git_dir).get_ref(ref_name).ok().flatten());
-    let tree_builder = session.index_tree.clone();
-    let mut tree_oid = tree_builder
+    let ref_store = DiskRefStore::new(git_dir);
+    let head_ref = ref_store.read_symbolic_ref("HEAD").ok().flatten();
+    let head_commit_oid = ref_store.get_ref("HEAD").ok().flatten();
+    let mut tree_oid = snap
+        .index_tree
         .write_tree_with_payload_persister(|payload| {
             odb.write_object(fg_core::constants::git::OBJ_TREE, payload)
         })
         .unwrap_or(Oid::ZERO);
 
-    let mut ordered: BTreeMap<String, Oid> = session
+    let mut ordered: BTreeMap<String, Oid> = snap
         .index_tree
-        .entries()
-        .iter()
-        .map(|(path, entry)| (path.clone(), entry.oid))
+        .iter_entries()
+        .map(|entry| (entry.path_key.to_owned(), entry.oid))
         .collect();
     if ordered.is_empty() {
         if let Some(commit_oid) = head_commit_oid {
@@ -71,7 +63,7 @@ pub(super) fn clone_snapshot_under_lock(
             }
         }
     }
-    let (files, manifest_paths) = read_ordered_blobs(&odb, &ordered);
+    let (files, manifest_paths) = read_ordered_blobs(&odb, snap.odb_router.as_deref(), &ordered);
 
     let _blob_kind = OBJ_BLOB;
     let parent_oids = head_commit_oid.map(|oid| vec![oid]).unwrap_or_default();
@@ -109,24 +101,44 @@ pub(super) fn load_commit_tree_entries(
 
 pub(super) fn read_ordered_blobs(
     odb: &LooseOdb,
+    router_opt: Option<&OdbRouter>,
     ordered: &BTreeMap<String, Oid>,
 ) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let mut files = Vec::with_capacity(ordered.len());
     let mut manifest_paths = Vec::with_capacity(ordered.len());
     for (rel_path, blob_oid) in ordered {
+        if let Some(router) = router_opt {
+            if let Ok(Some((ObjectKind::Blob, payload))) = router.read_shared(blob_oid) {
+                push_snapshot_blob(
+                    rel_path,
+                    payload.as_ref(),
+                    (&mut manifest_paths, &mut files),
+                );
+                continue;
+            }
+        }
         let Ok(raw_obj) = odb.read_object(blob_oid) else {
             continue;
         };
         let Ok((ObjectKind::Blob, content)) = parse_loose_header(&raw_obj) else {
             continue;
         };
-        if content.contains(&0) || content.len() > 512 * 1024 {
-            continue;
-        }
-        manifest_paths.push(rel_path.clone());
-        files.push((rel_path.clone(), content.to_vec()));
+        push_snapshot_blob(rel_path, content, (&mut manifest_paths, &mut files));
     }
     (files, manifest_paths)
+}
+
+fn push_snapshot_blob(
+    rel_path: &str,
+    content: &[u8],
+    out: (&mut Vec<String>, &mut Vec<(String, Vec<u8>)>),
+) {
+    if content.len() > 512 * 1024 || fg_core::contains_zero_byte_simd(content) {
+        return;
+    }
+    let (manifest_paths, files) = out;
+    manifest_paths.push(rel_path.to_owned());
+    files.push((rel_path.to_owned(), content.to_vec()));
 }
 
 pub(super) fn resolve_repo_name(git_dir: &Path) -> String {

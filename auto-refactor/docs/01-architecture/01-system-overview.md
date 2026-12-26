@@ -43,7 +43,7 @@ flowchart TD
   subgraph L2["L2. Multi-Language AST, LineFeatureTape & Semantic Graph"]
     AST["src/core/ast/multilang.ts & source-mask.ts (NormalizedNode + LineFeatureTape)"]
     GRAPH["src/core/semantic/semanticGraph.ts (8-Language Adapters + Semantic Topology)"]
-    FLOW["src/core/cfg/* & intelligence/dataFlow.ts & callGraph.ts (CFG / DFG / CallGraph)"]
+    FLOW["src/core/cfg/* & intelligence/data-flow.ts & callGraph.ts (CFG / DFG / CallGraph)"]
   end
 
   subgraph L1["L1. Rust N-API Native Kernel + Pure-TS Fallback Shims"]
@@ -64,7 +64,7 @@ flowchart TD
 
 - **L1 (Native Kernel)**: Rust 2021 Cargo workspace exposing Myers diff, dominator tree, dataflow solver, lexical masking, and MinHash+LSH clone operators via N-API (`crates/auto-refactor-core/`), backed by 100% byte-identical pure-TS shims (`src/core/native/`).
 - **L2 (Semantic IR & Tape)**: Normalizes TypeScript, JavaScript, Python, Rust, Go, Shell, GDScript, YAML, and Markdown into `NormalizedNode`, `SemanticGraph`, and single-pass `LineFeatureTape` (`LINE_FLAG_*` bitmasks).
-- **L3 (Rule & Analyzer Matrix)**: Single-source registry (`src/core/rules/registry.ts`) governing <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor --> (<!-- METRICS:BEGIN rule-auto-refactor-canonical -->**360 条**<!-- METRICS:END rule-auto-refactor-canonical --> canonical + <!-- METRICS:BEGIN rule-auto-refactor-legacy -->**17 条**<!-- METRICS:END rule-auto-refactor-legacy --> legacy aliases; workspace SSOT <!-- METRICS:BEGIN rule-total -->**536 条规则**<!-- METRICS:END rule-total -->) across <!-- METRICS:BEGIN analyzer-count -->**32 个**<!-- METRICS:END analyzer-count --> pooled analyzers in 4 stages.
+- **L3 (Rule & Analyzer Matrix)**: Single-source registry (`src/core/rules/registry.ts`) governing <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor --> (<!-- METRICS:BEGIN rule-auto-refactor-canonical -->**360 条**<!-- METRICS:END rule-auto-refactor-canonical --> canonical + <!-- METRICS:BEGIN rule-auto-refactor-legacy -->**17 条**<!-- METRICS:END rule-auto-refactor-legacy --> legacy aliases; workspace SSOT <!-- METRICS:BEGIN rule-total -->**549 条规则**<!-- METRICS:END rule-total -->) across <!-- METRICS:BEGIN analyzer-count -->**32 个**<!-- METRICS:END analyzer-count --> pooled analyzers in 4 stages.
 - **L4 (Sparse MoE & Dual-Track Pipeline)**: Combines 5-tier Sparse MoE routing, `< 15ms` speculative Fast Track, asynchronous cross-file Deep Track, and `LoadGovernor` memory/CPU circuit breaking.
 - **L5 (Quality Scoring)**: 10-pillar hyperbolic saturation + geometric bottleneck penalty fused with runtime telemetry and Git evolution trajectories.
 - **L6 (Delivery & LayerVFS)**: CLI, programmatic API, NDJSON daemon, LayerVFS CAS sandbox, and Praxis multi-agent governance SDK (`PraxisReviewClient`).
@@ -87,7 +87,7 @@ flowchart TD
 Managed in [`src/core/rules/registry.ts`](../../src/core/rules/registry.ts):
 - <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor -->: <!-- METRICS:BEGIN rule-auto-refactor-canonical -->**360 条**<!-- METRICS:END rule-auto-refactor-canonical --> canonical rules (`FAMILY-TOPIC-NNN`) + <!-- METRICS:BEGIN rule-auto-refactor-legacy -->**17 条**<!-- METRICS:END rule-auto-refactor-legacy --> backward-compatible aliases (`import-cycle`, `clean-layer-violation`, etc.).
 - <!-- METRICS:BEGIN topic-count -->**33 个**<!-- METRICS:END topic-count --> canonical rule families mapped via `CANONICAL_TOPIC_CATALOG`.
-- Enforced by `node scripts/validate-rules-registry.js` for 100% registry $\leftrightarrow$ emitter $\leftrightarrow$ documentation closure.
+- Enforced by `npm run validate-rules-registry` ([`validate-rules-registry.test.ts`](../../tests/unit/quality/validate-rules-registry.test.ts)) for 100% registry $\leftrightarrow$ emitter $\leftrightarrow$ documentation closure.
 
 ---
 

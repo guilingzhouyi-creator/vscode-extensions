@@ -16,8 +16,8 @@ func start_prologue_async(
 	result_callback: Callable
 ) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"prologue",
-		"START_PROLOGUE",
+		CharacterPrologueProtocol.DOMAIN_PROLOGUE,
+		CharacterPrologueProtocol.ACTION_START_PROLOGUE,
 		request_payload,
 		account_id,
 		token,
@@ -27,8 +27,8 @@ func start_prologue_async(
 ## 异步查询当前序章所处阶段与只读状态快照
 func get_prologue_state_async(account_id: String, token: String, result_callback: Callable) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"prologue",
-		"GET_PROLOGUE_STATE",
+		CharacterPrologueProtocol.DOMAIN_PROLOGUE,
+		CharacterPrologueProtocol.ACTION_GET_PROLOGUE_STATE,
 		{},
 		account_id,
 		token,
@@ -46,8 +46,8 @@ func advance_prologue_async(
 	var step_payload := request_payload.duplicate(true)
 	step_payload["choice_id"] = choice_id if not choice_id.is_empty() else "NEXT"
 	RealProtocolBridge.dispatch_and_reply(
-		"prologue",
-		"ADVANCE_PROLOGUE",
+		CharacterPrologueProtocol.DOMAIN_PROLOGUE,
+		CharacterPrologueProtocol.ACTION_ADVANCE_PROLOGUE,
 		step_payload,
 		account_id,
 		token,
@@ -62,10 +62,10 @@ func complete_prologue_async(
 	should_skip: bool = false,
 	result_callback: Callable = Callable()
 ) -> void:
-	var prologue_action := "SKIP_PROLOGUE" if should_skip else "COMPLETE_PROLOGUE"
+	var prologue_action := CharacterPrologueProtocol.ACTION_SKIP_PROLOGUE if should_skip else CharacterPrologueProtocol.ACTION_COMPLETE_PROLOGUE
 	var done_payload := {"cutscene_id": cutscene_id} if not cutscene_id.is_empty() else {}
 	RealProtocolBridge.dispatch_and_reply(
-		"prologue",
+		CharacterPrologueProtocol.DOMAIN_PROLOGUE,
 		prologue_action,
 		done_payload,
 		account_id,

@@ -15,7 +15,7 @@
  */
 import type { Analyzer, AnalyzerContext, Issue, AgentActionType } from '../core/types';
 import { PerformanceMessages } from '../core/messages';
-import { detectUnboundedGrowth } from '../core/intelligence/dataFlow';
+import { detectUnboundedGrowth } from '../core/intelligence/data-flow';
 import { getMaskedSourceOfPath } from '../core/policy/source-mask';
 import { PerformanceAsyncScope } from './performance-async-scope';
 
@@ -25,6 +25,7 @@ import {
     type PerformanceScanConfig,
     LOOP_KEYWORD_RE,
     TRANSIENT_ALLOC_RE,
+    PYTHON_TRANSIENT_ALLOC_RE,
     HIGH_RISK_OBJECT_ALLOC_RE,
     type LoopScope,
     type LineScanState,
@@ -349,7 +350,9 @@ export class PerformanceAnalyzer implements Analyzer {
             .replace(/(?<=[A-Za-z0-9_$>])\[\s*\]/g, '')
             .replace(/\bas\s+\{[^}]*\}?/g, '');
         const isHighRisk = HIGH_RISK_OBJECT_ALLOC_RE.test(runtimeLine);
-        const isGeneralAlloc = TRANSIENT_ALLOC_RE.test(runtimeLine);
+        const isGeneralAlloc =
+            TRANSIENT_ALLOC_RE.test(runtimeLine) ||
+            (pass.scanConfig.isPython && PYTHON_TRANSIENT_ALLOC_RE.test(runtimeLine));
         if (!isHighRisk && !isGeneralAlloc) return;
 
         const loopDepth = pass.loopStack.length;

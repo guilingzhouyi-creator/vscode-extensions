@@ -28,6 +28,7 @@ use fg_algorithms::scoring::ProjectArchetype;
 use fg_core::models::Oid;
 
 pub use cycle::{execute_background_audit_cycle, execute_ref_audit_cycle};
+pub(crate) use hydration::bootstrap_scheduler_telemetry;
 pub(crate) use ref_queries::resolve_or_ephemeral_secret;
 pub use ref_queries::{
     is_self_owned_audit_or_telemetry_ref, parse_archetype_flag, query_latest_audit_report,

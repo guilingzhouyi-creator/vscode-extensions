@@ -9,6 +9,7 @@
 //!   and substantive facade validation (`FGT-FAC-001`).
 //!
 //! Domain Governance Rules: FGT-TRN-001 (transport subsystem facade), FGT-COR-001, FGT-FAC-001.
+#![forbid(unsafe_code)]
 
 use fg_core::error::{FractalError, FractalResult};
 
@@ -20,7 +21,7 @@ pub mod smart_protocol;
 
 pub use ipc::{IpcCodec, IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 pub use packetline::{PacketLine, PKT_DELIM, PKT_FLUSH};
-pub use remote::{LoopbackTransport, MockTransport, RemoteRef, RemoteTransport};
+pub use remote::{LoopbackTransport, RemoteRef, RemoteTransport};
 pub use smart_protocol::{ProtocolV2Handler, SmartV2Command, SmartV2Request};
 
 /// Canonical wire version for the local Agent IPC framing protocol.
@@ -34,6 +35,9 @@ pub const IPC_FRAME_HEADER_LEN: usize = 4;
 
 /// Hard upper bound (16 MiB) on a single IPC payload frame to prevent memory exhaustion.
 pub const MAX_IPC_FRAME_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum wire size of one complete IPC frame including its 4-byte length prefix.
+pub const MAX_IPC_FRAME_WIRE_BYTES: usize = IPC_FRAME_HEADER_LEN + MAX_IPC_FRAME_PAYLOAD_BYTES;
 
 /// Canonical Git pkt-line maximum frame length in bytes (`65520`).
 pub const MAX_PKT_LINE_BYTES: usize = 65520;

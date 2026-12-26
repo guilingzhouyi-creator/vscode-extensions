@@ -1,9 +1,12 @@
 # ==============================================================================
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/tier3_domain_content_override_applier.gd
-# 架构定位: Domain Component / Tier 3 Entities, Quests, Events, Narratives, Copywriting & Cutscenes Override Applier
+# 架构定位: Domain Component / Tier 3 Entities, Quests, Events, Narratives, Copywriting & Cutscenes
+# Override Applier
 # 依赖与触发: 上游: Tier3ContentOverrideLoader | 下游: Tier3ContentRecordParser
-# 职责说明: 执行 Tier 3 content/{entities,quests,events,narratives,copywriting,races}/ 与 cutscenes/ 差分载荷向运行时工作配置表的 MERGE / REPLACE_ENTRY / TOTAL_PURGE 写入，并支持将 OFFICIAL_BASE/TOTAL_CONVERSION 的 destinies 种族与开局套装注入当前栈配置层。
+# 职责说明: 执行 Tier 3 content/{entities,quests,events,narratives,copywriting,races}/ 与 cutscenes/
+# 差分载荷向运行时工作配置表的 MERGE / REPLACE_ENTRY / TOTAL_PURGE 写入，并支持将 OFFICIAL_BASE/TOTAL_CONVERSION 的
+# destinies 种族与开局套装注入当前栈配置层。
 # 退出语义与设计依据: 业务领域第一性原理与非破坏性运行时覆盖契约
 # ==============================================================================
 
@@ -42,6 +45,40 @@ static func merge_dict_payload_into_table(
 	var target_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, table_name)
 	return Tier3ContentRecordParser.apply_dictionary_sections(patch_map, patch_map.keys(), target_table, override_mode)
 
+## 按 [键名, 目标表名] 映射批量合并字典区间载荷
+static func _merge_payload_table_pairs(
+	payload_map: Dictionary,
+	pairs: Array[Array],
+	override_mode: String,
+	working_tables: Dictionary,
+	touched_tables: Dictionary
+) -> bool:
+	var changed := false
+	for pair in pairs:
+		if merge_dict_payload_into_table(payload_map.get(pair[0]), String(pair[1]), override_mode, working_tables, touched_tables):
+			changed = true
+	return changed
+
+## 按单区段键路径把字典/数组节点包裹写回目标工作配置表
+static func _apply_wrapped_section_pairs(
+	payload_map: Dictionary,
+	pairs: Array[Array],
+	override_mode: String,
+	working_tables: Dictionary,
+	touched_tables: Dictionary
+) -> bool:
+	var changed := false
+	for pair in pairs:
+		var section_key := String(pair[0])
+		var is_array_section := bool(pair[2])
+		var section_value: Variant = payload_map.get(section_key)
+		var is_type_match := (section_value is Array) if is_array_section else (section_value is Dictionary)
+		if is_type_match:
+			var target_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, String(pair[1]))
+			if Tier3ContentRecordParser.apply_dictionary_sections({section_key: section_value}, [section_key], target_table, override_mode):
+				changed = true
+	return changed
+
 ## 应用实体原型差分载荷（content/entities/*.json -> npcs/monsters/elites/world_bosses）
 static func apply_entities_override(
 	payload_map: Dictionary,
@@ -49,17 +86,11 @@ static func apply_entities_override(
 	working_tables: Dictionary,
 	touched_tables: Dictionary
 ) -> bool:
-	var changed := false
-	var mapping: Array[Array] = [
-		["npcs", TABLE_NPC_CORE],
-		["monsters", TABLE_MONSTER_CORE],
-		["elites", TABLE_ELITE_CORE],
-		["world_bosses", TABLE_WORLD_BOSS_CORE]
-	]
-	for pair in mapping:
-		if merge_dict_payload_into_table(payload_map.get(pair[0]), String(pair[1]), override_mode, working_tables, touched_tables):
-			changed = true
-	return changed
+	return _merge_payload_table_pairs(
+		payload_map,
+		[["npcs", TABLE_NPC_CORE], ["monsters", TABLE_MONSTER_CORE], ["elites", TABLE_ELITE_CORE], ["world_bosses", TABLE_WORLD_BOSS_CORE]],
+		override_mode, working_tables, touched_tables
+	)
 
 ## 应用任务与悬赏原型差分载荷（content/quests/*.json）
 static func apply_quests_override(
@@ -85,14 +116,12 @@ static func apply_events_override(
 	working_tables: Dictionary,
 	touched_tables: Dictionary
 ) -> bool:
-	var changed := false
-	if payload_map.get("events") is Dictionary:
-		var ev_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, TABLE_EVENT_PROB_CORE)
-		if Tier3ContentRecordParser.apply_dictionary_sections({"events": payload_map["events"]}, ["events"], ev_table, override_mode):
-			changed = true
-	if merge_dict_payload_into_table(payload_map.get("sovereignty"), TABLE_SOVEREIGNTY_CORE, override_mode, working_tables, touched_tables):
-		changed = true
-	if merge_dict_payload_into_table(payload_map.get("gacha_banners"), TABLE_GACHA_CORE, override_mode, working_tables, touched_tables):
+	var changed := _apply_wrapped_section_pairs(
+		payload_map, [["events", TABLE_EVENT_PROB_CORE, false]], override_mode, working_tables, touched_tables
+	)
+	if _merge_payload_table_pairs(
+		payload_map, [["sovereignty", TABLE_SOVEREIGNTY_CORE], ["gacha_banners", TABLE_GACHA_CORE]], override_mode, working_tables, touched_tables
+	):
 		changed = true
 	return changed
 
@@ -138,13 +167,8 @@ static func apply_cutscenes_override(
 	working_tables: Dictionary,
 	touched_tables: Dictionary
 ) -> bool:
-	var changed := false
-	if payload_map.get("cutscenes") is Dictionary:
-		var cutscene_registry_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, TABLE_CUTSCENE_REGISTRY)
-		if Tier3ContentRecordParser.apply_dictionary_sections({"cutscenes": payload_map["cutscenes"]}, ["cutscenes"], cutscene_registry_table, override_mode):
-			changed = true
-	if payload_map.get("hooks") is Array:
-		var cutscene_hook_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, TABLE_CUTSCENE_HOOKS)
-		if Tier3ContentRecordParser.apply_dictionary_sections({"hooks": payload_map["hooks"]}, ["hooks"], cutscene_hook_table, override_mode):
-			changed = true
-	return changed
+	return _apply_wrapped_section_pairs(
+		payload_map,
+		[["cutscenes", TABLE_CUTSCENE_REGISTRY, false], ["hooks", TABLE_CUTSCENE_HOOKS, true]],
+		override_mode, working_tables, touched_tables
+	)

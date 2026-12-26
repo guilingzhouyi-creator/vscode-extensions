@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/agent_trajectory_ring_buffer.gd
 # 架构定位: Domain Service / Trajectory Ring Buffer & Memory State
-# 依赖与触发: 上游: AgentHudSliceBridge | 下游: AgentHudTelemetryPacketDTO, HudCausalDeltaDTO | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AgentHudSliceBridge | 下游: AgentHudTelemetryPacketDTO, HudCausalDeltaDTO | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 面向 Agent 的定长环形缓冲轨迹器。
 #           提供 O(1) 滚动覆盖覆写、多步时序轨迹窗口查询与累积因果差分跨步聚合，彻底杜绝 pop_front() 内存搬移抖动。
 # 退出语义与设计依据: 定长环形缓冲与时序反思记忆规范 (Inv-RING-BUFFER-BOUNDED-2, Inv-TRAJECTORY-WINDOW-WINDOW-3)
@@ -25,17 +26,11 @@ func _init(capacity: int = 32) -> void:
 	_slot_delta_pools.resize(_capacity)
 	_slot_action_pools.resize(_capacity)
 	for slot_index in range(_capacity):
-		_slots[slot_index] = _create_empty_packet_slot()
-		_slot_delta_pools[slot_index] = _create_empty_pool()
-		_slot_action_pools[slot_index] = _create_empty_pool()
+		_slots[slot_index] = AgentHudTelemetryPacketDTO.new()
+		_slot_delta_pools[slot_index] = []
+		_slot_action_pools[slot_index] = []
 	_head = 0
 	_count = 0
-
-static func _create_empty_packet_slot() -> AgentHudTelemetryPacketDTO:
-	return AgentHudTelemetryPacketDTO.new()
-
-static func _create_empty_pool() -> Array:
-	return []
 
 ## O(1) 取模写入，原位重置槽位并同步数据
 func append_packet(packet: AgentHudTelemetryPacketDTO) -> void:
@@ -64,13 +59,14 @@ func get_trajectory_window(steps: int = 8) -> Array[AgentHudTelemetryPacketDTO]:
 		window_packets[offset_index] = _slots[slot_index]
 	return window_packets
 
+## 将单帧遥测包中的有效因果差分条目追加到累积列表
 static func _append_packet_deltas(packet: AgentHudTelemetryPacketDTO, target_deltas: Array[HudCausalDeltaDTO]) -> void:
 	for delta_entry in packet.causal_deltas:
 		if delta_entry != null:
 			target_deltas.append(delta_entry)
 
 
-## 获取自指定序列号（大于等于 from_seq）以来的累积因果突变（直读环形槽位，零临时窗口数组分配）
+## 获取自指定序列号（大于等于 from_seq）以来的累积因果突变（直读环形槽位，无中间窗口数组分配）
 func get_cumulative_deltas(from_sequence: int = 0) -> Array[HudCausalDeltaDTO]:
 	var deltas: Array[HudCausalDeltaDTO] = []
 	if _count <= 0:
@@ -107,6 +103,7 @@ func clear() -> void:
 	_head = 0
 	_count = 0
 
+## 将源遥测包的信封、观测切片、因果差分与行动空间原位同步至环形槽位
 static func _sync_packet_data(
 	source_packet: AgentHudTelemetryPacketDTO,
 	target_packet: AgentHudTelemetryPacketDTO,
@@ -136,6 +133,7 @@ static func _sync_packet_data(
 	# 行动空间原位同步
 	_sync_action_space(source_packet, target_packet, action_pool)
 
+## 复用槽位内差分对象池原位拷贝因果差分条目列表
 static func _sync_causal_deltas(source_packet: AgentHudTelemetryPacketDTO, target_packet: AgentHudTelemetryPacketDTO, delta_pool: Array) -> void:
 	var active_count: int = 0
 	for delta_entry in source_packet.causal_deltas:
@@ -155,6 +153,7 @@ static func _sync_causal_deltas(source_packet: AgentHudTelemetryPacketDTO, targe
 	for delta_index in range(active_count):
 		target_packet.causal_deltas[delta_index] = delta_pool[delta_index]
 
+## 从差分对象池获取或按需扩容指定槽位的 HudCausalDeltaDTO 实例
 static func _acquire_delta_slot(pool: Array, slot_index: int) -> HudCausalDeltaDTO:
 	if slot_index < pool.size() and pool[slot_index] != null:
 		return pool[slot_index] as HudCausalDeltaDTO
@@ -165,6 +164,7 @@ static func _acquire_delta_slot(pool: Array, slot_index: int) -> HudCausalDeltaD
 		pool.append(created)
 	return created
 
+## 复用槽位内指令对象池原位拷贝可执行行动空间条目
 static func _sync_action_space(source_packet: AgentHudTelemetryPacketDTO, target_packet: AgentHudTelemetryPacketDTO, action_pool: Array) -> void:
 	var active_count: int = 0
 	for directive_entry in source_packet.action_space:
@@ -184,6 +184,7 @@ static func _sync_action_space(source_packet: AgentHudTelemetryPacketDTO, target
 	for action_index in range(active_count):
 		target_packet.action_space[action_index] = action_pool[action_index]
 
+## 从行动对象池获取或按需扩容指定槽位的 AgentActionDirectiveDTO 实例
 static func _acquire_action_slot(pool: Array, slot_index: int) -> AgentActionDirectiveDTO:
 	if slot_index < pool.size() and pool[slot_index] != null:
 		return pool[slot_index] as AgentActionDirectiveDTO
@@ -194,6 +195,7 @@ static func _acquire_action_slot(pool: Array, slot_index: int) -> AgentActionDir
 		pool.append(created)
 	return created
 
+## 原位同步 HUD 观测切片全部标量与集合字段至目标环形槽位
 static func _sync_observation(source_slice: AgentHudContextSliceDTO, target_slice: AgentHudContextSliceDTO) -> void:
 	target_slice.reset_state()
 	target_slice.account_id = source_slice.account_id

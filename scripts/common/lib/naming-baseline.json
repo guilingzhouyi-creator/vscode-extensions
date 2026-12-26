@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1.0.0",
+  "description": "Grow-only (shrink-on-cleanup) baseline of legacy tracked code files exempt from HYG-NAM-001 case enforcement until migrated.",
+  "legacyNonKebabFiles": [
+    "WebGames/mod_sdk/examples/companion_ipc/companion_ipc_client.mjs",
+    "auto-refactor/src/cli/daemonCmd.ts",
+    "auto-refactor/src/core/guidance/agentConstraintGenerator.ts",
+    "auto-refactor/src/core/intelligence/callGraph.ts",
+    "auto-refactor/src/core/intelligence/dataArchitecture.ts",
+    "auto-refactor/src/core/intelligence/testModernity.ts",
+    "auto-refactor/src/core/memory/domainFingerprint.ts",
+    "auto-refactor/src/core/memory/reviewMemory.ts",
+    "auto-refactor/src/core/pipeline/dualTrackPipeline.ts",
+    "auto-refactor/src/core/pipeline/escalationChannel.ts",
+    "auto-refactor/src/core/praxis/diffGovernance.ts",
+    "auto-refactor/src/core/praxis/sliceAuditService.ts",
+    "auto-refactor/src/core/profiler/loadGovernor.ts",
+    "auto-refactor/src/core/reporting/reportFinalizer.ts",
+    "auto-refactor/src/core/router/diffClassifier.ts",
+    "auto-refactor/src/core/router/sliceTypes.ts",
+    "auto-refactor/src/core/router/sparseMoEGate.ts",
+    "auto-refactor/src/core/router/sparseRuleRouter.ts",
+    "auto-refactor/src/core/rules/universal-hierarchy/layer1Evaluator.ts",
+    "auto-refactor/src/core/rules/universal-hierarchy/performanceRules.ts",
+    "auto-refactor/src/core/scoring/qualityScorer.ts",
+    "auto-refactor/src/core/scoring/scoringTypes.ts",
+    "auto-refactor/src/core/semantic/semanticGraph.ts",
+    "auto-refactor/src/core/trajectory/changeTrajectory.ts",
+    "auto-refactor/src/daemon/scanHandler.ts"
+  ]
+}

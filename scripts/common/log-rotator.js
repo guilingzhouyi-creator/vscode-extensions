@@ -16,6 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { writeAtomicFileSync } = require('./lib/atomic-ledger-io');
 const {
   AUDIT_FAILURE_SNAPSHOT_NAME,
   FAILURES_SUBDIR,
@@ -87,35 +88,15 @@ function resolveLogGroupKey(fileName) {
  *
  * @param {string} tmpPath - Temporary file path to unlink.
  */
-function safeUnlinkTmp(tmpPath) {
+function safeUnlinkStagedFile(tmpPath) {
   try {
     if (fs.existsSync(tmpPath)) {
       fs.unlinkSync(tmpPath);
     }
-  } catch {
-    // Suppress secondary cleanup error
-  }
-}
-
-/**
- * Atomically writes data to disk using temporary file staging to prevent torn writes.
- *
- * @param {string} filePath - Target destination file path.
- * @param {string|Buffer} content - Data to write.
- * @param {string} [encoding='utf8'] - String encoding format.
- */
-function writeAtomicFileSync(filePath, content, encoding = UTF8) {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  const tmpPath = `${filePath}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, content, encoding);
-    fs.renameSync(tmpPath, filePath);
   } catch (err) {
-    safeUnlinkTmp(tmpPath);
-    throw err;
+    if (err && err.code !== 'ENOENT' && err.code !== 'EPERM') {
+      process.stderr.write(`[log-rotator] temp unlink skipped: ${err.message || String(err)}\n`);
+    }
   }
 }
 
@@ -166,6 +147,34 @@ function removeZeroByteFileSafely(fullPath) {
 }
 
 /**
+ * Scans one directory for valid log descriptors while removing stale temp/empty clutter.
+ */
+function scanDirectoryAuditLogs(dir, entries) {
+  try {
+    const fileNames = fs.readdirSync(dir);
+    for (const name of fileNames) {
+      if (PROTECTED_SNAPSHOT_FILES.has(name) || name === 'resolved-failures') continue;
+      const fullPath = path.join(dir, name);
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      if (stat.size === 0) {
+        removeZeroByteFileSafely(fullPath);
+        continue;
+      }
+      if (name.endsWith('.tmp') && Date.now() - stat.mtimeMs > 600000) {
+        safeUnlinkStagedFile(fullPath);
+        continue;
+      }
+      entries.push({ name, fullPath, size: stat.size, mtimeMs: stat.mtimeMs, group: resolveLogGroupKey(name) });
+    }
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && err.code !== 'EACCES') {
+      process.stderr.write(`[log-rotator] scan directory skipped (${dir}): ${err.message || String(err)}\n`);
+    }
+  }
+}
+
+/**
  * Collect valid log file entries from the target audit directory and its isolated subdirectories.
  * Excludes protected long-term audit snapshots and history ledgers.
  * Purges zero-byte garbage files on discovery to preserve physical hygiene.
@@ -174,52 +183,15 @@ function removeZeroByteFileSafely(fullPath) {
  * @returns {Array<object>} Collected log entry descriptors.
  */
 function collectAuditLogEntries(targetDir) {
-  if (!fs.existsSync(targetDir)) {
-    return [];
-  }
+  if (!fs.existsSync(targetDir)) return [];
   const entries = [];
   const dirsToScan = [targetDir];
-
-  const subFailures = path.join(targetDir, FAILURES_SUBDIR);
-  if (fs.existsSync(subFailures)) {
-    dirsToScan.push(subFailures);
+  for (const sub of [FAILURES_SUBDIR, TIMEOUTS_SUBDIR]) {
+    const subDir = path.join(targetDir, sub);
+    if (fs.existsSync(subDir)) dirsToScan.push(subDir);
   }
-  const subTimeouts = path.join(targetDir, TIMEOUTS_SUBDIR);
-  if (fs.existsSync(subTimeouts)) {
-    dirsToScan.push(subTimeouts);
-  }
-
   for (const dir of dirsToScan) {
-    try {
-      const fileNames = fs.readdirSync(dir);
-      for (const name of fileNames) {
-        if (PROTECTED_SNAPSHOT_FILES.has(name) || name === 'resolved-failures') {
-          continue;
-        }
-        const fullPath = path.join(dir, name);
-        const stat = fs.statSync(fullPath);
-        if (!stat.isFile()) {
-          continue;
-        }
-        if (stat.size === 0) {
-          removeZeroByteFileSafely(fullPath);
-          continue;
-        }
-        if (name.endsWith('.tmp') && Date.now() - stat.mtimeMs > 600000) {
-          safeUnlinkTmp(fullPath);
-          continue;
-        }
-        entries.push({
-          name,
-          fullPath,
-          size: stat.size,
-          mtimeMs: stat.mtimeMs,
-          group: resolveLogGroupKey(name),
-        });
-      }
-    } catch {
-      // Continue next directory on scan failure
-    }
+    scanDirectoryAuditLogs(dir, entries);
   }
   return entries;
 }

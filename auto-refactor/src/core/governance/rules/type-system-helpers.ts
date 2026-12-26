@@ -4,14 +4,14 @@
  * Architecture Role: Shared helper routines and AST regex scanners for strong typing,
  *   function return type completeness, and escape hatch elimination across languages.
  * Dependencies & Triggers: Consumes GovernanceViolation from ../types; called exclusively
- *   by rules in ./typeSystem.ts.
+ *   by rules in ./type-system.ts.
  * Responsibilities: Parse multi-line parameter signatures, verify Python/GDScript typing,
  *   evaluate GDScript weak variables, and check TypeScript exported return types.
  * Exit Semantics & Design Rationale: Pure, stateless functions; never throw or leak state.
  */
 
 import type { GovernanceViolation } from '../types';
-import { isToolOrTestScript } from '../pathScope';
+import { isToolOrTestScript } from '../path-scope';
 import { REGEX } from '../../constants';
 
 /** Shared category token for all type system governance rules. */
@@ -364,6 +364,10 @@ export function checkExportedFunctionReturnTypes(
     }
 
     for (let i = 0; i < masked.length; i++) {
+        const line = masked[i];
+        if (!line.includes('export') || (!line.includes('function') && !line.includes('const'))) {
+            continue;
+        }
         inspectExportedLine(masked, i, violations);
     }
 }

@@ -13,90 +13,82 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
+#[cfg(feature = "archive")]
+use super::{archive, unarchive};
 use super::{
-    archive, audit_cmd, bisect, blame, bundle, clone, config, daemon, diagnostics_tool,
-    maintenance, maintenance_ops, notes_replace, pack_plumbing, project, quality, quarantine,
-    reclaim, remote, repack, submodule, unarchive,
+    audit_cmd, bisect, blame, bundle, changed, checkpoint_cmd, config, daemon, diagnostics_tool,
+    maintenance, maintenance_ops, pack_plumbing, preflight, project, quality, quarantine, reclaim,
+    repack, schema_cmd, seed_cmd, submodule, topology_cmd, vfs_cmd,
 };
+#[cfg(feature = "network")]
+use super::{clone, remote};
 
-use super::registry::{cmd, CommandSpec};
+#[cfg(feature = "dev-ops")]
+use super::bench_gate;
+#[cfg(feature = "dev-ops")]
+use super::registry::dev_cmd;
+use super::registry::{cmd, strict_cmd, CommandSpec};
+#[cfg(feature = "dev-ops")]
+use super::verify_prod;
 use crate::{handle_help, handle_version};
 
 /// Commands in this range of the authoritative table.
 pub(crate) const TABLE: &[CommandSpec] = &[
-    cmd("reclaim", &["reclaim"], reclaim::handle_reclaim),
-    cmd("gc", &["gc"], maintenance::handle_gc),
-    cmd("clean", &["clean"], maintenance::handle_clean),
-    cmd("prune", &["prune"], maintenance::handle_prune),
-    cmd("fsck", &["fsck"], maintenance::handle_fsck),
-    cmd("clone", &["clone"], clone::handle_clone),
-    cmd("repack", &["repack", "pack-objects"], repack::handle_repack),
-    cmd("remote", &["remote"], remote::handle_remote),
-    cmd("fetch", &["fetch"], remote::handle_fetch),
-    cmd("push", &["push"], remote::handle_push),
-    cmd("pull", &["pull"], remote::handle_pull),
-    cmd("config", &["config", "cfg"], config::handle_config),
-    cmd(
-        "submodule",
-        &["submodule", "sub"],
-        submodule::handle_submodule,
-    ),
-    cmd("project", &["project", "pj"], project::handle_project),
-    cmd("quality", &["quality", "trace"], quality::handle_quality),
-    cmd("audit", &["audit", "aud"], audit_cmd::handle_audit),
-    cmd(
-        "quarantine",
-        &["quarantine", "quar"],
-        quarantine::handle_quarantine,
-    ),
-    cmd("archive", &["archive"], archive::handle_archive),
-    cmd(
-        "unarchive",
-        &["unarchive", "extract"],
-        unarchive::handle_unarchive,
-    ),
-    cmd("bundle", &["bundle"], bundle::handle_bundle),
-    cmd("blame", &["blame"], blame::handle_blame),
-    cmd("bisect", &["bisect"], bisect::handle_bisect),
-    cmd("daemon", &["serve", "daemon"], daemon::handle_daemon),
-    cmd("notes", &["notes"], notes_replace::handle_notes),
-    cmd("replace", &["replace"], notes_replace::handle_replace),
-    cmd(
-        "commit-graph",
-        &["commit-graph"],
-        maintenance_ops::handle_commit_graph,
-    ),
-    cmd(
-        "sparse-checkout",
-        &["sparse-checkout"],
-        maintenance_ops::handle_sparse_checkout,
-    ),
-    cmd(
-        "maintenance",
-        &["maintenance"],
-        maintenance_ops::handle_maintenance,
-    ),
-    cmd("rerere", &["rerere"], maintenance_ops::handle_rerere),
-    cmd(
-        "unpack-objects",
-        &["unpack-objects"],
-        pack_plumbing::handle_unpack_objects,
-    ),
-    cmd(
-        "index-pack",
-        &["index-pack"],
-        pack_plumbing::handle_index_pack,
-    ),
+    strict_cmd("reclaim", &[], reclaim::handle_reclaim),
+    cmd("gc", &[], maintenance::handle_gc),
+    cmd("clean", &[], maintenance::handle_clean),
+    cmd("prune", &[], maintenance::handle_prune),
+    cmd("fsck", &[], maintenance::handle_fsck),
+    #[cfg(feature = "network")]
+    cmd("clone", &[], clone::handle_clone),
+    cmd("repack", &["pack-objects"], repack::handle_repack),
+    #[cfg(feature = "network")]
+    cmd("remote", &[], remote::handle_remote),
+    #[cfg(feature = "network")]
+    cmd("fetch", &[], remote::handle_fetch),
+    #[cfg(feature = "network")]
+    cmd("push", &[], remote::handle_push),
+    #[cfg(feature = "network")]
+    cmd("pull", &[], remote::handle_pull),
+    cmd("config", &["cfg"], config::handle_config),
+    cmd("submodule", &["sub"], submodule::handle_submodule),
+    strict_cmd("project", &["pj"], project::handle_project),
+    strict_cmd("quality", &["trace"], quality::handle_quality),
+    cmd("audit", &["aud"], audit_cmd::handle_audit),
+    strict_cmd("quarantine", &["quar"], quarantine::handle_quarantine),
+    #[cfg(feature = "archive")]
+    cmd("archive", &[], archive::handle_archive),
+    #[cfg(feature = "archive")]
+    strict_cmd("unarchive", &["extract"], unarchive::handle_unarchive),
+    cmd("bundle", &[], bundle::handle_bundle),
+    cmd("blame", &[], blame::handle_blame),
+    cmd("bisect", &[], bisect::handle_bisect),
+    strict_cmd("daemon", &["serve"], daemon::handle_daemon),
+    cmd("commit-graph", &[], maintenance_ops::handle_commit_graph),
+    cmd("maintenance", &[], maintenance_ops::handle_maintenance),
+    cmd("unpack-objects", &[], pack_plumbing::handle_unpack_objects),
+    cmd("index-pack", &[], pack_plumbing::handle_index_pack),
     cmd(
         "multi-pack-index",
-        &["multi-pack-index", "midx"],
+        &["midx"],
         pack_plumbing::handle_multi_pack_index,
     ),
     cmd(
         "diagnostics",
-        &["diagnostics", "diag"],
+        &["diag"],
         diagnostics_tool::handle_diagnostics,
     ),
-    cmd("version", &["version", "-v", "--version"], handle_version),
-    cmd("help", &["help", "-h", "--help"], handle_help),
+    #[cfg(feature = "dev-ops")]
+    dev_cmd("verify-prod", &[], verify_prod::handle_verify_prod),
+    #[cfg(feature = "dev-ops")]
+    dev_cmd("bench-gate", &[], bench_gate::handle_bench_gate),
+    strict_cmd("preflight", &[], preflight::handle_preflight),
+    cmd("schema", &[], schema_cmd::handle_schema),
+    strict_cmd("changed", &[], changed::handle_changed),
+    cmd("topology", &["topo"], topology_cmd::handle_topology),
+    strict_cmd("vfs", &[], vfs_cmd::handle_vfs),
+    strict_cmd("checkpoint", &["ckpt"], checkpoint_cmd::handle_checkpoint),
+    strict_cmd("seed", &[], seed_cmd::handle_seed),
+    cmd("version", &["-v", "--version"], handle_version),
+    cmd("help", &["-h", "--help"], handle_help),
 ];

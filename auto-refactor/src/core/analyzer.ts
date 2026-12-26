@@ -42,21 +42,21 @@ import { loadGitignore } from './policy/gitignore';
 import { globToRegExp, collectFiles } from './file-discovery';
 import type { IncrementalFileState } from './diff/incremental-state';
 import { ReviewMemoryManager } from './memory/reviewMemory';
-import { SymbolIndex } from './intelligence/symbolIndex';
-import { LiteralIndex } from './intelligence/literalIndex';
+import { SymbolIndex } from './intelligence/symbol-index';
+import { LiteralIndex } from './intelligence/literal-index';
 import { CallGraph } from './intelligence/callGraph';
 import {
     buildLiteralClusterIssues,
     type LiteralClusterOptions,
-} from './intelligence/literalClusters';
-import { buildErrorFlowIssues, type ErrorFlowOptions } from './intelligence/errorFlow';
+} from './intelligence/literal-clusters';
+import { buildErrorFlowIssues, type ErrorFlowOptions } from './intelligence/error-flow';
 import {
     analyzeCrossFunctionComplexity,
     detectUnboundedRecursion,
     extractGuardedRecursiveSymbols,
     type LoopSite,
     type SemanticComplexityOptions,
-} from './intelligence/semanticComplexity';
+} from './intelligence/semantic-complexity';
 import { QualityScorer } from './scoring/qualityScorer';
 import type { QualityWeights } from './scoring/scoringTypes';
 import {
@@ -67,7 +67,7 @@ import {
 import { ANALYZER_NAME_TO_BIT } from './constants/analyzer-bitmask';
 import { defaultContinuousRuleSampler } from './telemetry/continuous-rule-sampler';
 import { ChangeTrajectoryManager } from './trajectory/changeTrajectory';
-import { detectProjectArchetype } from './profiler/projectProfiler';
+import { detectProjectArchetype } from './profiler/project-profiler';
 import { routeArchetypeToAnalyzers } from './router/sparseRuleRouter';
 import { pMap, AR_TIMING, nowMs } from './scanner/worker-scheduler';
 import { runFileAnalyzers } from './scanner/analyzer-runner';
@@ -79,7 +79,7 @@ import {
     sortIssues,
     type PerFileResult,
 } from './scanner/scan-stage';
-import { buildScanReport } from './reporting/reportBuilder';
+import { buildScanReport } from './reporting/report-builder';
 import type { ScanWithCacheOptions } from './scanner/cache-scanner';
 import { executeScanWithCache } from './scanner/cache-scanner';
 import type { ScanWithDiffOptions } from './scanner/diff-scanner';
@@ -125,7 +125,6 @@ const MICROSECONDS_PER_MILLISECOND = 1000;
 export { WarmSession, createWarmSession } from './scanner/cache-key-helper';
 export type { ScanWithCacheOptions } from './scanner/cache-scanner';
 export type { ScanWithDiffOptions } from './scanner/diff-scanner';
-export { summarizeUncertainty } from './reporting/canonical-issue-builder';
 
 /** Files that mark a directory as the owner of the project being scanned. */
 const PROJECT_MANIFESTS = [
@@ -298,8 +297,8 @@ export class Scanner implements ScannerContext {
      * Record symbol definitions and references collected across worker thread isolates.
      */
     recordWorkerSymbols(
-        definitions: import('./intelligence/symbolIndex').SymbolDefinition[],
-        references: import('./intelligence/symbolIndex').SymbolReference[],
+        definitions: import('./intelligence/symbol-index').SymbolDefinition[],
+        references: import('./intelligence/symbol-index').SymbolReference[],
     ): void {
         this.symbolIndex.addDefinitions(definitions);
         this.symbolIndex.addReferences(references);
@@ -893,5 +892,3 @@ export class Scanner implements ScannerContext {
         });
     }
 }
-
-export { extractGuardedRecursiveSymbols } from './intelligence/semanticComplexity';

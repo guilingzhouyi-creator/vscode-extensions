@@ -13,8 +13,8 @@
  *   objects is deliberate: a penalty difference of one point is still a different verdict.
  */
 import { describe, it, expect } from 'vitest';
-import { detectScoreGaming } from '../../../src/core/scoring/antiGaming';
-import { computeEffectiveCodeDensity } from '../../../src/core/scoring/effectiveDensity';
+import { detectScoreGaming } from '../../../src/core/scoring/anti-gaming';
+import { computeEffectiveCodeDensity } from '../../../src/core/scoring/effective-density';
 
 /** Forwarder count that reaches `FORWARDING_SPLIT_THRESHOLD` inside the anti-gaming pass. */
 const FORWARDING_COUNT_THAT_TRIPS = 5;

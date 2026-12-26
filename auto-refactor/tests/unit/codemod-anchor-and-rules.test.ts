@@ -31,7 +31,7 @@ import {
     auditAliasWindow,
 } from '../../src/core/rules/aliases';
 import { LEGACY_REASON_ID_NOT_CANONICAL } from '../../src/core/rules/types';
-import { DIMENSION_RULES } from '../../src/core/scoring/dimensionRuleTable';
+import { DIMENSION_RULES } from '../../src/core/scoring/dimension-rule-table';
 import type { Issue } from '../../src/core/types';
 import { SEVERITY_WARNING } from '../../src/core/types';
 

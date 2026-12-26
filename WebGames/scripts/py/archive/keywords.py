@@ -19,6 +19,7 @@ import re
 
 from archive.constants import (
     BOILERPLATE_BLACK_LIST,
+    EV_ARCHIVE_DIR,
     FE_ARCHIVE_DIR,
     KALAR_DEV_PREFIX,
     MASTER_CATALOG,
@@ -70,6 +71,15 @@ def count_archived_inventory(force_refresh: bool = False) -> tuple[dict[str, int
         total_pieces += len(list(ST_ARCHIVE_DIR.rglob(KALAR_DEV_PREFIX + "-ST*.md")))
     else:
         cat_counts["DEV-ST"] = 0
+
+    # 4. 扫描 EV 案卷（长期演进已验收归档）
+    if EV_ARCHIVE_DIR.exists():
+        ev_vols = sorted([d for d in EV_ARCHIVE_DIR.glob("演进_*") if d.is_dir()])
+        cat_counts["DEV-EV"] = len(ev_vols)
+        total_vols += len(ev_vols)
+        total_pieces += len(list(EV_ARCHIVE_DIR.rglob(KALAR_DEV_PREFIX + "-EV*.md")))
+    else:
+        cat_counts["DEV-EV"] = 0
 
     if total_pieces == 0:
         total_pieces = total_vols * 4

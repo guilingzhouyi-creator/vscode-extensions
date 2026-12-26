@@ -13,7 +13,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::cli_harness::{compliant_msg, run_git, run_git_ok, run_taxis_ok, test_temp_dir};
+use crate::cli_harness::{compliant_msg, run_git, run_taxis, run_taxis_ok, test_temp_dir};
 
 #[test]
 fn test_blame_bisect_archive_unarchive_and_bundle_roundtrip() {
@@ -236,44 +236,58 @@ fn test_bidirectional_git_import_export_and_maintenance_accelerators() {
         return;
     }
 
-    fs::write(git_repo.join(".gitignore"), "*.log\nbuild/\n").expect("write .gitignore");
-    fs::write(git_repo.join("README.md"), "# Legacy Service\n").expect("write README.md");
-    let _ = run_git_ok(&git_repo, &["add", ".gitignore", "README.md"]);
-    let _ = run_git_ok(&git_repo, &["commit", "-m", "Initial git commit"]);
-    let _ = run_git_ok(&git_repo, &["tag", "-a", "v1.0.0", "-m", "Version 1.0.0"]);
-    let _ = run_git_ok(&git_repo, &["checkout", "-b", "feature/imported"]);
-    fs::write(git_repo.join("imported.rs"), "pub fn from_git() {}\n").expect("write imported.rs");
-    let _ = run_git_ok(&git_repo, &["add", "imported.rs"]);
-    let _ = run_git_ok(&git_repo, &["commit", "-m", "Add imported.rs on branch"]);
-    let _ = run_git_ok(&git_repo, &["checkout", "main"]);
-
-    // 1. Import .git -> .taxis via `taxis git-import`
-    run_taxis_ok(&git_repo, &["git-import"]);
+    // 1. Initialize a pure Taxis-native repo (conversion commands must be rejected)
+    let native_repo = tmp.path().join("native-maintenance");
+    run_taxis_ok(tmp.path(), &["init", "native-maintenance"]);
     assert!(
-        git_repo.join(".taxis").is_dir(),
-        "git-import must create .taxis native directory"
+        native_repo.join(".taxis").is_dir(),
+        "taxis init must create .taxis native directory"
+    );
+    assert!(
+        !native_repo.join(".git").exists(),
+        "taxis init must never create a .git compatibility directory"
+    );
+    assert!(
+        !run_taxis(&git_repo, &["git-import"]).status.success(),
+        "git-import must be rejected"
+    );
+    assert!(
+        !run_taxis(&native_repo, &["git-export"]).status.success(),
+        "git-export must be rejected"
     );
 
-    // 2. Verify show, check-ignore, doctor, fsck on imported repo
-    let show_blob = run_taxis_ok(&git_repo, &["show", "HEAD:README.md"]);
-    assert_eq!(show_blob, "# Legacy Service");
-    let ignore_out = run_taxis_ok(&git_repo, &["check-ignore", "-v", "debug.log"]);
+    fs::write(native_repo.join(".gitignore"), "*.log\nbuild/\n").expect("write .gitignore");
+    fs::write(native_repo.join("README.md"), "# Native Service\n").expect("write README.md");
+    run_taxis_ok(&native_repo, &["add", ".gitignore", "README.md"]);
+    run_taxis_ok(
+        &native_repo,
+        &[
+            "commit",
+            "-m",
+            &compliant_msg("feat(core): initialize README and gitignore", "README"),
+        ],
+    );
+
+    // 2. Verify show, check-ignore, doctor, fsck on native repo
+    let show_blob = run_taxis_ok(&native_repo, &["show", "HEAD:README.md"]);
+    assert_eq!(show_blob, "# Native Service");
+    let ignore_out = run_taxis_ok(&native_repo, &["check-ignore", "-v", "debug.log"]);
     assert!(
         ignore_out.contains(".gitignore") && ignore_out.contains("*.log"),
         "check-ignore -v must cite matching rule: {ignore_out}"
     );
-    run_taxis_ok(&git_repo, &["doctor"]);
-    run_taxis_ok(&git_repo, &["fsck"]);
+    run_taxis_ok(&native_repo, &["doctor"]);
+    run_taxis_ok(&native_repo, &["fsck"]);
 
-    // 3. Commit in .taxis, build pack + commit-graph + multi-pack-index, prune, and export back to .git
+    // 3. Commit in .taxis, build pack + commit-graph + multi-pack-index, and prune
     fs::write(
-        git_repo.join("native_added.rs"),
+        native_repo.join("native_added.rs"),
         "pub fn added_in_taxis() {}\n",
     )
     .expect("write native_added.rs");
-    run_taxis_ok(&git_repo, &["add", "native_added.rs"]);
+    run_taxis_ok(&native_repo, &["add", "native_added.rs"]);
     run_taxis_ok(
-        &git_repo,
+        &native_repo,
         &[
             "commit",
             "-m",
@@ -281,18 +295,10 @@ fn test_bidirectional_git_import_export_and_maintenance_accelerators() {
         ],
     );
 
-    run_taxis_ok(&git_repo, &["repack"]);
-    run_taxis_ok(&git_repo, &["commit-graph", "write"]);
-    run_taxis_ok(&git_repo, &["commit-graph", "verify"]);
-    run_taxis_ok(&git_repo, &["multi-pack-index", "write"]);
-    run_taxis_ok(&git_repo, &["multi-pack-index", "verify"]);
-    run_taxis_ok(&git_repo, &["prune", "--dry-run"]);
-
-    run_taxis_ok(&git_repo, &["git-export", "--force"]);
-    let _ = run_git_ok(&git_repo, &["fsck", "--strict"]);
-    let git_branches = run_git_ok(&git_repo, &["branch"]);
-    assert!(
-        git_branches.contains("feature/imported") && git_branches.contains("main"),
-        "roundtrip git-export must preserve all branches: {git_branches}"
-    );
+    run_taxis_ok(&native_repo, &["repack"]);
+    run_taxis_ok(&native_repo, &["commit-graph", "write"]);
+    run_taxis_ok(&native_repo, &["commit-graph", "verify"]);
+    run_taxis_ok(&native_repo, &["multi-pack-index", "write"]);
+    run_taxis_ok(&native_repo, &["multi-pack-index", "verify"]);
+    run_taxis_ok(&native_repo, &["prune", "--dry-run"]);
 }

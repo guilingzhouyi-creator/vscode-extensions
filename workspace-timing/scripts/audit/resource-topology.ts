@@ -126,13 +126,14 @@ for (const rel of allSourceFiles) {
     fileSvMap.set(rel, svRes);
 
     const baseName = path.basename(rel, path.extname(rel));
+    const hasClassDecl = /\bclass\s+\w+/.test(raw);
     const isResourceDir = /(?:^|\/)(?:config|constants|i18n|messages|strings|rules)(?:\/|$)/i.test(rel);
     const isResourcePrefix = /^(?:constants?|configs?|rules?|strings?|errors?|enums?|i18n)(?:[-_.]|$)/i.test(baseName);
     const isCamelResource = /^[a-z]+(?:[A-Z][a-z0-9]+)*(?:Constants|Config|Strings|Rules|Errors|Enums)$/.test(baseName);
     const isLoader = baseName.toLowerCase() === 'index' || baseName.toLowerCase() === 'loader';
-    const isHighPurity = svRes.structuralPurity >= 0.85 && svRes.pureEloc >= 10 && !/\bclass\s+\w+/.test(raw);
+    const isHighPurity = svRes.structuralPurity >= 0.85 && svRes.pureEloc >= 10 && !hasClassDecl;
 
-    if ((isResourceDir && !isLoader) || isResourcePrefix || isCamelResource || isHighPurity) {
+    if ((isResourceDir && !isLoader) || (isResourcePrefix && !hasClassDecl) || isCamelResource || isHighPurity) {
         resourceFileSet.add(rel);
     }
 }

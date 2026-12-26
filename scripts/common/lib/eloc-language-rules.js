@@ -54,8 +54,11 @@ function loadQualityBudgetContract() {
         density: Object.freeze({ ...DEFAULT_QUALITY_BUDGET.density, ...(loaded.density || {}) }),
       });
     }
-  } catch {
-    // Fallback to DEFAULT_QUALITY_BUDGET when contract JSON is unavailable during parallel runs.
+  } catch (err) {
+    if (err && err.code !== 'MODULE_NOT_FOUND') {
+      process.stderr.write(`[eloc-language-rules] budget contract fallback: ${err.message || String(err)}\n`);
+    }
+    return DEFAULT_QUALITY_BUDGET;
   }
   return DEFAULT_QUALITY_BUDGET;
 }
@@ -102,6 +105,9 @@ function isSingleLineComment(trimmed, ext = '') {
  * @returns {boolean}
  */
 function isDocCommentStart(trimmed, ext = '') {
+  if (ext === '.gd') {
+    return trimmed.startsWith('##') && !/^#+$/.test(trimmed);
+  }
   if (ext && (POWERSHELL_EXTS.has(ext) || HASH_DOCSTRING_EXTS.has(ext) || HASH_ONLY_EXTS.has(ext) || INI_EXTS.has(ext))) {
     return false;
   }

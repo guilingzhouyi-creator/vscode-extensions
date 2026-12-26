@@ -5,7 +5,7 @@
  *   result, and L3 path-index files plus their in-memory mirrors for warm scans.
  * Dependencies & Triggers: Imports `path`, core `Issue`/`FileMetric` types,
  *   `TOOL_VERSION`, and cacheKey helpers (`CACHE_FORMAT_VERSION`, `sha256Hex`,
- *   `canonicalJson`, `l2Key`); constructed by the CLI/daemon when cache options are
+ *   `getCanonicalJson`, `l2Key`); constructed by the CLI/daemon when cache options are
  *   resolved and used by `Scanner.scanWithCache` and `Scanner.scanWithDiff`.
  * Responsibilities: Initialize cache directory, probe writability, create/rebuild manifest,
  *   load L1/L2/L3 with corrupt-line recovery, support Append-Only (WAL) updates and periodic
@@ -22,7 +22,7 @@ import type { Issue, FileMetric } from './types';
 import { L1Journal } from './cache-l1-journal';
 import type { Logger } from './logger';
 import { TOOL_VERSION } from './config/config';
-import { CACHE_FORMAT_VERSION, sha256Hex, canonicalJson, l2Key } from './cache-key';
+import { CACHE_FORMAT_VERSION, sha256Hex, getCanonicalJson, l2Key } from './cache-key';
 import {
     TYPEOF_STRING,
     TYPEOF_NUMBER,
@@ -77,13 +77,13 @@ export interface CachedResult {
     metric: FileMetric | null;
     /** Cross-file symbol definitions and references for this file. */
     symbols?: {
-        definitions: import('./intelligence/symbolIndex').SymbolDefinition[];
-        references: import('./intelligence/symbolIndex').SymbolReference[];
+        definitions: import('./intelligence/symbol-index').SymbolDefinition[];
+        references: import('./intelligence/symbol-index').SymbolReference[];
     };
     /** Cross-file literal occurrences for this file. */
-    literals?: import('./intelligence/literalIndex').LiteralOccurrence[];
+    literals?: import('./intelligence/literal-index').LiteralOccurrence[];
     /** Loop sites collected for cross-function polynomial complexity checks. */
-    loopSites?: import('./intelligence/semanticComplexity').LoopSite[];
+    loopSites?: import('./intelligence/semantic-complexity').LoopSite[];
     /** Module dependency graph summary for this file. */
     graphEdges?: import('./dependency-graph').ModuleGraphFileSummary;
 }
@@ -1037,7 +1037,7 @@ export class CacheStore {
     }
 
     dumpCacheState(): string {
-        return canonicalJson({ l1: [...this.l1.entries()], l2: [...this.l2.values()] });
+        return getCanonicalJson({ l1: [...this.l1.entries()], l2: [...this.l2.values()] });
     }
 }
 

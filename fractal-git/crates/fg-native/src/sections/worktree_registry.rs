@@ -19,12 +19,25 @@
 //!     attached rather than defaulted, because defaulting a tier to `Full` would materialize an
 //!     entire repository for a worktree that asked for a sparse view.
 
+#[path = "worktree_record_ext.rs"]
+mod worktree_record_ext;
+#[cfg(test)]
+#[path = "worktree_registry_ext_tests.rs"]
+mod worktree_registry_ext_tests;
+
+use fg_core::models::{ProjectionScope, ProjectionTier};
+
+use self::worktree_record_ext::{
+    decode_record_extensions, encode_record_extensions, matches_exclude_pattern, DecodedWorktreeExt,
+};
 use crate::codec::{FieldReader, FieldWriter};
 use crate::constants::MAX_RECORD_COUNT;
 use crate::error::{NativeError, NativeResult};
 
 /// Tag reported in diagnostics for this section.
 const SECTION_TAG: &str = "WKTR";
+/// High bit on `worktree_tier` indicating trailing v1 fractal metadata fields.
+const WKTR_TIER_EXT_FLAG: u8 = 0x80;
 
 /// How a worktree's files are stored on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +133,22 @@ pub struct WorktreeRecord {
     pub is_full: bool,
     /// Storage tier serving the content.
     pub tier: WorktreeTier,
+    /// Optional fractal branch reference bound to this worktree (e.g. `fractal/cell/...`).
+    pub fractal_ref: Option<String>,
+    /// Optional four-tier projection level governing quota and batch bounds.
+    pub projection_tier: Option<ProjectionTier>,
+    /// Subpath or extension exclusions subtracted from `scopes`.
+    pub exclude_patterns: Vec<String>,
+    /// Number of writable files admitted at projection creation time.
+    pub writable_file_count: u32,
+    /// Number of materialized files on disk in this worktree.
+    pub materialized_file_count: u32,
+    /// Total materialized byte size attributed to this worktree.
+    pub materialized_bytes: u64,
+    /// Whether this worktree is administrative-locked against `remove` and `prune`.
+    pub locked: bool,
+    /// Optional human-supplied lock reason stored in `WKTR` v2 extensions.
+    pub lock_reason: Option<String>,
 }
 
 impl WorktreeRecord {
@@ -131,6 +160,14 @@ impl WorktreeRecord {
             scopes,
             is_full: false,
             tier: WorktreeTier::Hot,
+            fractal_ref: None,
+            projection_tier: None,
+            exclude_patterns: Vec::new(),
+            writable_file_count: 0,
+            materialized_file_count: 0,
+            materialized_bytes: 0,
+            locked: false,
+            lock_reason: None,
         }
     }
 
@@ -142,21 +179,54 @@ impl WorktreeRecord {
             scopes: Vec::new(),
             is_full: true,
             tier: WorktreeTier::Hot,
+            fractal_ref: None,
+            projection_tier: None,
+            exclude_patterns: Vec::new(),
+            writable_file_count: 0,
+            materialized_file_count: 0,
+            materialized_bytes: 0,
+            locked: false,
+            lock_reason: None,
         }
+    }
+
+    /// Converts this record into a typed [`ProjectionScope`] honoring include and exclude patterns.
+    #[must_use]
+    pub fn to_projection_scope(&self) -> ProjectionScope {
+        worktree_record_ext::to_projection_scope(self)
     }
 
     /// Reports whether writes to `relative_path` are permitted by this record's projection.
     ///
-    /// A full worktree permits everything; a sparse worktree permits only paths under one of its
-    /// scopes. A sparse worktree with no scopes permits nothing, which is the safe reading: an
-    /// empty scope list is far more likely to be a truncated record than an intentional grant.
+    /// A full worktree permits everything unless excluded; a sparse worktree permits only paths
+    /// under one of its scopes and not matched by `exclude_patterns`. A non-full worktree with no
+    /// scopes permits nothing, which is the safe reading: an empty scope list is far more likely to
+    /// be a truncated record than an intentional grant.
     pub fn permits(&self, relative_path: &str) -> bool {
+        if self
+            .exclude_patterns
+            .iter()
+            .any(|excl| matches_exclude_pattern(relative_path, excl))
+        {
+            return false;
+        }
         if self.is_full {
             return true;
         }
         self.scopes
             .iter()
             .any(|scope| fg_core::path_matches_scope(relative_path, scope))
+    }
+
+    fn has_extended_fields(&self) -> bool {
+        self.fractal_ref.is_some()
+            || self.projection_tier.is_some()
+            || !self.exclude_patterns.is_empty()
+            || self.writable_file_count != 0
+            || self.materialized_file_count != 0
+            || self.materialized_bytes != 0
+            || self.locked
+            || self.lock_reason.is_some()
     }
 }
 
@@ -229,6 +299,22 @@ impl WktrSection {
             .map(|position| &self.records[position])
     }
 
+    /// Looks up a mutable worktree record by exact path.
+    pub fn get_mut(&mut self, path: &str) -> Option<&mut WorktreeRecord> {
+        self.records
+            .binary_search_by(|existing| existing.path.as_str().cmp(path))
+            .ok()
+            .map(|position| &mut self.records[position])
+    }
+
+    /// Removes and returns a registered worktree by exact path, preserving ascending order.
+    pub fn remove(&mut self, path: &str) -> Option<WorktreeRecord> {
+        self.records
+            .binary_search_by(|existing| existing.path.as_str().cmp(path))
+            .ok()
+            .map(|position| self.records.remove(position))
+    }
+
     /// Returns the first record that permits writing `relative_path`.
     ///
     /// Ordered lookup matters: two nested worktrees can both claim a path, and the caller needs a
@@ -238,6 +324,33 @@ impl WktrSection {
             .iter()
             .filter(|record| record.permits(relative_path))
             .max_by_key(|record| record.scopes.iter().map(String::len).max().unwrap_or(0))
+    }
+
+    /// Finds the registered worktree bound to `fractal_ref`, if any.
+    pub fn find_by_fractal_ref(&self, fractal_ref: &str) -> Option<&WorktreeRecord> {
+        self.records
+            .iter()
+            .find(|record| record.fractal_ref.as_deref() == Some(fractal_ref))
+    }
+
+    /// Sums materialized file counts across all non-full worktrees.
+    pub fn total_materialized_files(&self) -> u64 {
+        self.records
+            .iter()
+            .filter(|record| !record.is_full)
+            .fold(0u64, |acc, record| {
+                acc.saturating_add(u64::from(record.materialized_file_count))
+            })
+    }
+
+    /// Sums materialized bytes across all non-full worktrees.
+    pub fn total_materialized_bytes(&self) -> u64 {
+        self.records
+            .iter()
+            .filter(|record| !record.is_full)
+            .fold(0u64, |acc, record| {
+                acc.saturating_add(record.materialized_bytes)
+            })
     }
 
     /// Serializes the section payload.
@@ -256,19 +369,36 @@ impl WktrSection {
             });
         }
 
+        let record_count =
+            u32::try_from(self.records.len()).map_err(|_| NativeError::CountExceeded {
+                field: "worktrees",
+                declared: self.records.len(),
+                ceiling: MAX_RECORD_COUNT,
+            })?;
         let mut writer = FieldWriter::with_capacity(4 + self.records.len() * 64);
-        writer.write_u32(self.records.len() as u32);
+        writer.write_u32(record_count);
 
         for record in &self.records {
             validate_record(record)?;
+            let scope_count =
+                u16::try_from(record.scopes.len()).map_err(|_| NativeError::CountExceeded {
+                    field: "worktree_scopes",
+                    declared: record.scopes.len(),
+                    ceiling: u16::MAX as usize,
+                })?;
             writer.write_string("worktree_path", &record.path)?;
             writer.write_u8(record.mode.to_u8());
-            writer.write_u16(record.scopes.len() as u16);
+            writer.write_u16(scope_count);
             for scope in &record.scopes {
                 writer.write_string("worktree_scope", scope)?;
             }
             writer.write_u8(u8::from(record.is_full));
-            writer.write_u8(record.tier.to_u8());
+            let has_ext = record.has_extended_fields();
+            let tier_byte = record.tier.to_u8() | if has_ext { WKTR_TIER_EXT_FLAG } else { 0 };
+            writer.write_u8(tier_byte);
+            if has_ext {
+                encode_record_extensions(&mut writer, record)?;
+            }
         }
         Ok(writer.finish())
     }
@@ -279,7 +409,7 @@ impl WktrSection {
     ///
     /// Returns [`NativeError::CountExceeded`] for an implausible count,
     /// [`NativeError::SectionTableUnsorted`] when paths are not strictly ascending,
-    /// [`NativeError::UnknownDiscriminant`] for an unknown mode or full marker,
+    /// [`NativeError::UnknownDiscriminant`] for an unknown mode, full marker, or extension flag,
     /// [`NativeError::UnknownWorktreeTier`] for an unknown tier,
     /// [`NativeError::WorktreeScopeConflict`] for a contradictory projection, and field-level
     /// errors for a truncated payload.
@@ -325,7 +455,14 @@ impl WktrSection {
                     })
                 }
             };
-            let tier = WorktreeTier::from_u8(reader.read_u8("worktree_tier")?)?;
+            let raw_tier = reader.read_u8("worktree_tier")?;
+            let has_ext = (raw_tier & WKTR_TIER_EXT_FLAG) != 0;
+            let tier = WorktreeTier::from_u8(raw_tier & !WKTR_TIER_EXT_FLAG)?;
+            let ext = if has_ext {
+                decode_record_extensions(&mut reader)?
+            } else {
+                DecodedWorktreeExt::default()
+            };
 
             let record = WorktreeRecord {
                 path,
@@ -333,6 +470,14 @@ impl WktrSection {
                 scopes,
                 is_full,
                 tier,
+                fractal_ref: ext.fractal_ref,
+                projection_tier: ext.projection_tier,
+                exclude_patterns: ext.exclude_patterns,
+                writable_file_count: ext.writable_file_count,
+                materialized_file_count: ext.materialized_file_count,
+                materialized_bytes: ext.materialized_bytes,
+                locked: ext.locked,
+                lock_reason: ext.lock_reason,
             };
             validate_record(&record)?;
             records.push(record);
@@ -348,35 +493,138 @@ impl WktrSection {
 /// # Errors
 ///
 /// Returns [`NativeError::WorktreeScopeConflict`] when a full checkout lists scopes, and
-/// [`NativeError::InvalidPath`] when a scope is absolute, escapes the root, or uses a backslash.
+/// [`NativeError::InvalidPath`] when a worktree path, scope, or lock invariant is invalid.
 fn validate_record(record: &WorktreeRecord) -> NativeResult<()> {
     if record.is_full && !record.scopes.is_empty() {
         return Err(NativeError::WorktreeScopeConflict);
     }
-    if record.path.contains('\\') {
+    if record.lock_reason.is_some() && !record.locked {
+        return Err(NativeError::InvalidPath {
+            reason: "unlocked worktree cannot carry a lock_reason",
+        });
+    }
+    if record.path.is_empty() && record.locked {
+        return Err(NativeError::InvalidPath {
+            reason: "main worktree sentinel cannot be locked",
+        });
+    }
+    validate_worktree_path(&record.path, record.is_full)?;
+
+    for scope in &record.scopes {
+        validate_scope_entry(scope, false)?;
+    }
+    for excl in &record.exclude_patterns {
+        validate_scope_entry(excl, true)?;
+    }
+    Ok(())
+}
+
+fn validate_scope_entry(entry: &str, allow_wildcard_ext: bool) -> NativeResult<()> {
+    if entry.is_empty() || entry.trim().is_empty() {
+        return Err(NativeError::InvalidPath {
+            reason: "scope is empty",
+        });
+    }
+    if entry.contains('\0') {
+        return Err(NativeError::InvalidPath {
+            reason: "scope contains a NUL byte",
+        });
+    }
+    if entry.starts_with('/') || entry.contains('\\') || entry.contains(':') {
+        return Err(NativeError::InvalidPath {
+            reason: "scope is absolute, uses a backslash, or contains a drive/ADS colon",
+        });
+    }
+    if allow_wildcard_ext && entry.starts_with("*.") {
+        let suffix = &entry[2..];
+        if suffix.is_empty() || suffix.contains('/') || suffix == "." || suffix == ".." {
+            return Err(NativeError::InvalidPath {
+                reason: "wildcard exclude suffix is invalid",
+            });
+        }
+        return Ok(());
+    }
+    let trimmed = entry
+        .strip_suffix("/**")
+        .unwrap_or(entry)
+        .trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(NativeError::InvalidPath {
+            reason: "scope cannot be a bare separator",
+        });
+    }
+    for component in trimmed.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(NativeError::InvalidPath {
+                reason: "scope escapes or contains an invalid component",
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validates the worktree path field of a [`WorktreeRecord`].
+///
+/// An empty string is permitted only for the full main-worktree sentinel (`is_full == true`).
+fn validate_worktree_path(path: &str, is_full: bool) -> NativeResult<()> {
+    if path.is_empty() {
+        if is_full {
+            return Ok(());
+        }
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be empty",
+        });
+    }
+    if path.trim().is_empty() {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be whitespace-only",
+        });
+    }
+    if path.contains('\0') {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path contains a NUL byte",
+        });
+    }
+    if path.contains('\\') {
         return Err(NativeError::InvalidPath {
             reason: "worktree path uses a backslash separator",
         });
     }
-
-    for scope in &record.scopes {
-        if scope.is_empty() {
+    if path.starts_with('/') {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be absolute",
+        });
+    }
+    if path.contains(':') {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot contain ':' (drive letter or alternate data stream)",
+        });
+    }
+    if std::path::Path::new(path).is_absolute() {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be absolute",
+        });
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be a root separator",
+        });
+    }
+    for component in trimmed.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
             return Err(NativeError::InvalidPath {
-                reason: "scope is empty",
+                reason: "worktree path contains an invalid or traversal component",
             });
         }
-        if scope.starts_with('/') || scope.contains('\\') {
-            return Err(NativeError::InvalidPath {
-                reason: "scope is absolute or uses a backslash",
-            });
-        }
-        for component in scope.trim_end_matches('/').split('/') {
-            if component == ".." {
-                return Err(NativeError::InvalidPath {
-                    reason: "scope escapes the worktree root",
-                });
-            }
-        }
+    }
+    if std::path::Path::new(path)
+        .components()
+        .any(|comp| !matches!(comp, std::path::Component::Normal(_)))
+    {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path contains unsafe traversal or root components",
+        });
     }
     Ok(())
 }
@@ -561,6 +809,53 @@ mod tests {
         assert!(matches!(
             WktrSection::decode(&payload).expect_err("trailing byte must fail"),
             NativeError::TruncatedRecord { tag: "WKTR", .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_unsafe_worktree_paths() {
+        let mut registry = WktrSection::new();
+        assert!(registry.upsert(sparse("", &["src/"])).is_err());
+        for bad_path in [
+            " ",
+            ".",
+            "..",
+            "../outside",
+            "worktrees/../../outside",
+            "/",
+            "/etc",
+            concat!("C", ":/"),
+            "C:",
+            concat!("C", ":/Windows"),
+            r"\\server\share",
+            "a\\b",
+            "a//b",
+            "a/./b",
+        ] {
+            assert!(
+                registry.upsert(WorktreeRecord::full(bad_path)).is_err(),
+                "full worktree path '{bad_path}' should be rejected"
+            );
+            assert!(
+                registry.upsert(sparse(bad_path, &["src/"])).is_err(),
+                "sparse worktree path '{bad_path}' should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_rejects_more_than_u16_max_scopes() {
+        let mut registry = WktrSection::new();
+        let scopes = vec!["src/".to_owned(); (u16::MAX as usize) + 1];
+        registry
+            .upsert(WorktreeRecord::sparse("agent", scopes))
+            .expect("upsert");
+        assert!(matches!(
+            registry.encode(),
+            Err(NativeError::CountExceeded {
+                field: "worktree_scopes",
+                ..
+            })
         ));
     }
 }

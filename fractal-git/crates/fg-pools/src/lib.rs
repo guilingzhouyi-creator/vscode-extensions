@@ -10,20 +10,22 @@
 //!   enforcing substantive facade validation (`ARCH-FAC-001`, `FGT-PRF-001`).
 //!
 //! Domain Governance Rules: FGT-PRF-001 (resource pooling subsystem), FGT-COR-001, FGT-POL-001.
+#![forbid(unsafe_code)]
 
 use fg_core::error::{FractalError, FractalResult};
 
 pub mod buffer_pool;
 pub mod lru_cache;
-pub mod object_pool;
-pub mod sandbox_pool;
-pub mod worktree_pool;
+pub mod morsel_pool;
+pub mod sieve_ring;
 
 pub use buffer_pool::{BufferSizeClass, PageBufferPool, PooledBuffer};
 pub use lru_cache::ByteLruCache;
-pub use object_pool::{RecyclePool, Resettable};
-pub use sandbox_pool::{SandboxPool, SandboxSlot};
-pub use worktree_pool::{WorktreeDescriptor, WorktreeMode, WorktreePool};
+pub use morsel_pool::{
+    map_morsel_parallel, run_morsel_parallel, try_run_morsel_parallel, DEFAULT_MAX_WORKERS,
+    DEFAULT_MORSEL_SIZE,
+};
+pub use sieve_ring::{ShardedSieveCache, SieveCacheStats, SieveRingCache};
 
 /// Canonical contract version for the `fg-pools` resource management facade.
 pub const POOL_CONTRACT_VERSION: u16 = 1;

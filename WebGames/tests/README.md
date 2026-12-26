@@ -59,53 +59,61 @@ WebGames/tests/
 
 ```gdscript
 # ==============================================================================
-# 模块路径: res://tests/unit/domains/test_example.gd
-# 职责: 验证 ExampleDomain 核心数据契约与状态流转
+# 模块归属: 自动化测试层 (Tests · 领域单元测试)
+# 文件路径: res://tests/unit/domains/test_example.gd
+# 架构定位: Headless Unit Test Suite
+# 依赖与触发: 触发方: test_runner.gd | 上游: TestCase, GameConfig | 被测域: ExampleModel
+# 职责说明: 验证 ExampleDomain 核心数据契约、状态流转与非法参数防御边界。
+# 退出语义与设计依据: 返回 TestCase.pack_results 标准化汇总字典 | 依据: 四段式单测契约
 # ==============================================================================
+
+## TestExampleDomain：示例领域单元测试套件
 class_name TestExampleDomain
 extends TestCase
 
 ## -----------------------------------------------------------------------------
 ## 统一测试运行入口 (Runner Entry Point)
 ## -----------------------------------------------------------------------------
+
+## 执行示例领域全量测试断言并返回汇总结果
 static func run_all_tests() -> Dictionary:
-  setup()
-  var results: Array[Dictionary] = []
+    setup()
+    var results: Array[Dictionary] = []
 
-  results.append(_test_stage1_contracts())
-  results.append(_test_stage2_state_transitions())
-  results.append(_test_stage3_config_fallback())
-  results.append(_test_stage4_boundary_defense())
+    results.append(_test_stage1_contracts())
+    results.append(_test_stage2_state_transitions())
+    results.append(_test_stage3_config_defaults())
+    results.append(_test_stage4_boundary_defense())
 
-  teardown()
-  return TestCase.pack_results("example", results)
+    teardown()
+    return TestCase.pack_results("example", results)
 
 ## -----------------------------------------------------------------------------
 ## 测试用例定义 (Test Cases)
 ## -----------------------------------------------------------------------------
 static func _test_stage1_contracts() -> Dictionary:
-  var model := ExampleModel.new()
-  var ok := TestCase.assert_not_null(model, "模型实例非空")
-  ok = ok and TestCase.assert_eq(model.get_type(), "DEFAULT", "契约类型默认对齐")
-  return TestCase.make_result("stage1_contracts", ok)
+    var model := ExampleModel.new()
+    var ok := TestCase.assert_not_null(model, "模型实例非空")
+    ok = ok and TestCase.assert_eq(model.get_type(), "DEFAULT", "契约类型默认对齐")
+    return TestCase.make_result("stage1_contracts", ok)
 
 static func _test_stage2_state_transitions() -> Dictionary:
-  var model := ExampleModel.new()
-  var res: Dictionary = model.transition_to("ACTIVE")
-  var ok := TestCase.assert_true(res.get("success", false), "成功转移至活跃态")
-  return TestCase.make_result("stage2_state_transitions", ok, {"extra_info": "state verified"})
+    var model := ExampleModel.new()
+    var res: Dictionary = model.transition_to("ACTIVE")
+    var ok := TestCase.assert_true(res.get("success", false), "成功转移至活跃态")
+    return TestCase.make_result("stage2_state_transitions", ok, {"extra_info": "state verified"})
 
-static func _test_stage3_config_fallback() -> Dictionary:
-  # 验证配置不存在时安全降级
-  var val: int = GameConfig.get_int("domains.example", "missing_key", 42)
-  var ok := TestCase.assert_eq(val, 42, "配置缺失时回退默认降级值")
-  return TestCase.make_result("stage3_config_fallback", ok)
+static func _test_stage3_config_defaults() -> Dictionary:
+    # 验证配置键读取与默认值回落
+    var val: int = GameConfig.get_int("domains.example", "missing_key", 42)
+    var ok := TestCase.assert_eq(val, 42, "配置缺失时返回默认值")
+    return TestCase.make_result("stage3_config_defaults", ok)
 
 static func _test_stage4_boundary_defense() -> Dictionary:
-  var model := ExampleModel.new()
-  var res: Dictionary = model.transition_to("")
-  var ok := TestCase.assert_false(res.get("success", true), "非法参数应被优雅拒绝")
-  return TestCase.make_result("stage4_boundary_defense", ok)
+    var model := ExampleModel.new()
+    var res: Dictionary = model.transition_to("")
+    var ok := TestCase.assert_false(res.get("success", true), "非法参数应被拒绝")
+    return TestCase.make_result("stage4_boundary_defense", ok)
 ```
 
 ---
@@ -152,7 +160,7 @@ static func _test_stage4_boundary_defense() -> Dictionary:
 ## 五、 测试执行与本地验证命令
 
 ```bash
-# 1. 运行全量测试套件（109 套件，快速无头）
+# 1. 运行全量测试套件（动态注册全集，以 tests/reports/test_latest.json 为准）
 pwsh -File scripts/ps1/test-run.ps1
 # 或 Linux/Git Bash:
 bash scripts/sh/test-run.sh
@@ -160,7 +168,7 @@ bash scripts/sh/test-run.sh
 # 2. 检查领域测试覆盖率与双向登记完整性
 python WebGames/scripts/py/audit_test_coverage.py --strict
 
-# 3. 运行全量 20 项工程质量门禁
+# 3. 运行全量 24 项工程质量门禁
 pwsh -File scripts/ps1/audit-all.ps1
 ```
 

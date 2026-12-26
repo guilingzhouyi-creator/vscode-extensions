@@ -20,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createIgnoredDirSet } = require('./workspace-walker');
+const { collectFilesByFilter } = require('./lib/fs-json-utils');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const REGISTRY = require('./gate-step-registry');
@@ -82,27 +83,6 @@ const STATUS_SYNONYMS = Object.freeze([
 const ALLOW_MARKERS = Object.freeze(['validate-gate-feedback.js', 'gate-step-registry.json', 'test-gate-guards.js']);
 
 /**
- * Recursively collects scannable gate files.
- *
- * @param {string} dir - Absolute directory.
- * @param {string[]} acc - Accumulator.
- * @returns {string[]} Absolute file paths.
- */
-function collectFiles(dir, acc = []) {
-  if (!fs.existsSync(dir)) return acc;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (IGNORED_DIRS.has(entry.name)) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      collectFiles(full, acc);
-      continue;
-    }
-    if (SCAN_EXTENSIONS.has(path.extname(entry.name))) acc.push(full);
-  }
-  return acc;
-}
-
-/**
  * Audits one file for banned feedback vocabulary.
  *
  * @param {string} file - Absolute file path.
@@ -159,7 +139,7 @@ function auditRegistryBinding(findings) {
     for (const step of (REGISTRY.getEntry(entryId)?.steps || [])) declared.add(step.id);
   }
   for (const target of SCAN_TARGETS) {
-    for (const file of collectFiles(path.join(REPO_ROOT, target))) {
+    for (const file of collectFilesByFilter(path.join(REPO_ROOT, target), { extensions: SCAN_EXTENSIONS, ignoredDirs: IGNORED_DIRS })) {
       for (const stepId of collectStepReferences(file)) {
         if (declared.has(stepId)) continue;
         findings.push({
@@ -181,7 +161,7 @@ function auditRegistryBinding(findings) {
 function runAudit() {
   const findings = [];
   for (const target of SCAN_TARGETS) {
-    for (const file of collectFiles(path.join(REPO_ROOT, target))) {
+    for (const file of collectFilesByFilter(path.join(REPO_ROOT, target), { extensions: SCAN_EXTENSIONS, ignoredDirs: IGNORED_DIRS })) {
       findings.push(...auditFile(file));
     }
   }

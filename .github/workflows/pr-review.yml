@@ -1,0 +1,73 @@
+name: PR Automated Review
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-governance:
+    name: PR lint, MITNC-1.0 & digest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Write PR metadata to temp files
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${PR_BODY:-}" > "${RUNNER_TEMP}/pr-body.md"
+          printf '%s\n' "$PR_TITLE" > "${RUNNER_TEMP}/pr-title.txt"
+          printf '%s\n' "$PR_HEAD_REF" > "${RUNNER_TEMP}/pr-head-ref.txt"
+
+      - name: Run pr-pipeline selftest & MITNC-1.0 check
+        run: |
+          set -euo pipefail
+          node scripts/common/pr-pipeline.js selftest
+          node scripts/common/pr-pipeline.js mitnc-check
+
+      - name: Generate dual-surface PR review digest
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          node scripts/common/pr-pipeline.js digest \
+            --pr "${PR_NUMBER}" \
+            --base "${BASE_SHA}" \
+            --head "${HEAD_SHA}" \
+            --title "${PR_TITLE}" \
+            --head-branch "${PR_HEAD_REF}" \
+            --body-file "${RUNNER_TEMP}/pr-body.md" \
+            --out-dir "${RUNNER_TEMP}/pr-digest"
+
+      - name: Upload read-only pr-digest artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-digest-${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/pr-digest/
+          retention-days: 14
+          if-no-files-found: ignore

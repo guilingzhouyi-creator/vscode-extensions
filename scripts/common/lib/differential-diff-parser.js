@@ -15,7 +15,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const {
   LINE_BLANK,
   LINE_COMMENT,
@@ -48,31 +47,6 @@ function isAuditableCodeFile(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   if (EXEMPT_EXTENSIONS.has(ext)) return false;
   return CODE_EXTENSIONS.has(ext);
-}
-
-/**
- * Collects staged files with git diff status.
- *
- * @returns {Array<{status: string, path: string}>}
- */
-function getStagedStatusList() {
-  try {
-    const raw = execFileSync('git', ['diff', '--cached', '--name-status'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!raw) return [];
-    return raw
-      .split(/\r?\n/)
-      .map((line) => {
-        const parts = line.trim().split(/\s+/);
-        return { status: parts[0] || 'M', path: parts[parts.length - 1] };
-      })
-      .filter((entry) => Boolean(entry.path));
-  } catch {
-    return [];
-  }
 }
 
 /**
@@ -237,43 +211,36 @@ function calculateEmpiricalAdmissionThreshold(
  * Classifies every line of a file text snapshot in stateful block-comment order (1-based indexed).
  *
  * @param {string} sourceText - Full file content at a given git revision/index.
+ * @param {string} [filePath=''] - Optional path whose extension selects language-specific comment syntax.
  * @returns {number[]} 0-based array mapping lineIdx -> LINE_* constant.
  */
-function classifyAllLinesWithState(sourceText) {
+function classifyAllLinesWithState(sourceText, filePath = '') {
+  const ext = filePath ? path.extname(filePath).toLowerCase() : '';
   const state = { inBlockComment: false, inDocComment: false };
-  return sourceText.split(/\r?\n/).map((line) => classifyLineWithState(line, state));
-}
-
-/**
- * Reads full blob content from index (`:path`) or `HEAD:path` for accurate block-comment context.
- *
- * @param {string} revSpec - Git object spec such as `:src/foo.ts` or `HEAD:src/foo.ts`.
- * @returns {string | null} File content or null if unavailable.
- */
-function readGitBlobText(revSpec) {
-  try {
-    return execFileSync('git', ['show', revSpec], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-  } catch {
-    return null;
-  }
+  return sourceText.split(/\r?\n/).map((line) => classifyLineWithState(line, state, ext));
 }
 
 /** Resolves a hunk line against full revision context, with stateful fallback for absent blobs. */
-function resolveDiffLineKind(line, lineNumber, kinds, fallbackState) {
+function resolveDiffLineKind(line, lineNumber, kinds, fallbackState, ext = '') {
   const index = lineNumber - 1;
   if (kinds && index >= 0 && index < kinds.length) {
     return kinds[index];
   }
-  return classifyLineWithState(line.slice(1), fallbackState);
+  return classifyLineWithState(line.slice(1), fallbackState, ext);
 }
 
 /** Accumulates hunk counts using full-file classifications and revision line coordinates. */
-function countClassifiedDiffLines(diffRaw, oldLineKinds, newLineKinds) {
-  const counts = { physAdd: 0, physDel: 0, substantiveAdd: 0, substantiveDel: 0, nonCommentNonBlankAdd: 0 };
+function countClassifiedDiffLines(diffRaw, oldLineKinds, newLineKinds, ext = '') {
+  const counts = {
+    physAdd: 0,
+    physDel: 0,
+    substantiveAdd: 0,
+    substantiveDel: 0,
+    nonCommentNonBlankAdd: 0,
+    docCommentAdd: 0,
+    blankAdd: 0,
+    executableDel: 0,
+  };
   let oldLineNum = 0;
   let newLineNum = 0;
   const addFallbackState = { inBlockComment: false, inDocComment: false };
@@ -290,51 +257,88 @@ function countClassifiedDiffLines(diffRaw, oldLineKinds, newLineKinds) {
     if (!inHunk) {
       continue;
     }
+    if (line.startsWith(' ')) {
+      oldLineNum += 1;
+      newLineNum += 1;
+      continue;
+    }
     if (line.startsWith('+')) {
       counts.physAdd += 1;
-      const kind = resolveDiffLineKind(line, newLineNum++, newLineKinds, addFallbackState);
+      const kind = resolveDiffLineKind(line, newLineNum++, newLineKinds, addFallbackState, ext);
       counts.substantiveAdd += Number(kind === LINE_SUBSTANTIVE);
       counts.nonCommentNonBlankAdd += Number(kind === LINE_SUBSTANTIVE || kind === LINE_TRAMPOLINE);
+      counts.docCommentAdd += Number(kind === LINE_DOC_COMMENT);
+      counts.blankAdd += Number(kind === LINE_BLANK);
     } else if (line.startsWith('-')) {
       counts.physDel += 1;
-      const kind = resolveDiffLineKind(line, oldLineNum++, oldLineKinds, delFallbackState);
+      const kind = resolveDiffLineKind(line, oldLineNum++, oldLineKinds, delFallbackState, ext);
       counts.substantiveDel += Number(kind === LINE_SUBSTANTIVE);
+      counts.executableDel += Number(kind === LINE_SUBSTANTIVE || kind === LINE_TRAMPOLINE);
     }
   }
   return counts;
 }
 
-/** Evaluates one staged file using full-revision line classifications and stateful fallback. */
-function evaluateFileStagedDiff(relativePath, isNew) {
-  let diffRaw = '';
-  try {
-    diffRaw = execFileSync('git', ['diff', '--cached', '-U0', '--no-color', '--', relativePath], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-  } catch {
-    // Diff failure fallback
+/** Counts a full source addition or deletion when a rename crosses the audit boundary. */
+function countEntireSide(content, lineKinds, added) {
+  const physical = content === '' ? 0 : lineKinds.length - Number(content.endsWith('\n'));
+  let substantive = 0;
+  let executable = 0;
+  let docComment = 0;
+  let blank = 0;
+  for (let index = 0; index < physical; index++) {
+    const kind = lineKinds[index];
+    substantive += Number(kind === LINE_SUBSTANTIVE);
+    executable += Number(kind === LINE_SUBSTANTIVE || kind === LINE_TRAMPOLINE);
+    docComment += Number(kind === LINE_DOC_COMMENT);
+    blank += Number(kind === LINE_BLANK);
   }
+  return {
+    physAdd: added ? physical : 0,
+    physDel: added ? 0 : physical,
+    substantiveAdd: added ? substantive : 0,
+    substantiveDel: added ? 0 : substantive,
+    nonCommentNonBlankAdd: added ? executable : 0,
+    docCommentAdd: added ? docComment : 0,
+    blankAdd: added ? blank : 0,
+    executableDel: added ? 0 : executable,
+  };
+}
 
-  const headContent = isNew ? null : readGitBlobText(`HEAD:${relativePath}`);
-  const indexContent = readGitBlobText(`:${relativePath}`);
-  const oldLineKinds = headContent !== null ? classifyAllLinesWithState(headContent) : null;
-  const newLineKinds = indexContent !== null ? classifyAllLinesWithState(indexContent) : null;
+/** Evaluates a patch against the before and after blobs identified by Git. */
+function evaluateStagedFile(entry) {
+  const ext = entry.path ? path.extname(entry.path).toLowerCase() : '';
+  const oldLineKinds = entry.before === null ? null : classifyAllLinesWithState(entry.before, entry.path);
+  const newLineKinds = entry.after === null ? null : classifyAllLinesWithState(entry.after, entry.path);
 
-  const { physAdd, physDel, substantiveAdd, substantiveDel, nonCommentNonBlankAdd } =
-    countClassifiedDiffLines(diffRaw, oldLineKinds, newLineKinds);
+  const counts = entry.diff === null
+    ? countEntireSide(entry.after ?? entry.before ?? '', newLineKinds ?? oldLineKinds ?? [], entry.after !== null)
+    : countClassifiedDiffLines(entry.diff, oldLineKinds, newLineKinds, ext);
+  const {
+    physAdd,
+    physDel,
+    substantiveAdd,
+    substantiveDel,
+    nonCommentNonBlankAdd,
+    docCommentAdd,
+    blankAdd,
+    executableDel,
+  } = counts;
 
   const substantiveRatio = physAdd > 0 ? nonCommentNonBlankAdd / physAdd : 1.0;
   const tspr = physAdd === 0 ? 1.0 : nonCommentNonBlankAdd > 0 ? substantiveAdd / nonCommentNonBlankAdd : 0.0;
 
   return {
-    path: relativePath,
-    isNew,
+    path: entry.path,
+    isNew: entry.status === 'A',
     physAdd,
     physDel,
     elocAdd: substantiveAdd,
     elocDel: substantiveDel,
+    nonCommentNonBlankAdd,
+    docCommentAdd,
+    blankAdd,
+    executableDel,
     substantiveRatio,
     tspr,
   };
@@ -354,10 +358,8 @@ module.exports = Object.freeze({
   classifyLineWithState,
   isMechanicalTrampoline,
   isAuditableCodeFile,
-  getStagedStatusList,
   loadRecentAdmissionSamples,
   loadRecentTurnoverRecords,
   calculateEmpiricalAdmissionThreshold,
-  evaluateFileStagedDiff,
-  readGitBlobText,
+  evaluateStagedFile,
 });

@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/elite_mutation/elite_monster_aggregate.gd
 # 架构定位: Domain Entity / Aggregate Root
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/elite.json | 信号: EventBus 领域广播
-# 职责说明: 继承 MonsterAggregateEntity 微观生理模型，动态注入精英词缀与狂暴/召唤 状态字段；精英等级/词缀/血线阈值/小怪数量默认值由 config/domains/elite.json 的 entity_defaults 段驱动（代码零硬编码）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/elite.json | 信号: EventBus 领域广播
+# 职责说明: 继承 MonsterAggregateEntity 微观生理模型，动态注入精英词缀与狂暴/召唤 状态字段；精英等级/词缀/血线阈值/小怪数量默认值由
+# config/domains/elite.json 的 entity_defaults 段驱动（全配置驱动）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -41,19 +43,16 @@ var minion_count: int = GameConfig.get_int("domains.elite", "entity_defaults/min
 # 三、精英词缀注入（角色归位）
 # ==============================================================================
 
-const _ELITE_STAT_MOD_KEYS: Array[Array] = [
+const ELITE_STAT_MOD_KEYS: Array[Array] = [
 	["str", "STR"],
 	["con", "CON"],
 	["agi", "AGI"],
 	["spr", "SPR"],
 ]
 
-## 精英词缀注入：L2 系数乘性修正（STR/CON/AGI/SPR）后重算体魄。
-## 角色归位依据（《后端逻辑处理标准 v1》）：本方法原地改写**自身**生理系数，属
-## 「entity / aggregate 承载自身状态变更」；原实现位于 GenericAffixSolver，
-## 违反「solver 禁 mutator（禁止 -> void 改写入参状态）」，故迁入实体自身。
-## 词缀定义读取仍由 GenericAffixSolver.get_affix（纯函数）承担，权重池由 domains.elite 段驱动。
-## 契约：未登记词缀安全跳过；注入后经 calculate_somatic_function 重算（等级不变、底层实际值联动）。
+## 精英词缀注入：原地按 L2 系数乘性修正 STR/CON/AGI/SPR 后调用 calculate_somatic_function 重算体魄。
+## 词缀定义读取由纯函数 GenericAffixSolver.get_affix 承担，权重池由 domains.elite 段驱动。
+## 契约：未登记词缀安全跳过；等级不变，底层实际值联动。
 func apply_affixes(affix_ids: Array) -> void:
 	elite_affix_ids = affix_ids
 	if physiology == null:
@@ -62,6 +61,7 @@ func apply_affixes(affix_ids: Array) -> void:
 		_apply_single_affix(str(affix_id))
 	LifecycleAndPhysiologySolver.calculate_somatic_function(physiology)
 
+## 解析单个精英词缀的 stat_mods 并将乘性系数注入体魄基础系数
 func _apply_single_affix(affix_id: String) -> void:
 	var affix_definition: Dictionary = GenericAffixSolver.get_affix(affix_id)
 	if affix_definition.is_empty():
@@ -70,7 +70,7 @@ func _apply_single_affix(affix_id: String) -> void:
 	if not (stat_modifiers is Dictionary):
 		return
 	var stat_modifiers_map: Dictionary = stat_modifiers as Dictionary
-	for pair in _ELITE_STAT_MOD_KEYS:
+	for pair in ELITE_STAT_MOD_KEYS:
 		var raw_key: String = pair[0]
 		var stat_key: String = pair[1]
 		if stat_modifiers_map.has(raw_key):

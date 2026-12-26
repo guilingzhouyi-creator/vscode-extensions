@@ -20,15 +20,17 @@
 use std::path::Path;
 
 use crate::constants::DEFAULT_BRANCH_REF;
-use crate::container::{ContainerBuilder, ContainerView};
-use crate::error::NativeResult;
+use crate::container::{ContainerBuilder, ContainerFileLock, ContainerView};
+use crate::error::{NativeError, NativeResult};
 use crate::section_tag::SectionTag;
+use crate::sections::conf::ConfSection;
 use crate::sections::head::HeadState;
 use crate::sections::indx::IndxSection;
 use crate::sections::meta::{LayoutMode, MetaSection};
 use crate::sections::oplog::OpLogSection;
 use crate::sections::prom::PromSection;
 use crate::sections::refs::RefsSection;
+use crate::sections::workflow::WkflSection;
 use crate::sections::worktree_registry::WktrSection;
 
 /// Returns the current wall-clock time in milliseconds since the Unix epoch.
@@ -56,12 +58,16 @@ pub struct RepoDocument {
     pub refs: RefsSection,
     /// Staging index.
     pub indx: IndxSection,
+    /// Repository configuration table.
+    pub conf: ConfSection,
     /// Operation log DAG.
     pub oplog: OpLogSection,
     /// Promotion ledger.
     pub prom: PromSection,
     /// Worktree registry.
     pub wktr: WktrSection,
+    /// Optional workflow in-progress state (`WKFL`).
+    pub wkfl: WkflSection,
     /// Change-id mapping section carried through verbatim; `None` when the container has none.
     pub idmp: Option<Vec<u8>>,
 }
@@ -74,9 +80,11 @@ impl RepoDocument {
             head,
             refs: RefsSection::new(),
             indx: IndxSection::new(),
+            conf: ConfSection::new(),
             oplog: OpLogSection::new(),
             prom: PromSection::new(),
             wktr: WktrSection::new(),
+            wkfl: WkflSection::new(),
             idmp: None,
         }
     }
@@ -117,7 +125,7 @@ impl RepoDocument {
         self.save_atomic(path)
     }
 
-    /// Reads and decodes a container from disk.
+    /// Reads and decodes a container from disk, transparently folding any valid `.txd` hot delta overlays.
     ///
     /// # Errors
     ///
@@ -126,7 +134,9 @@ impl RepoDocument {
     /// replaced by an empty default: doing so would present a repository whose history vanished.
     pub fn load(path: &Path) -> NativeResult<Self> {
         let bytes = std::fs::read(path)?;
-        Self::from_bytes(&bytes)
+        let base_crc = crate::delta_log::base_crc_from_container_bytes(&bytes).unwrap_or(0);
+        let overlays = crate::delta_log::read_valid_delta_overlays(path, base_crc)?;
+        Self::from_bytes_with_overlays(&bytes, &overlays)
     }
 
     /// Decodes a container from an in-memory byte slice.
@@ -135,27 +145,44 @@ impl RepoDocument {
     ///
     /// Same failure set as [`RepoDocument::load`], minus I/O.
     pub fn from_bytes(bytes: &[u8]) -> NativeResult<Self> {
+        Self::from_bytes_with_overlays(bytes, &crate::delta_log::DeltaOverlayState::default())
+    }
+
+    fn from_bytes_with_overlays(
+        bytes: &[u8],
+        overlays: &crate::delta_log::DeltaOverlayState,
+    ) -> NativeResult<Self> {
         let view = ContainerView::parse(bytes)?;
+        let section = |tag: SectionTag| -> NativeResult<&[u8]> {
+            if let Some(overlay) = overlays.section_payload(tag) {
+                return Ok(overlay);
+            }
+            view.payload(tag)
+        };
 
-        let meta = MetaSection::decode(view.payload(SectionTag::Meta)?)?;
-        let head = HeadState::decode(view.payload(SectionTag::Head)?)?;
+        let meta = MetaSection::decode(section(SectionTag::Meta)?)?;
+        let head = HeadState::decode(section(SectionTag::Head)?)?;
 
-        let refs = decode_or_default(view.payload(SectionTag::Refs), RefsSection::decode)?;
-        let indx = decode_or_default(view.payload(SectionTag::Indx), IndxSection::decode)?;
-        let oplog = decode_or_default(view.payload(SectionTag::OpLog), OpLogSection::decode)?;
-        let prom = decode_or_default(view.payload(SectionTag::Prom), PromSection::decode)?;
-        let wktr = decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)?;
+        let refs = decode_or_default(section(SectionTag::Refs), RefsSection::decode)?;
+        let indx = decode_or_default(section(SectionTag::Indx), IndxSection::decode)?;
+        let conf = decode_or_default(section(SectionTag::Conf), ConfSection::decode)?;
+        let oplog = decode_or_default(section(SectionTag::OpLog), OpLogSection::decode)?;
+        let prom = decode_or_default(section(SectionTag::Prom), PromSection::decode)?;
+        let wktr = decode_or_default(section(SectionTag::Wktr), WktrSection::decode)?;
+        let wkfl = decode_or_default(section(SectionTag::Wkfl), WkflSection::decode)?;
 
-        let idmp = view.payload(SectionTag::Idmp).ok().map(<[u8]>::to_vec);
+        let idmp = section(SectionTag::Idmp).ok().map(<[u8]>::to_vec);
 
         Ok(Self {
             meta,
             head,
             refs,
             indx,
+            conf,
             oplog,
             prom,
             wktr,
+            wkfl,
             idmp,
         })
     }
@@ -166,17 +193,33 @@ impl RepoDocument {
     ///
     /// Propagates section-encoding failures and [`crate::error::NativeError::TooManySections`].
     pub fn to_bytes(&self) -> NativeResult<Vec<u8>> {
-        Ok(self.build_container()?.build())
+        self.build_container()?.try_build()
     }
 
     /// Publishes the document atomically to `path`.
     ///
     /// # Errors
     ///
-    /// Propagates section-encoding and I/O failures. The staging file is removed on failure so a
-    /// half-written container never survives to be mistaken for the real one.
+    /// Propagates lock acquisition, immutable-`META` validation (fail-closed), section-encoding,
+    /// and I/O failures. The staging file is removed on failure so a half-written container never
+    /// survives to be mistaken for the real one.
     pub fn save_atomic(&self, path: &Path) -> NativeResult<()> {
-        self.build_container()?.write_atomic(path)
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let lock_path = path.with_extension("txc.lock");
+        let lock_guard =
+            ContainerFileLock::acquire(&lock_path, fg_core::constants::CONTAINER_LOCK_TIMEOUT_MS)?;
+        match Self::load_meta_section(path) {
+            Ok(existing) => existing.assert_immutable_match(&self.meta)?,
+            Err(NativeError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        self.build_container()?
+            .write_atomic_with_lock(path, &lock_guard)?;
+        crate::delta_log::remove_delta_log_if_exists(path)
     }
 
     /// Assembles every section into a container builder in the mandated tag order.
@@ -194,9 +237,13 @@ impl RepoDocument {
         builder.add_section(SectionTag::Head, self.head.encode()?)?;
         builder.add_section(SectionTag::Refs, self.refs.encode()?)?;
         builder.add_section(SectionTag::Indx, self.indx.encode()?)?;
+        builder.add_section(SectionTag::Conf, self.conf.encode()?)?;
         builder.add_section(SectionTag::OpLog, self.oplog.encode()?)?;
         builder.add_section(SectionTag::Prom, self.prom.encode()?)?;
         builder.add_section(SectionTag::Wktr, self.wktr.encode()?)?;
+        if !self.wkfl.is_empty() {
+            builder.add_section(SectionTag::Wkfl, self.wkfl.encode()?)?;
+        }
         if let Some(payload) = self.idmp.as_ref() {
             builder.add_section(SectionTag::Idmp, payload.clone())?;
         }
@@ -221,6 +268,9 @@ impl RepoDocument {
         if let Err(error) = self.indx.encode() {
             findings.push(format!("INDX: {error}"));
         }
+        if let Err(error) = self.conf.encode() {
+            findings.push(format!("CONF: {error}"));
+        }
         if let Err(error) = self.oplog.encode() {
             findings.push(format!("OPLG: {error}"));
         }
@@ -230,6 +280,11 @@ impl RepoDocument {
         if let Err(error) = self.wktr.encode() {
             findings.push(format!("WKTR: {error}"));
         }
+        if !self.wkfl.is_empty() {
+            if let Err(error) = self.wkfl.encode() {
+                findings.push(format!("WKFL: {error}"));
+            }
+        }
         findings
     }
 }
@@ -238,19 +293,21 @@ impl RepoDocument {
 ///
 /// Absence is legitimate: a repository that has never staged a file has no `INDX` records, and a
 /// build that predates a section will not have written it. A section that is *present* but
-/// unparseable is still an error, so the distinction between "absent" and "damaged" is preserved.
+/// unparseable or corrupted is still an error, so the distinction between "absent" and "damaged"
+/// is preserved.
 ///
 /// # Errors
 ///
-/// Propagates the decoder's failure for a present but unparseable payload.
-fn decode_or_default<T, F>(payload: NativeResult<&[u8]>, decoder: F) -> NativeResult<T>
+/// Propagates CRC mismatches and decoder failures for a present payload.
+pub(crate) fn decode_or_default<T, F>(payload: NativeResult<&[u8]>, decoder: F) -> NativeResult<T>
 where
     T: Default,
     F: Fn(&[u8]) -> NativeResult<T>,
 {
     match payload {
         Ok(bytes) => decoder(bytes),
-        Err(_) => Ok(T::default()),
+        Err(NativeError::MissingSection { .. }) => Ok(T::default()),
+        Err(other) => Err(other),
     }
 }
 
@@ -346,6 +403,7 @@ mod tests {
         let op = OpLogEntry::new(OpLogParts {
             parent_ids: Vec::new(),
             head_oid: Some(oid_from(0x11)),
+            head_target: Some("refs/heads/main".to_owned()),
             branches: vec![("refs/heads/main".to_owned(), oid_from(0x11))],
             staged_promotions: Vec::new(),
             timestamp_ms: 1_700_000_000_000,
@@ -424,11 +482,12 @@ mod tests {
         let document = fresh_document();
         let empty_stream = vec![0u8, 0, 0, 0];
         let mut builder = ContainerBuilder::new();
-        let sections: [(SectionTag, Vec<u8>); 7] = [
+        let sections: [(SectionTag, Vec<u8>); 8] = [
             (SectionTag::Meta, document.meta.encode().expect("meta")),
             (SectionTag::Head, document.head.encode().expect("head")),
             (SectionTag::Refs, empty_stream.clone()),
             (SectionTag::Indx, empty_stream.clone()),
+            (SectionTag::Conf, empty_stream.clone()),
             (SectionTag::OpLog, empty_stream.clone()),
             (SectionTag::Prom, vec![0u8, 0, 0, 0, 0]),
             (SectionTag::Wktr, empty_stream),
@@ -456,11 +515,12 @@ mod tests {
         let document = fresh_document();
         let empty_stream = vec![0u8, 0, 0, 0];
         let mut builder = ContainerBuilder::new();
-        let sections: [(SectionTag, Vec<u8>); 7] = [
+        let sections: [(SectionTag, Vec<u8>); 8] = [
             (SectionTag::Meta, document.meta.encode().expect("meta")),
             (SectionTag::Head, document.head.encode().expect("head")),
             (SectionTag::Refs, vec![0xFF, 0xFF, 0xFF, 0x7F]),
             (SectionTag::Indx, empty_stream.clone()),
+            (SectionTag::Conf, empty_stream.clone()),
             (SectionTag::OpLog, empty_stream.clone()),
             (SectionTag::Prom, vec![0u8, 0, 0, 0, 0]),
             (SectionTag::Wktr, empty_stream),
@@ -471,5 +531,105 @@ mod tests {
         let bytes = builder.build();
 
         assert!(RepoDocument::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn update_wktr_atomic_preserves_untouched_sections_verbatim() {
+        use crate::sections::indx::{IndexEntry, StatCache};
+        use crate::sections::worktree_registry::WorktreeRecord;
+        use fg_core::models::{FileMode, IndexStage, Oid};
+
+        let mut doc = fresh_document();
+        doc.indx
+            .upsert(IndexEntry {
+                path: "src/lib.rs".to_string(),
+                mode: FileMode::RegularFile,
+                oid: Oid::from_bytes([0xAB; 20]),
+                stage: IndexStage::Normal,
+                stat: StatCache::default(),
+                flags: 0,
+            })
+            .expect("upsert indx");
+
+        let scratch = std::env::current_dir()
+            .expect("cwd")
+            .join("target")
+            .join("test_tmp")
+            .join(format!("doc_wktr_{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).expect("create scratch");
+        let path = scratch.join("repo.txc");
+        doc.save_atomic(&path).expect("initial save");
+
+        assert!(RepoDocument::load_wktr_section(&path)
+            .expect("load wktr")
+            .is_empty());
+        assert_eq!(
+            RepoDocument::load_indx_section(&path)
+                .expect("load indx")
+                .entries()
+                .len(),
+            1
+        );
+
+        RepoDocument::update_wktr_atomic(&path, |wktr| {
+            wktr.upsert(WorktreeRecord::sparse(
+                ".wt/a".to_string(),
+                vec!["src/".to_string()],
+            ))
+        })
+        .expect("update wktr");
+
+        let reloaded = RepoDocument::load(&path).expect("reload full doc");
+        assert_eq!(reloaded.wktr.records().len(), 1);
+        assert_eq!(reloaded.wktr.records()[0].path, ".wt/a");
+        assert_eq!(reloaded.indx, doc.indx);
+        assert_eq!(reloaded.meta, doc.meta);
+        assert_eq!(reloaded.head, doc.head);
+
+        RepoDocument::update_conf_atomic(&path, |conf| conf.set("conflict", None, "mode", "diff3"))
+            .expect("update conf");
+        RepoDocument::update_head_and_refs_atomic(&path, |head, refs| {
+            *head = HeadState::Symbolic {
+                target: "refs/heads/feature".to_owned(),
+            };
+            refs.upsert(RefRecord {
+                name: "refs/heads/feature".to_owned(),
+                oid: Oid::from_bytes([0xCD; 20]),
+                peeled: None,
+            })
+        })
+        .expect("update head and refs");
+
+        let (loaded_head, loaded_refs) =
+            RepoDocument::load_head_and_refs(&path).expect("load head and refs");
+        assert_eq!(loaded_head.symbolic_target(), Some("refs/heads/feature"));
+        assert_eq!(
+            loaded_refs.get("refs/heads/feature").map(|r| r.oid),
+            Some(Oid::from_bytes([0xCD; 20]))
+        );
+        let loaded_conf = RepoDocument::load_conf_section(&path).expect("load conf");
+        assert_eq!(loaded_conf.get("conflict", None, "mode"), Some("diff3"));
+        assert_eq!(
+            RepoDocument::load_indx_section(&path).expect("load indx unchanged"),
+            doc.indx
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn wkfl_round_trips_and_omitted_wkfl_decodes_as_empty() {
+        let mut doc = fresh_document();
+        let v2_without_wkfl = doc.to_bytes().expect("encode without wkfl");
+        let view = crate::container::ContainerView::parse(&v2_without_wkfl).expect("parse");
+        assert!(!view.has_section(crate::section_tag::SectionTag::Wkfl));
+        let decoded_v2 = RepoDocument::from_bytes(&v2_without_wkfl).expect("decode v2");
+        assert!(decoded_v2.wkfl.is_empty());
+
+        doc.wkfl.merge_heads = vec![oid_from(0x51)];
+        doc.wkfl.merge_msg = Some("Merge topic".to_owned());
+        doc.wkfl.prev_head = Some("refs/heads/main".to_owned());
+        let with_wkfl = doc.to_bytes().expect("encode with wkfl");
+        let decoded = RepoDocument::from_bytes(&with_wkfl).expect("decode with wkfl");
+        assert_eq!(decoded.wkfl, doc.wkfl);
     }
 }

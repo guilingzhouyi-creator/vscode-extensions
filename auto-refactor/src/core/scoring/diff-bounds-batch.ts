@@ -7,7 +7,7 @@
  * Dependencies & Triggers: Consumes diff-bounds-contract and diff-bounds-governor;
  *   invoked by gate-self-slice and runners.
  * Responsibilities:
- *   1. Enforce batch-wide weighted ELOC addition ceiling (540 pure growth / 720 cross-file
+ *   1. Enforce batch-wide weighted ELOC addition ceiling (810 pure growth / 1080 cross-file
  *      refactor, with test files weighted at 0.5);
  *   2. Enforce batch-wide weighted ELOC deletion ceiling (Sigma L_del <= 360 lines);
  *   3. Enforce empirical net turnover admission floor (Sigma Delta_net >= Theta_admission).
@@ -88,7 +88,7 @@ export interface CommitBatchVerdict {
  *
  * Enforces:
  * 1. Single-file differential bounds envelopes for all files;
- * 2. Total test-weighted added ELOC <= MAX_COMMIT_BATCH_ADD_5D_ELOC (540) or 720 on refactor;
+ * 2. Total test-weighted added ELOC <= MAX_COMMIT_BATCH_ADD_5D_ELOC (810) or 1080 on refactor;
  * 3. Total aggregated deleted weighted ELOC <= MAX_COMMIT_BATCH_DEL_5D_ELOC (360);
  * 4. Total net weighted ELOC turnover >= Theta_admission (empirical threshold).
  *

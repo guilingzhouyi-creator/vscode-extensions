@@ -1,0 +1,70 @@
+# Automatic PR Path -> Label Mapping for `actions/labeler@v5`
+# Synchronized with `.github/labels.yml`
+
+"area: auto-refactor":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "auto-refactor/**"
+
+"area: workspace-timing":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "workspace-timing/**"
+
+"area: webgames":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "WebGames/**"
+
+"area: fractal-git":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "fractal-git/**"
+
+"area: governance":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".agents/**"
+          - "AGENTS.md"
+          - "CLAUDE.md"
+          - "scripts/common/**"
+
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - ".githooks/**"
+          - "scripts/ps1/**"
+          - "scripts/sh/**"
+
+"area: docs":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**"
+          - "**/*.md"
+
+"license: mitnc":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "LICENSE"
+          - "**/LICENSE"
+          - "**/package.json"
+          - "**/Cargo.toml"
+
+"gate-touched":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - ".githooks/**"
+          - "scripts/ps1/pre-*"
+          - "scripts/sh/pre-*"
+          - "scripts/common/gate-*"
+          - "scripts/common/pr-pipeline.js"
+
+"security-boundary":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".githooks/**"
+          - "scripts/common/gate-receipts.js"
+          - "scripts/common/validate-destructive-ops.js"
+          - "auto-refactor/crates/**"

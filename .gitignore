@@ -53,7 +53,9 @@ user/
 **/.bench-corpus/
 **/.*-corpus/
 **/.corpus/
-auto-refactor/bench/
+auto-refactor/bench/*
+!auto-refactor/bench/hot-paths-baseline.json
+!auto-refactor/bench/operators-baseline.json
 **/.corpus-*.actual.json
 **/*.actual.json
 **/.*.actual.json
@@ -65,6 +67,7 @@ auto-refactor/bench/
 **/.audit-logs/
 sarif/
 **/sarif/
+workspace-timing/out-test/
 workspace-timing/reports/
 WebGames/reports/
 tests/reports/

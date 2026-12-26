@@ -26,7 +26,7 @@ import {
     ANALYZER_TYPESCRIPT_MODERN,
     ANALYZER_RUST_MODERN,
     ANALYZER_VSCODE_EXTENSION,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 
 const ANALYZER_GO_MODERN = 'go-modern';
 const ANALYZER_SHELL_LINT = 'shell-lint';

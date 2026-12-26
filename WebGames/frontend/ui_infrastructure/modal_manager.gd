@@ -117,6 +117,7 @@ func open_modal(modal: Control, dismiss_on_backdrop: bool = false) -> bool:
 	modal.visible = true
 
 	_update_backdrop()
+	FocusInputManager.get_instance().push_focus_trap(modal)
 
 	modal_opened.emit(modal)
 	return true
@@ -132,6 +133,7 @@ func close_modal(modal: Control = null) -> void:
 		_modal_stack.remove_at(modal_index)
 		_dismiss_flags.remove_at(modal_index)
 		target_modal.visible = false
+		FocusInputManager.get_instance().pop_focus_trap()
 		modal_closed.emit(target_modal)
 		target_modal.queue_free()
 
@@ -145,6 +147,10 @@ func close_all_modals() -> void:
 ## 获取当前已打开的模态弹窗数量
 func get_modal_count() -> int:
 	return _modal_stack.size()
+
+## 查询是否已绑定视口模态宿主容器（无头孤立挂载场景防悬空创建）
+func has_bound_layer() -> bool:
+	return _modal_container != null and is_instance_valid(_modal_container)
 
 ## 获取位于弹窗栈最顶层的当前活跃模态控件
 func get_top_modal() -> Control:

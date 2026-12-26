@@ -593,7 +593,7 @@
       "customAnalyzers": [
         {
           "name": "no-console",
-          "module": "./analyzers/noConsole.js",
+          "module": "./analyzers/no-console.js",
           "enabled": true,
           "signals": [
             "LITERAL"

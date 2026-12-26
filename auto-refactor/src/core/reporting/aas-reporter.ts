@@ -4,7 +4,7 @@
  * Architecture Role: Token-frugal, Agent-native review serialization engine. Groups
  *   findings by file in topological order, inlining code anchors and localized verify commands.
  * Dependencies & Triggers: Consumes ../types, ./aas-types, and agentConstraintGenerator;
- *   registered in reporterRegistry.ts and invoked by CLI/API formatters.
+ *   registered in reporter-registry.ts and invoked by CLI/API formatters.
  * Responsibilities:
  *   1. Assemble executive verdict and health block for zero-latency triage.
  *   2. Group defects per file, eliminating thousands of duplicated path strings.
@@ -343,8 +343,14 @@ export function buildAasReport(
         const verdict = resolveVerdict(counts);
         const health = buildHealth(report, counts, options);
         const usability = resolveUsability(report);
+        const dimensionOverrides =
+            options.healthOverride?.dimensions ?? report.governance?.tenDimensions;
         const dimensions = projectDimensions(report, options.healthOverride?.dimensions);
-        const dimensionDetails = projectDimensionDetails(report.qualityScore, options);
+        const dimensionDetails = projectDimensionDetails(
+            report.qualityScore,
+            options,
+            dimensionOverrides,
+        );
         const bottlenecks = extractBottlenecks(report);
         const { files, topology, truncatedCount } = groupDefects(
             report,

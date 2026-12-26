@@ -67,8 +67,8 @@ fn test_push_dry_run_real_disk_sync_clone_pull_and_git_export() {
     // 3. Clone from bare remote and verify origin/HEAD + pull into unborn HEAD
     verify_clone_and_unborn_pull(tmp.path(), &remote_path_str);
 
-    // 4. git-export from src_repo and verify git log & git fsck --strict
-    verify_git_export_parity(&src_repo);
+    // 4. Verify Taxis-native repositories strictly reject Git projection conversion
+    verify_git_projection_forbidden(&src_repo);
 }
 
 fn verify_clone_and_unborn_pull(root: &Path, remote_path_str: &str) {
@@ -93,14 +93,22 @@ fn verify_clone_and_unborn_pull(root: &Path, remote_path_str: &str) {
     );
 }
 
-fn verify_git_export_parity(src_repo: &Path) {
-    run_taxis_ok(src_repo, &["git-export"]);
-    let git_log = run_git_ok(src_repo, &["log", "--oneline"]);
+fn verify_git_projection_forbidden(src_repo: &Path) {
+    let export_out = run_taxis(src_repo, &["git-export"]);
     assert!(
-        git_log.contains("add application entry point"),
-        "exported .git must be directly readable by system git log: {git_log}"
+        !export_out.status.success(),
+        "git-export must be forbidden on Taxis repositories"
     );
-    let _ = run_git_ok(src_repo, &["fsck", "--strict"]);
+    let import_out = run_taxis(src_repo, &["git-import"]);
+    assert!(
+        !import_out.status.success(),
+        "git-import must be removed in favor of data-protocol bundle/pack exchange"
+    );
+    let compat_init = run_taxis(src_repo, &["init", "--git-compat"]);
+    assert!(
+        !compat_init.status.success(),
+        "init --git-compat must be rejected"
+    );
 }
 
 #[test]

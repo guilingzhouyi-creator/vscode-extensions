@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/prologue_headless_playthrough_runner.gd
 # 架构定位: Domain Logic Component / Headless Mod Playthrough Loop & Transcript Builder
-# 依赖与触发: 上游: PrologueExecutionKernel | 下游: ModPackageDiscoverySolver, NarrativeDagExecutionEngine, PrologueEventPacketDTO | 配置: 无直读 | 信号: 无
+# 依赖与触发: 上游: PrologueExecutionKernel | 下游: ModPackageDiscoverySolver,
+# NarrativeDagExecutionEngine, PrologueEventPacketDTO | 配置: 无直读 | 信号: 无
 # 职责说明: 承担无头全流程 MOD 试玩仿真的候选包加载、DAG 节点步进循环执行、突变汇总与标准回放报告组装。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -103,6 +104,7 @@ static func build_headless_transcript(
 	}
 
 
+## 推进单个无头试玩节点并记录步进快照与已应用突变
 static func _step_headless_node(
 	engine: NarrativeDagExecutionEngine,
 	current_node_id: String,
@@ -146,6 +148,7 @@ static func _step_headless_node(
 	}
 
 
+## 汇总全量步进轨迹中已应用的状态突变条目
 static func _collect_applied_mutations(transcript_steps: Array[Dictionary]) -> Array:
 	var all_mutations: Array = []
 	for step_entry in transcript_steps:

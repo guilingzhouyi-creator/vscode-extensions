@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 世界网关集群 (World Gateway Domain))
 # 文件路径: res://backend/domains/world_gateway/world_mod_package_ops_helper.gd
 # 架构定位: Domain Support Helper / In-Game MOD Skeleton Creation & Path Primitives
-# 依赖与触发: 上游: WorldGatewayProtocolHandler, WorldModArchiveOpsHelper | 下游: ModPrecheckAndAdaptationSolver, ModPackageDiscoverySolver
+# 依赖与触发: 上游: WorldGatewayProtocolHandler, WorldModArchiveOpsHelper | 下游:
+# ModPrecheckAndAdaptationSolver, ModPackageDiscoverySolver
 # 职责说明: 为游戏内 MOD 工坊与统一协议提供安全的包标识校验、目录/JSON 原语及合规 MOD 骨架目录创建能力。
 # 退出语义与设计依据: 路径穿越防御、SHA-256 清单验签与本地校验规范
 # ==============================================================================
@@ -91,6 +92,7 @@ static func create_mod_pack(request_payload: Dictionary) -> Dictionary:
 	var pack_id := str(request_payload.get("pack_id", "")).strip_edges()
 	if not is_safe_pack_identifier(pack_id):
 		return {"success": false, "error_code": "ERR_INVALID_PACK_ID", "message": "Invalid pack_id format"}
+	# 校验 pack_id 与目录路径，创建 content/ 与 assets/ 骨架
 	var target_root := resolve_target_root(request_payload)
 	var pack_directory := target_root.path_join(pack_id)
 	var content_directory := pack_directory.path_join("content")
@@ -106,6 +108,7 @@ static func create_mod_pack(request_payload: Dictionary) -> Dictionary:
 	var version_text := str(request_payload.get("version", "1.0.0")).strip_edges()
 	if version_text.is_empty():
 		version_text = "1.0.0"
+	# 组装清单元数据、写入骨架文件并执行静态预检
 	var manifest_payload := {
 		"pack_id": pack_id,
 		"pack_name": display_name,
@@ -128,7 +131,7 @@ static func create_mod_pack(request_payload: Dictionary) -> Dictionary:
 	manifest_payload["content_sha256"] = ModPackageDiscoverySolver.compute_package_content_sha256(pack_directory)
 	if not write_json_file(pack_directory.path_join("pack.json"), manifest_payload):
 		return {"success": false, "error_code": "ERR_MOD_MANIFEST_WRITE_FAILED", "message": "Failed to write pack.json"}
-	var precheck_outcome := ModPrecheckAndAdaptationSolver.precheck_single_mod(manifest_payload)
+	var precheck_outcome := ModManifestValidator.precheck_single_mod(manifest_payload)
 	return {
 		"success": true,
 		"pack_id": pack_id,

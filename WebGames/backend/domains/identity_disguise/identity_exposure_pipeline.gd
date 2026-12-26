@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/identity_disguise/identity_exposure_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/identity_disguise.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/identity_disguise.json | 信号: EventBus 领域广播
 # 职责说明: 假名败露时触发因果穿透，将该假名下的所有通缉恶名 100% 合并回真身
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -11,7 +12,7 @@
 class_name IdentityExposurePipeline
 extends RefCounted
 
-## 假名事迹登记：未败露记入假名，已败露直记真身（M6 锁存后通道防二次搬运）
+## 假名事迹登记：未败露记入假名，已败露直接记入真身（避免锁存后二次搬运）
 static func record_deed(
 	identity: CharacterIdentityAggregate,
 	reputation_delta: int,
@@ -19,7 +20,7 @@ static func record_deed(
 ) -> void:
 	if identity.active_alias_id != "" and identity.alias_slots.has(identity.active_alias_id):
 		var profile: CharacterIdentityAggregate.AliasProfile = identity.alias_slots[identity.active_alias_id]
-		# M6（）：已败露假名不再累积——恶名/声望直记真身（锁存后通道防二次搬运）
+		# 已败露假名不再累积，恶名与声望直接计入真身账户
 		if profile.is_compromised:
 			identity.base_true_reputation += reputation_delta
 			identity.base_true_infamy_bounty += infamy_bounty_delta
@@ -42,7 +43,7 @@ static func trigger_unmask_exposure(
 		}
 
 	var profile: CharacterIdentityAggregate.AliasProfile = identity.alias_slots[compromised_alias_id]
-	# M6（）：锁存入口——已败露直接幂等返回（0 搬运），杜绝重复曝光 double-count
+	# 幂等锁存入口：已败露假名直接返回，防止重复曝光导致恶名重复累计
 	if profile.is_compromised:
 		return {
 			"success": true,

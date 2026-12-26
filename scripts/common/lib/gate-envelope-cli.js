@@ -15,9 +15,9 @@
  */
 'use strict';
 
-const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { writeAtomicUtf8 } = require('./atomic-ledger-io');
 
 const VALUE_FLAG_MAP = Object.freeze({
   '--gate': 'gate',
@@ -161,36 +161,6 @@ function buildSingleStepFailureEnvelope(options = {}) {
       fastRecheckCommand,
     },
   };
-}
-
-/**
- * Atomically writes UTF-8 LF text via PID-salted sibling staged file and rename.
- *
- * @param {string} targetPath - Destination file path.
- * @param {string} content - UTF-8 LF payload.
- * @returns {void}
- */
-function writeAtomicUtf8(targetPath, content) {
-  const resolved = path.resolve(targetPath);
-  const dir = path.dirname(resolved);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  const token = `${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-  const stagedPath = path.join(dir, `.${path.basename(resolved)}.${token}.staged`);
-  try {
-    fs.writeFileSync(stagedPath, content, 'utf8');
-    fs.renameSync(stagedPath, resolved);
-  } catch (err) {
-    if (fs.existsSync(stagedPath)) {
-      try {
-        fs.unlinkSync(stagedPath);
-      } catch {
-        // Ignore cleanup failure for ephemeral staged file
-      }
-    }
-    throw err;
-  }
 }
 
 /**

@@ -57,6 +57,35 @@ CORE_PERSISTENCE_CLASSES: tuple[tuple[str, str], ...] = (
 )
 
 
+def _check_backend_error_constants_parity(
+    ctx: Any, catalog_errors: dict[str, Any], violations: list[str]
+) -> None:
+    """校验 BackendErrorCodes / BackendDomainErrorCodes 常量声明与 errors_catalog.json 双向一致性。"""
+    const_files = (
+        ctx.root / "backend" / "contracts" / "constants" / "backend_error_codes.gd",
+        ctx.root / "backend" / "contracts" / "constants" / "backend_domain_error_codes.gd",
+    )
+    missing_files = [path for path in const_files if not path.exists()]
+    if len(missing_files) == len(const_files):
+        violations.append("缺失错误码常量契约: res://backend/contracts/constants/backend_error_codes.gd")
+        return
+    const_re = re.compile(r'^\s*const\s+([A-Z0-9_]+)\s*:\s*String\s*=\s*"([A-Za-z0-9_]+)"', re.MULTILINE)
+    declared_values: set[str] = set()
+    for consts_path in const_files:
+        if not consts_path.exists():
+            continue
+        for m in const_re.finditer(consts_path.read_text(encoding="utf-8")):
+            declared_values.add(m.group(2))
+            if m.group(1) != m.group(2).upper():
+                violations.append(f"BackendErrorCodes 键值不匹配: {m.group(1)} != {m.group(2).upper()}")
+    missing_consts = sorted(set(catalog_errors.keys()) - declared_values)
+    extra_consts = sorted(declared_values - set(catalog_errors.keys()))
+    for code in missing_consts[:10]:
+        violations.append(f"errors_catalog.json 中的错误码 「{code}」 缺失 BackendErrorCodes 常量")
+    for code in extra_consts[:10]:
+        violations.append(f"BackendErrorCodes 中的常量 「{code}」 未在 errors_catalog.json 中登记")
+
+
 def check_tc_arch_09(
     ctx: Any, make_result: Callable[[str, list[str]], dict[str, Any]]
 ) -> dict[str, Any]:
@@ -82,6 +111,8 @@ def check_tc_arch_09(
         return make_result(
             "TC-ARCH-09: 统一错误上报错误码全域登记与 i18n 键一致性断言", violations
         )
+
+    _check_backend_error_constants_parity(ctx, catalog_errors, violations)
 
     narr_errors: dict[str, Any] = {}
     if narr_file.exists():

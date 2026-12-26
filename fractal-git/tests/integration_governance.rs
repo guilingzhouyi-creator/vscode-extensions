@@ -3,6 +3,8 @@
 //! Architecture Role: Consolidates governance rules, project lease, worktree boundary,
 //!   and references integration tests into a single compiled binary harness.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "rust/support/cli_harness.rs"]
 pub mod cli_harness;
 
@@ -48,8 +50,25 @@ mod test_remote_transport;
 #[path = "rust/test_self_hosted_ipc.rs"]
 mod test_self_hosted_ipc;
 
+#[path = "rust/test_fractal_projection_and_taxonomy.rs"]
+mod test_fractal_projection_and_taxonomy;
+#[path = "rust/test_fractal_stress.rs"]
+mod test_fractal_stress;
+
 #[path = "rust/async_audit_e2e/mod.rs"]
 mod test_taxis_async_audit_e2e;
 
 #[path = "rust/test_submodules.rs"]
 mod test_submodules;
+
+#[path = "rust/test_kernel_audit_antigaming.rs"]
+mod test_kernel_audit_antigaming;
+
+#[path = "rust/test_custom_hooks_and_taxonomy.rs"]
+mod test_custom_hooks_and_taxonomy;
+
+#[path = "rust/test_custom_hooks_security.rs"]
+mod test_custom_hooks_security;
+
+#[path = "rust/test_log_gc_and_hygiene.rs"]
+mod test_log_gc_and_hygiene;

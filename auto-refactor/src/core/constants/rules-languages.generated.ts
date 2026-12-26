@@ -146,7 +146,9 @@ export const RULE_GDM_TOK_001 = 'GDM-TOK-001' as const;
 
 /**
  * Canonical ID for rule GDM-TOOL-001.
- * Bare tool keyword detected.
+ * The bare tool keyword is used instead of the @tool annotation, so the script
+ * does not run inside the editor and its exported properties stay unavailable in
+ * the inspector.
  */
 export const RULE_GDM_TOOL_001 = 'GDM-TOOL-001' as const;
 
@@ -718,7 +720,8 @@ export const LANGUAGES_RULE_METADATA: Readonly<Record<string, RuleCatalogMeta>> 
         id: RULE_GDM_TOOL_001,
         family: 'GDM',
         severity: 'warning',
-        summary: 'Bare tool keyword detected.',
+        summary:
+            'The bare tool keyword is used instead of the @tool annotation, so the script does not run inside the editor and its exported properties stay unavailable in the inspector.',
         canonical: true,
     },
     [RULE_GDM_UNI_001]: {

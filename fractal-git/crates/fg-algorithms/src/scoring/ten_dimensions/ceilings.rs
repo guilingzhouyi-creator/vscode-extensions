@@ -7,6 +7,7 @@
 //! Exit Semantics & Design Rationale: Reserves epistemic margin proportional to surface area.
 
 use super::taxonomy::{FileMetricSummary, QualityDimension};
+use crate::scoring::round_two;
 
 /// Maximum nominal score for a single quality dimension.
 pub const DIMENSION_MAX_SCORE: f64 = 100.0;
@@ -123,10 +124,6 @@ impl Default for QualityCurveConfig {
             epistemic_ceiling: EpistemicCeilingConfig::default(),
         }
     }
-}
-
-pub(crate) fn round_two(val: f64) -> f64 {
-    (val * SCORE_ROUNDING).round() / SCORE_ROUNDING
 }
 
 /// Computes `computeSecurityCeiling` matching `scorer-formulas.ts`.

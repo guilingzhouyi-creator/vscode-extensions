@@ -27,7 +27,7 @@ import {
     dispatchBatches,
     runWorkerPool,
 } from './worker-scheduler';
-import { isFreshL1Hit, hasWorkerPool } from './scan-guards';
+import { hasWorkerPool } from './scan-guards';
 
 const MODE_INCREMENTAL = 'incremental' as const;
 const ENCODING_UTF8 = 'utf8' as const;
@@ -59,7 +59,6 @@ export interface CacheAnalysisQueue {
         fp?: Fingerprint;
     }[];
     l1Fps: { rel: string; fp: Fingerprint }[];
-    l1Hit: number;
     l2Hit: number;
 }
 
@@ -105,15 +104,6 @@ export interface ExecuteIncrementalFilesOptions {
     cache: CacheStore;
 }
 
-interface ProbeL1Context {
-    rel: string;
-    fingerprint: Fingerprint | null | undefined;
-    l1Entry: ReturnType<CacheStore['lookupL1']>;
-    sessionBucket: Map<string, { issues: Issue[]; metric: FileMetric | null }>;
-    cache: CacheStore;
-    fpContext: CacheFingerprintContext;
-}
-
 interface QueueIncrementalContext {
     rel: string;
     idx: number;
@@ -124,15 +114,6 @@ interface QueueIncrementalContext {
     queue: CacheAnalysisQueue;
     incEnabled: boolean;
     incMinLines: number;
-}
-
-interface L2PathContext {
-    cache: CacheStore;
-    fpContext: CacheFingerprintContext;
-    fpHash: string;
-    rel: string;
-    mtimeMs: number;
-    size: number;
 }
 
 interface DispatchMissContext {
@@ -157,11 +138,6 @@ interface RecordAnalyzedContext {
     fpByRel: Map<string, Fingerprint>;
 }
 
-function lookupFreshL2ByPath(context: L2PathContext): (CachedResult & { p: string }) | null {
-    if (!context.fpContext.l2Enabled) return null;
-    return context.cache.lookupL2ByPath(context.fpHash, context.rel, context.mtimeMs, context.size);
-}
-
 function lookupFreshL2(
     cache: CacheStore,
     fpContext: CacheFingerprintContext,
@@ -169,35 +145,6 @@ function lookupFreshL2(
     contentHash: string,
 ): (CachedResult & { p: string }) | null {
     return fpContext.l2Enabled ? cache.lookupL2(fpHash, contentHash) : null;
-}
-
-function tryProbeL1Hit(
-    context: ProbeL1Context,
-): { issues: Issue[]; metric: FileMetric | null } | null {
-    const { rel, fingerprint, l1Entry, sessionBucket, cache, fpContext } = context;
-    if (fingerprint == null || !isFreshL1Hit(fingerprint.mtimeMs, fingerprint.size, l1Entry))
-        return null;
-    const cached = sessionBucket.get(rel);
-    if (cached) return cached;
-
-    const fpHash = fpContext.fpHashFor(rel);
-    const byPath = lookupFreshL2ByPath({
-        cache,
-        fpContext,
-        fpHash,
-        rel,
-        mtimeMs: fingerprint.mtimeMs,
-        size: fingerprint.size,
-    });
-    if (!byPath) return null;
-
-    const cachedResultPayload = remapCachedResult(
-        { issues: byPath.issues, metric: byPath.metric },
-        byPath.p,
-        rel,
-    );
-    sessionBucket.set(rel, cachedResultPayload);
-    return cachedResultPayload;
 }
 
 function tryQueueIncremental(context: QueueIncrementalContext): boolean {
@@ -242,7 +189,7 @@ function tryQueueIncremental(context: QueueIncrementalContext): boolean {
 }
 
 /**
- * Probe a single file against L1 session state and L2 disk cache.
+ * Hash the current file before probing the L2 results cache.
  *
  * @param options - Probe parameters including cache, buckets and target file.
  * ASYNC-CONCURRENCY: mutates the caller-provided cache and queue, so one batch owns those
@@ -265,20 +212,6 @@ export async function probeSingleFileCache(options: ProbeSingleFileOptions): Pro
     const rel = statEntry.rel;
     if (statEntry.fp) queue.l1Fps.push({ rel, fp: statEntry.fp });
 
-    const l1Hit = tryProbeL1Hit({
-        rel,
-        fingerprint: statEntry.fp,
-        l1Entry: cache.lookupL1(rel),
-        sessionBucket,
-        cache,
-        fpContext,
-    });
-    if (l1Hit) {
-        perFile[fileIndex] = l1Hit;
-        queue.l1Hit++;
-        return;
-    }
-
     let buf: Buffer;
     try {
         buf = await fs.promises.readFile(path.join(absRoot, rel));
@@ -291,11 +224,7 @@ export async function probeSingleFileCache(options: ProbeSingleFileOptions): Pro
     const fpHash = fpContext.fpHashFor(rel);
     const l2Result = lookupFreshL2(cache, fpContext, fpHash, contentHash);
     if (l2Result) {
-        const cachedResultPayload = remapCachedResult(
-            { issues: l2Result.issues, metric: l2Result.metric },
-            l2Result.p,
-            rel,
-        );
+        const cachedResultPayload = remapCachedResult(l2Result, l2Result.p, rel);
         perFile[fileIndex] = cachedResultPayload;
         sessionBucket.set(rel, cachedResultPayload);
         queue.l2Hit++;

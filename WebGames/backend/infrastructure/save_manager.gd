@@ -2,8 +2,12 @@
 # 模块归属: 基础设施层 (Infrastructure · Persistence & Save)
 # 文件路径: res://backend/infrastructure/save_manager.gd
 # 架构定位: Persistence Facade / Save Engine
-# 依赖与触发: 上游: WorldState, CharacterProgression, Inventory | 下游: FileAccess, VersionedRuntimeContext | 配置: config/infrastructure/persistence.json | 信号: 存档开始 / 成功 / 失败事件
-# 职责说明: 负责 .kalar_save 自洽存档文件的原子读写与 SHA-256 数据完整性校验。 存档目录/扩展名/信封版本/引擎标识/日志文案全部由 config/infrastructure/persistence.json 驱动。  完整性契约（重要）: 信封中【只存 data_json 一个数据字段】，不存在与之平行的 "data" 对象； 校验与消费必须指向同一字节序列：校验 data_json 的 SHA-256，并从该字符串反序列化返回。 原子写契约: 写入唯一 .tmp -> 校验写盘错误码 flush/close -> 备份旧档为 .bak -> rename 原子替换。 历史无签名 legacy 存档严格拒收（返回 INVALID_ENVELOPE）。
+# 依赖与触发: 上游: WorldState, CharacterProgression, Inventory | 下游: FileAccess,
+# VersionedRuntimeContext | 配置: config/infrastructure/persistence.json | 信号: 存档开始 / 成功 / 失败事件
+# 职责说明: 负责 .kalar_save 自洽存档文件的原子读写与 SHA-256 数据完整性校验。 存档目录/扩展名/信封版本/引擎标识/日志文案全部由
+# config/infrastructure/persistence.json 驱动。  完整性契约（重要）: 信封中【只存 data_json 一个数据字段】，不存在与之平行的
+# "data" 对象； 校验与消费必须指向同一字节序列：校验 data_json 的 SHA-256，并从该字符串反序列化返回。 原子写契约: 写入唯一 .tmp -> 校验写盘错误码
+# flush/close -> 备份旧档为 .bak -> rename 原子替换。 历史无签名 legacy 存档严格拒收（返回 INVALID_ENVELOPE）。
 # 退出语义与设计依据: 事务型存档原子写入规范
 # ==============================================================================
 
@@ -11,6 +15,7 @@
 class_name SaveManager extends RefCounted
 
 const OP_RESTORE: String = "restore"
+const MSG_KEY_BACKUP_CORRUPT: String = "backup_corrupt"
 
 # ==============================================================================
 # 一、状态与常量
@@ -37,6 +42,7 @@ static var _cached_orphan_cleanup: bool = true
 static var _initialized_save_dirs: Dictionary = {}
 static var _save_mutation_sequence: int = 0
 
+## 按配置重载版本同步持久化目录、后缀、版本门禁与原子写策略缓存
 static func _sync_persistence_config() -> void:
 	var current_version: int = GameConfig.config_reload_version()
 	if _cached_config_version == current_version:
@@ -67,13 +73,14 @@ static func ensure_save_directory() -> void:
 	_cleanup_orphan_tmp_files(_cached_save_directory)
 	_initialized_save_dirs[_cached_save_directory] = true
 
+## 仅在当前存档目录尚未初始化时执行目录创建与孤儿临时文件清理
 static func _ensure_save_directory_once() -> void:
 	_sync_persistence_config()
 	if _initialized_save_dirs.has(_cached_save_directory):
 		return
 	ensure_save_directory()
 
-## 孤儿临时文件清理（存档韧性契约）：原子写在 rename 前被中断会遗留 *{tmp_suffix}
+## 孤儿临时文件清理（存档韧性契约）：原子写在 rename 前被中断会残留 *{tmp_suffix}
 ## 文件，既不参与校验也不被任何流程回收，长期累积占用存档目录。启动/写档入口按配置清理并留痕。
 static func _cleanup_orphan_tmp_files(save_directory: String) -> void:
 	_sync_persistence_config()
@@ -82,10 +89,6 @@ static func _cleanup_orphan_tmp_files(save_directory: String) -> void:
 	var removed := AtomicFileWriter.cleanup_orphan_tmp_files(save_directory, _cached_temporary_suffix)
 	if removed > 0:
 		EventBusCore.get_instance().emit_log("warn", _msg("orphan_tmp_cleaned", {"count": removed}))
-
-## 内容 SHA-256 摘要（数据完整性校验用，委托纯密码学域库）
-static func compute_sha256(content_string: String) -> String:
-	return CryptoIntegrityLib.sha256_hex(content_string)
 
 ## 存档名合法性校验：拒绝空名、超长名、路径分隔符与路径穿越片段
 static func is_valid_save_name(save_name: String) -> bool:
@@ -114,7 +117,7 @@ static func save_game(save_name: String, payload: Dictionary) -> Dictionary:
 
 	var save_payload: Dictionary = payload.get("data", {})
 	var canonical_data_text := JSON.stringify(save_payload)
-	var sha256_hash := compute_sha256(canonical_data_text)
+	var sha256_hash := canonical_data_text.sha256_text()
 
 	var full_envelope := {
 		"format_version": _cached_format_version,
@@ -199,11 +202,10 @@ static func load_game(save_name: String) -> Dictionary:
 	if raw_data_json.is_empty():
 		return _fail_or_recover("load", "INVALID_ENVELOPE", _msg("invalid_envelope"), save_name)
 
-	var calculated_hash := compute_sha256(raw_data_json)
+	var calculated_hash := raw_data_json.sha256_text()
 	if not CryptoIntegrityLib.constant_time_equals(calculated_hash, recorded_hash):
 		return _fail_or_recover("load", "CHECKSUM_MISMATCH", _msg("checksum_mismatch"), save_name, {"recorded": recorded_hash, "calculated": calculated_hash})
 
-	# 从已被校验的字节序列反序列化，杜绝 data / data_json 不一致
 	var payload_json_parser := JSON.new()
 	if payload_json_parser.parse(raw_data_json) != OK:
 		return _fail_or_recover("load", "JSON_PARSE_FAIL", _msg("json_parse_fail", {"line": payload_json_parser.get_error_line(), "error": payload_json_parser.get_error_message()}), save_name)
@@ -240,25 +242,25 @@ static func restore_backup(save_name: String) -> Dictionary:
 	# 也拒绝覆盖正档（坏数据不得替换好数据）；预检失败正档保持原样
 	var backup_json := JSON.new()
 	if backup_json.parse(backup_content) != OK:
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": backup_json.get_error_message()}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": backup_json.get_error_message()}))
 	var parsed_backup: Variant = backup_json.get_data()
 	if not parsed_backup is Dictionary:
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_TOPLEVEL_NOT_OBJECT}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_TOPLEVEL_NOT_OBJECT}))
 	var backup_envelope: Dictionary = parsed_backup
 	var backup_version: String = String(backup_envelope.get("format_version", ""))
 	var current_version := GameConfig.get_string("infrastructure.persistence", "format_version", "1.0.0")
 	var min_version := GameConfig.get_string("infrastructure.persistence", "min_supported_version", "1.0.0")
 	if backup_version.is_empty() or _version_newer_than(backup_version, current_version) or _version_newer_than(min_version, backup_version):
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
 	var backup_payload_json: String = String(backup_envelope.get("data_json", ""))
 	var backup_signature: String = String(backup_envelope.get("signature_sha256", ""))
 	if backup_payload_json.is_empty() or backup_signature.is_empty():
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_NO_VALID_PAYLOAD}))
-	if not CryptoIntegrityLib.constant_time_equals(compute_sha256(backup_payload_json), backup_signature):
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_NO_VALID_PAYLOAD}))
+	if not CryptoIntegrityLib.constant_time_equals(backup_payload_json.sha256_text(), backup_signature):
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
 	var payload_json_parser := JSON.new()
 	if payload_json_parser.parse(backup_payload_json) != OK or not (payload_json_parser.get_data() is Dictionary):
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": payload_json_parser.get_error_message()}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": payload_json_parser.get_error_message()}))
 
 	# 2. 写恢复临时文件并原子交换至正档（不先删除正档）
 	var replace_result: Dictionary = AtomicFileWriter.replace_via_tmp(file_path, backup_content, _tmp_suffix())
@@ -290,9 +292,11 @@ static func _fail(stage: String, error_code: String, error_text: String) -> Dict
 ## ③ 恢复或重读任一不成功，一律回退原始失败结果，绝不美化失败语义。
 static var _is_recovering: bool = false
 
+## 读取持久化配置判断是否允许正档损坏时自动从 .bak 备份恢复
 static func _auto_restore_enabled() -> bool:
 	return GameConfig.get_bool("infrastructure.persistence", "recovery/auto_restore_enabled", true)
 
+## 正档损坏类读取失败的受控恢复入口：在单层重入守卫下尝试由 .bak 恢复并重读一次
 static func _fail_or_recover(
 	stage: String,
 	error_code: String,

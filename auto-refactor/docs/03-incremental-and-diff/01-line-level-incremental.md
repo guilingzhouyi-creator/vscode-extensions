@@ -4,8 +4,8 @@
 > **代码真源**：  
 > - 增量路由与门控：[`src/core/diff/incremental.ts`](../../src/core/diff/incremental.ts)  
 > - 归一化子树复用契约：[`src/core/ast/multilang.ts`](../../src/core/ast/multilang.ts)  
-> - AST 切片提取器：[`src/core/router/sliceExtractor.ts`](../../src/core/router/sliceExtractor.ts)  
-> - 调用链冲击追踪器：[`src/core/intelligence/callChainImpactTracer.ts`](../../src/core/intelligence/callChainImpactTracer.ts)
+> - AST 切片提取器：[`src/core/router/slice-extractor.ts`](../../src/core/router/slice-extractor.ts)  
+> - 调用链冲击追踪器：[`src/core/intelligence/call-chain-impact-tracer.ts`](../../src/core/intelligence/call-chain-impact-tracer.ts)
 
 ---
 
@@ -78,7 +78,7 @@ export interface ProjectionSeed {
 
 ## 3. 语法包围盒与切片特征提取 (`ASTSliceExtractor`)
 
-位于 [`src/core/router/sliceExtractor.ts`](../../src/core/router/sliceExtractor.ts) 的切片提取器将行级修改局部化为包含它们的最小语法包围盒：
+位于 [`src/core/router/slice-extractor.ts`](../../src/core/router/slice-extractor.ts) 的切片提取器将行级修改局部化为包含它们的最小语法包围盒：
 
 ### 3.1 声明包围盒识别与 `braceDepth` 统计
 
@@ -119,7 +119,7 @@ export interface SliceFeatureVector {
 
 ## 4. 逆向调用链冲击追踪 (`CallChainImpactTracer`)
 
-当切片特征向量表明存在签名突变（`hasSignatureMutation: true`）时，[`src/core/intelligence/callChainImpactTracer.ts`](../../src/core/intelligence/callChainImpactTracer.ts) 在 `CallGraph` 上执行广度优先搜索（BFS）逆向闭包分析：
+当切片特征向量表明存在签名突变（`hasSignatureMutation: true`）时，[`src/core/intelligence/call-chain-impact-tracer.ts`](../../src/core/intelligence/call-chain-impact-tracer.ts) 在 `CallGraph` 上执行广度优先搜索（BFS）逆向闭包分析：
 
 ### 4.1 深度受限逆向搜索 (默认 `maxDepth = 3`)
 

@@ -55,6 +55,7 @@ import {
     ADMISSION_LEDGER_FILENAME,
     type TrajectoryRunPoint,
 } from '../../../src/core/scoring/diff-bounds-governor';
+import { DEFAULT_DIFF_BOUNDS_CONTRACT } from '../../../src/core/scoring/diff-bounds-contract';
 
 describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', () => {
     let tempDir: string;
@@ -355,7 +356,7 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
     /**
      * Test Suite: evaluateCommitBatchBounds
      * Invariants Verified:
-     * - Admits atomic commit batches within total weighted addition (<= 540) and deletion (<= 360) ceilings;
+     * - Admits atomic commit batches within total weighted addition (<= 810) and deletion (<= 360) ceilings;
      * - Intercepts commit batches exceeding total aggregate weighted addition ceiling (BLOCK_BATCH_ADD_OVERFLOW);
      * - Intercepts commit batches exceeding total aggregate weighted deletion ceiling (BLOCK_BATCH_DEL_OVERFLOW);
      * - Rejects hollow or cosmetic-only commits failing empirical admission turnover (BLOCKED_INSUFFICIENT_TURNOVER).
@@ -405,71 +406,33 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
             expect(batchVerdict.total5dTurnover).toBe(48);
         });
 
-        it('intercepts commit batch exceeding aggregate weighted addition ceiling (540 lines)', () => {
+        it('intercepts commit batch exceeding aggregate weighted addition ceiling (810 lines)', () => {
+            const makePart = (filePath: string, eloc5dAdd: number) => ({
+                filePath,
+                eloc5dAdd,
+                eloc5dDel: 0,
+                net5dTurnover: eloc5dAdd,
+                rawAdd: eloc5dAdd + 5,
+                rawDel: 0,
+                boundsVerdict: {
+                    isAllowed: true,
+                    verdictCode: VERDICT_ADMITTED,
+                    bounds: {
+                        addMin: 0,
+                        addMax: 240,
+                        delMin: 0,
+                        delMax: 120,
+                        usefulAddedLines: eloc5dAdd,
+                        tsprAdded: 0.95,
+                        semanticDensity: 0.98,
+                    },
+                },
+            });
             const oversizedBatch = [
-                {
-                    filePath: 'src/part1.ts',
-                    eloc5dAdd: 220,
-                    eloc5dDel: 0,
-                    net5dTurnover: 220,
-                    rawAdd: 225,
-                    rawDel: 0,
-                    boundsVerdict: {
-                        isAllowed: true,
-                        verdictCode: VERDICT_ADMITTED,
-                        bounds: {
-                            addMin: 0,
-                            addMax: 240,
-                            delMin: 0,
-                            delMax: 120,
-                            usefulAddedLines: 220,
-                            tsprAdded: 0.95,
-                            semanticDensity: 0.98,
-                        },
-                    },
-                },
-                {
-                    filePath: 'src/part2.ts',
-                    eloc5dAdd: 200,
-                    eloc5dDel: 0,
-                    net5dTurnover: 200,
-                    rawAdd: 205,
-                    rawDel: 0,
-                    boundsVerdict: {
-                        isAllowed: true,
-                        verdictCode: VERDICT_ADMITTED,
-                        bounds: {
-                            addMin: 0,
-                            addMax: 240,
-                            delMin: 0,
-                            delMax: 120,
-                            usefulAddedLines: 200,
-                            tsprAdded: 0.95,
-                            semanticDensity: 0.98,
-                        },
-                    },
-                },
-                {
-                    filePath: 'src/part3.ts',
-                    eloc5dAdd: 150,
-                    eloc5dDel: 0,
-                    net5dTurnover: 150,
-                    rawAdd: 155,
-                    rawDel: 0,
-                    boundsVerdict: {
-                        isAllowed: true,
-                        verdictCode: VERDICT_ADMITTED,
-                        bounds: {
-                            addMin: 0,
-                            addMax: 240,
-                            delMin: 0,
-                            delMax: 120,
-                            usefulAddedLines: 150,
-                            tsprAdded: 0.95,
-                            semanticDensity: 0.98,
-                        },
-                    },
-                },
+                makePart('src/part1.ts', 220),
+                makePart('src/part2.ts', 220),
+                makePart('src/part3.ts', 220),
+                makePart('src/part4.ts', 200),
             ];
 
             const batchVerdict = evaluateCommitBatchBounds({
@@ -481,7 +444,7 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
 
             expect(batchVerdict.passed).toBe(false);
             expect(batchVerdict.verdictCode).toBe(VERDICT_BLOCK_BATCH_ADD_OVERFLOW);
-            expect(batchVerdict.reason).toContain('exceeds atomic batch ceiling (540)');
+            expect(batchVerdict.reason).toContain('exceeds atomic batch ceiling (810)');
         });
 
         it('intercepts commit batch exceeding aggregate weighted deletion ceiling (360 lines)', () => {
@@ -762,8 +725,8 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
             expect(MAX_COMMIT_TEST_FILE_ADD_REFACTOR_ELOC).toBe(380);
             expect(MAX_COMMIT_FILE_DEL_5D_ELOC).toBe(120);
             expect(MAX_COMMIT_FILE_DEL_WITNESSED_5D_ELOC).toBe(360);
-            expect(MAX_COMMIT_BATCH_ADD_5D_ELOC).toBe(540);
-            expect(MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC).toBe(720);
+            expect(MAX_COMMIT_BATCH_ADD_5D_ELOC).toBe(810);
+            expect(MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC).toBe(1080);
             expect(MAX_COMMIT_BATCH_DEL_5D_ELOC).toBe(360);
             expect(DIFF_BOUNDS_CONTRACT.ledgers.taxisRelative).toBe(
                 '.taxis/telemetry/admission_ledger.ndjson',
@@ -771,7 +734,7 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
             expect(DIFF_BOUNDS_CONTRACT.schema).toBe('diff-bounds-contract/v1');
         });
 
-        it('exports batch bound constants matching scripts/common/diff-bounds-contract.json directly', () => {
+        it('exports batch bound constants and DEFAULT_DIFF_BOUNDS_CONTRACT matching scripts/common/diff-bounds-contract.json directly', () => {
             const contractPath = path.resolve(
                 __dirname,
                 '../../../../scripts/common/diff-bounds-contract.json',
@@ -782,6 +745,12 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
                 contract.batchBands.refactorWitnessAddCeiling,
             );
             expect(MAX_COMMIT_BATCH_DEL_5D_ELOC).toBe(contract.batchBands.del.ceiling);
+            expect(DEFAULT_DIFF_BOUNDS_CONTRACT.batchBands.add.ceiling).toBe(
+                contract.batchBands.add.ceiling,
+            );
+            expect(DEFAULT_DIFF_BOUNDS_CONTRACT.batchBands.refactorWitnessAddCeiling).toBe(
+                contract.batchBands.refactorWitnessAddCeiling,
+            );
         });
 
         it('widens existing-file addition ceiling to 260 when refactoring deletes > 10 ELOC', () => {
@@ -828,7 +797,7 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
             expect(junkTestVerdict.verdictCode).toBe(VERDICT_BLOCK_GAMING_INFLATION);
         });
 
-        it('weights test-file additions by 0.5 and unlocks 720 batch ceiling on cross-file refactor witness', () => {
+        it('weights test-file additions by 0.5 and unlocks 1080 batch ceiling on cross-file refactor witness', () => {
             expect(hasCrossFileRefactorWitness(500, 300)).toBe(true);
             expect(hasCrossFileRefactorWitness(500, 29)).toBe(false);
             expect(hasCrossFileRefactorWitness(500, 200)).toBe(false);
@@ -857,7 +826,7 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
                 },
             });
 
-            // 360 prod + 300 test -> weighted = 360 + 150 = 510 <= 540
+            // 360 prod + 300 test -> weighted = 360 + 150 = 510 <= 810
             const weightedPass = evaluateCommitBatchBounds({
                 stagedFiles: [
                     makeAllowedItem('src/core.ts', 180, 0),
@@ -870,7 +839,7 @@ describe('DiffBoundsGovernor — Differential Envelopes & Dynamic Admission', ()
             });
             expect(weightedPass.passed).toBe(true);
 
-            // Cross-file refactor: del=360 >= 30 and 360 >= 600*0.6 -> 720 batch ceiling unlocked
+            // Cross-file refactor: del=360 >= 30 and 360 >= 600*0.6 -> 1080 batch ceiling unlocked
             const refactorPass = evaluateCommitBatchBounds({
                 stagedFiles: [
                     makeAllowedItem('src/extracted-a.ts', 250, 0),

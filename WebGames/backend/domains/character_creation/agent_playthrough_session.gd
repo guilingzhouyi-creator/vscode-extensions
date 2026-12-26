@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/agent_playthrough_session.gd
 # 架构定位: Domain Workflow Controller / Playthrough Session
-# 依赖与触发: 上游: Gateway, ModWorkbenchView | 下游: NarrativeDagExecutionEngine, PrologueExecutionKernel, CompanionObserverBus, CompanionBlackboxRecorder | 配置: config/domains/character_creation/core.json | 信号: CompanionObserverBus
-# 职责说明: 长程交互式推演会话控制器；编排模组预检适配、身世权威解算、装备实体装配与因果 DAG 逐步推演，维护历史快照调用栈（支持确定性无损回滚与分支跳转），向伴侣总线广播生命周期事件并输出标准观测包。
+# 依赖与触发: 上游: Gateway, ModWorkbenchView | 下游: NarrativeDagExecutionEngine,
+# PrologueExecutionKernel, CompanionObserverBus, CompanionBlackboxRecorder | 配置:
+# config/domains/character_creation/core.json | 信号: CompanionObserverBus
+# 职责说明: 长程交互式推演会话控制器；编排模组预检适配、身世权威解算、装备实体装配与因果 DAG 逐步推演，维护历史快照调用栈（支持确定性无损回滚与分支跳转），
+# 向伴侣总线广播生命周期事件并输出标准观测包。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -298,6 +301,7 @@ func get_summary_transcript() -> Dictionary:
 # 六、辅助方法 (CC <= 8, Depth <= 2, ADV-PRF-002)
 # ==============================================================================
 
+## 校验所选动作 ID 或目标节点 ID 是否匹配当前节点的可用分支
 func _validate_choice_legality(node: NarrativeDAGNode, choice_id: String) -> bool:
 	if node.choices.is_empty():
 		return true
@@ -312,6 +316,7 @@ func _validate_choice_legality(node: NarrativeDAGNode, choice_id: String) -> boo
 			return true
 	return false
 
+## 提取节点可选分支列表（无显式选项时生成 NEXT 或 ENTER_WORLD 默认动作）
 func _extract_choices_for_node(node: NarrativeDAGNode) -> Array[Dictionary]:
 	var extracted_choices: Array[Dictionary] = []
 	if not node.choices.is_empty():
@@ -342,6 +347,7 @@ func _extract_choices_for_node(node: NarrativeDAGNode) -> Array[Dictionary]:
 		})
 	return extracted_choices
 
+## 构造包含角色属性、资源、背包与装备深拷贝的当前快照
 func _build_character_snapshot() -> Dictionary:
 	if profile == null:
 		return {}
@@ -356,6 +362,7 @@ func _build_character_snapshot() -> Dictionary:
 		"equipment": profile.equipment.duplicate(true)
 	}
 
+## 构造携带错误码与黑匣子诊断转储的错误观测包
 func _build_error_observation(error_code: String) -> Dictionary:
 	var packet := AgentObservationPacketDTO.new()
 	packet.session_id = session_id
@@ -369,6 +376,7 @@ func _build_error_observation(error_code: String) -> Dictionary:
 		packet.character_snapshot = _build_character_snapshot()
 	return packet.to_dto()
 
+## 若存在最新黑匣子转储则向伴侣观察总线广播诊断事件
 func _notify_diagnostic_dump(error_code: String) -> void:
 	var bus := CompanionObserverBus.get_instance()
 	if bus != null and not last_diagnostic_dump.is_empty():
@@ -378,6 +386,7 @@ func _notify_diagnostic_dump(error_code: String) -> void:
 			"dump": last_diagnostic_dump
 		})
 
+## 捕获当前步进索引、引擎、上下文与角色档案快照并压入回滚栈
 func _record_history_snapshot(chosen_action: String = "") -> void:
 	var snapshot: Dictionary = {
 		"step_index": step_index,
@@ -390,6 +399,7 @@ func _record_history_snapshot(chosen_action: String = "") -> void:
 	}
 	history_stack.append(snapshot)
 
+## 从指定历史快照字典恢复引擎、序章上下文与角色档案状态
 func _restore_from_snapshot(snapshot: Dictionary) -> void:
 	step_index = int(snapshot.get("step_index", 0))
 	is_terminal = bool(snapshot.get("is_terminal", false))
@@ -407,6 +417,7 @@ func _restore_from_snapshot(snapshot: Dictionary) -> void:
 		if raw_profile is Dictionary:
 			profile = CharacterProfile.deserialize(raw_profile as Dictionary)
 
+## 判定当前活跃 DAG 节点是否已抵达终态出口
 func _is_current_node_terminal() -> bool:
 	if engine == null or engine.graph == null:
 		return true
@@ -420,6 +431,7 @@ func _is_current_node_terminal() -> bool:
 		return true
 	return false
 
+## 获取当前活跃队列首个节点 ID（未就绪返回空串）
 func _get_active_node_id() -> String:
 	if engine == null or engine.active_node_ids.is_empty():
 		return ""

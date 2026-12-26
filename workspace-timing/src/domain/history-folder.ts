@@ -17,7 +17,7 @@ import {
     DEFAULT_MAX_SESSIONS,
     MS_PER_DAY,
 } from './models';
-import { TimeAggregator, localDateStr, parseLocalDate } from './TimeAggregator';
+import { TimeAggregator, localDateStr, parseLocalDate } from './time-aggregator';
 
 /**
  * 契约参数：历史折叠与容量裁剪配置选项 (HistoryFoldOptions)

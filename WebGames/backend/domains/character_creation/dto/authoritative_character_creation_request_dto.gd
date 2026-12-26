@@ -2,9 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/dto/authoritative_character_creation_request_dto.gd
 # 架构定位: Data Transfer Object (DTO)
-# 依赖与触发: 上游: Gateway / Client / UI | 下游: AuthoritativeReincarnationSolver | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: Gateway / Client / UI | 下游: AuthoritativeReincarnationSolver
+#   配置: config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 客户端向世界网关发起的权威角色创建请求传输对象；承载基础意图入参及请求种子，严格由后端权威解算器执行零信任清洗。
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## AuthoritativeCharacterCreationRequestDTO：Data Transfer Object (DTO)
@@ -17,6 +18,7 @@ extends PoolableDtoBase
 
 var account_id: String = ""
 var slot_id: int = 0
+var logical_slot_id: String = "" # 后端从已选档位绑定，不从公共载荷读取。
 var world_id: String = ""
 var character_name: String = ""
 var request_seed: int = 0

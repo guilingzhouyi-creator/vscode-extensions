@@ -15,8 +15,8 @@ use fractal_git::constants::cli::CliTag;
 
 use super::commit_walk::{parse_commit_record, CommitRecord};
 use super::common::{print_json, reject, CliContext};
-use super::repo_view::RepoView;
-use super::tree_view::flatten_commit_tree;
+use super::path_filter::resolve_path_in_tree;
+use super::repo_view::{parse_commit_tree, RepoView};
 
 /// Options for `taxis blame`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,7 @@ struct BlameWalkState<'a> {
     attributions: Vec<Option<BlameLine>>,
     unattributed: usize,
     current_commit: Oid,
+    current_blob_oid: Oid,
     current_content: String,
     active_mapping: Vec<Option<usize>>,
 }
@@ -52,20 +53,27 @@ pub fn handle_blame(ctx: &CliContext) {
             format!("resolve revision '{target_rev}': {err}"),
         )
     });
-    let head_files = flatten_commit_tree(&view, &target_commit_oid).unwrap_or_else(|err| {
+    let target_commit_obj = view.object(&target_commit_oid).unwrap_or_else(|err| {
+        reject(
+            CliTag::ERROR,
+            format!("read commit for '{target_rev}': {err}"),
+        )
+    });
+    let target_tree_oid = parse_commit_tree(&target_commit_obj.payload).unwrap_or_else(|err| {
         reject(
             CliTag::ERROR,
             format!("read tree for '{target_rev}': {err}"),
         )
     });
-    let target_entry = head_files.get(&opts.file_path).unwrap_or_else(|| {
-        reject(
-            CliTag::ERROR,
-            format!("fatal: no such path '{}' in {target_rev}", opts.file_path),
-        )
-    });
+    let target_blob_oid = resolve_path_in_tree(&view, &target_tree_oid, &opts.file_path)
+        .unwrap_or_else(|| {
+            reject(
+                CliTag::ERROR,
+                format!("fatal: no such path '{}' in {target_rev}", opts.file_path),
+            )
+        });
     let target_payload = view
-        .blob_payload(&target_entry.oid)
+        .blob_payload(&target_blob_oid)
         .unwrap_or_else(|err| reject(CliTag::ERROR, format!("read blob: {err}")));
 
     let target_text = String::from_utf8_lossy(&target_payload).to_string();
@@ -86,7 +94,7 @@ pub fn handle_blame(ctx: &CliContext) {
 
     let line_attributions = run_blame_walk(
         (&view, &opts.file_path),
-        target_commit_oid,
+        (target_commit_oid, target_blob_oid),
         (&target_text, &lines),
     );
     let filtered_lines: Vec<BlameLine> = line_attributions
@@ -122,16 +130,18 @@ fn line_within_range(line_no: usize, start_line: Option<usize>, end_line: Option
 /// Walks parent commits along the first-parent chain to attribute each line of `file_path`.
 fn run_blame_walk(
     view_and_path: (&RepoView, &str),
-    start_commit: Oid,
+    start_commit_and_blob: (Oid, Oid),
     content_and_lines: (&str, &[String]),
 ) -> Vec<BlameLine> {
     let (view, file_path) = view_and_path;
+    let (start_commit, start_blob_oid) = start_commit_and_blob;
     let (start_content, lines) = content_and_lines;
     let mut state = BlameWalkState {
         lines,
         attributions: vec![None; lines.len()],
         unattributed: lines.len(),
         current_commit: start_commit,
+        current_blob_oid: start_blob_oid,
         current_content: start_content.to_string(),
         active_mapping: (0..lines.len()).map(Some).collect(),
     };
@@ -166,6 +176,13 @@ fn run_blame_walk(
         .collect()
 }
 
+/// Resolves a single path inside `commit_oid`'s tree in O(tree_depth) without flattening.
+fn resolve_commit_file_oid(view: &RepoView, commit_oid: &Oid, file_path: &str) -> Option<Oid> {
+    let commit_obj = view.object(commit_oid).ok()?;
+    let tree_oid = parse_commit_tree(&commit_obj.payload).ok()?;
+    resolve_path_in_tree(view, &tree_oid, file_path)
+}
+
 /// Processes one commit step in the blame walk; returns `false` when the walk terminates.
 fn step_blame_commit(
     view: &RepoView,
@@ -177,13 +194,16 @@ fn step_blame_commit(
         attribute_remaining_lines(commit_record, state);
         return false;
     };
-    let parent_files = flatten_commit_tree(view, &parent_oid).unwrap_or_default();
-    let Some(parent_entry) = parent_files.get(file_path) else {
+    let Some(parent_blob_oid) = resolve_commit_file_oid(view, &parent_oid, file_path) else {
         attribute_remaining_lines(commit_record, state);
         return false;
     };
+    if parent_blob_oid == state.current_blob_oid {
+        state.current_commit = parent_oid;
+        return true;
+    }
 
-    let parent_bytes = view.blob_payload(&parent_entry.oid).unwrap_or_default();
+    let parent_bytes = view.blob_payload(&parent_blob_oid).unwrap_or_default();
     let parent_content = String::from_utf8_lossy(&parent_bytes).to_string();
     let line_map = BlameEngine::compute_line_mapping(&parent_content, &state.current_content);
     let mut next_mapping = vec![None; parent_content.lines().count()];
@@ -206,6 +226,7 @@ fn step_blame_commit(
     }
 
     state.current_commit = parent_oid;
+    state.current_blob_oid = parent_blob_oid;
     state.current_content = parent_content;
     state.active_mapping = next_mapping;
     true

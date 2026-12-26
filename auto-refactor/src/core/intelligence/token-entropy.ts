@@ -219,6 +219,61 @@ function resolveTokenCategory(
     return { category, weight };
 }
 
+function scanCodeTokens(
+    content: string,
+    rawTokensList: string[],
+    state?: TokenParserState,
+    classifiedTokens?: ClassifiedToken[],
+    counts?: Record<SemanticCategory, number>,
+): void {
+    const tokenRegex =
+        /(?:\/\/.*?$|#.*?$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|(0x[0-9a-fA-F]+|0b[01]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([a-zA-Z_$][a-zA-Z0-9_$]*)|(===|!==|>>>|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|==|!=|<=|>=|=>|->|<-|:=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<|>>|\*\*|&&|\|\||\?\?|\?\.|--|\+\+|[+\-*/%&|^~!=<>?:])|([()[\]{};,.])/gmu;
+
+    let previousToken = '';
+    let match: RegExpExecArray | null;
+    while ((match = tokenRegex.exec(content)) !== null) {
+        const literal = readRegexLiteral(content, match, previousToken);
+        const rawToken = literal ?? extractRawToken(match);
+        if (!rawToken) {
+            continue;
+        }
+        if (literal !== null) {
+            // The literal spans further than the matched `/`, so the cursor must jump past it.
+            tokenRegex.lastIndex = match.index + literal.length;
+        }
+
+        rawTokensList.push(rawToken);
+        if (state && classifiedTokens && counts) {
+            updateWiringState(state, rawToken, match.index, content);
+            state.lastIndex = tokenRegex.lastIndex;
+
+            const { category, weight } = resolveTokenCategory(rawToken, state);
+
+            classifiedTokens.push({ text: rawToken, category, weight });
+            counts[category]++;
+        }
+        previousToken = rawToken;
+    }
+}
+
+/**
+ * Extract raw source token strings without allocating semantic classification records.
+ *
+ * Produces the identical sequence as `tokenizeCode(content).rawTokens` while skipping
+ * per-token category classification objects and wiring-context tracking.
+ *
+ * @param content The source code content string.
+ * @returns Ordered array of raw token strings.
+ */
+export function extractRawCodeTokens(content: string): string[] {
+    if (!content || content.length === 0) {
+        return [];
+    }
+    const rawTokensList: string[] = [];
+    scanCodeTokens(content, rawTokensList);
+    return rawTokensList;
+}
+
 /**
  * Fast multi-language tokenizer supporting TypeScript/JavaScript, GDScript,
  * Rust, Python, and Shell.
@@ -236,9 +291,6 @@ export function tokenizeCode(content: string, _language?: string): TokenStream {
         };
     }
 
-    const tokenRegex =
-        /(?:\/\/.*?$|#.*?$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|(0x[0-9a-fA-F]+|0b[01]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([a-zA-Z_$][a-zA-Z0-9_$]*)|(===|!==|>>>|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|==|!=|<=|>=|=>|->|<-|:=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<|>>|\*\*|&&|\|\||\?\?|\?\.|--|\+\+|[+\-*/%&|^~!=<>?:])|([()[\]{};,.])/gmu;
-
     const classifiedTokens: ClassifiedToken[] = [];
     const rawTokensList: string[] = [];
     const counts: Record<SemanticCategory, number> = {
@@ -249,29 +301,7 @@ export function tokenizeCode(content: string, _language?: string): TokenStream {
     };
 
     const state: TokenParserState = { inWiringContext: false, braceDepth: 0, lastIndex: 0 };
-    let previousToken = '';
-    let match: RegExpExecArray | null;
-    while ((match = tokenRegex.exec(content)) !== null) {
-        const literal = readRegexLiteral(content, match, previousToken);
-        const rawToken = literal ?? extractRawToken(match);
-        if (!rawToken) {
-            continue;
-        }
-        if (literal !== null) {
-            // The literal spans further than the matched `/`, so the cursor must jump past it.
-            tokenRegex.lastIndex = match.index + literal.length;
-        }
-
-        updateWiringState(state, rawToken, match.index, content);
-        state.lastIndex = tokenRegex.lastIndex;
-
-        const { category, weight } = resolveTokenCategory(rawToken, state);
-
-        classifiedTokens.push({ text: rawToken, category, weight });
-        rawTokensList.push(rawToken);
-        counts[category]++;
-        previousToken = rawToken;
-    }
+    scanCodeTokens(content, rawTokensList, state, classifiedTokens, counts);
 
     return {
         tokens: classifiedTokens,

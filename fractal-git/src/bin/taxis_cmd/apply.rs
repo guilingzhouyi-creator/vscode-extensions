@@ -14,10 +14,11 @@
 
 use std::fs;
 use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FileMode, IndexStage};
-use fg_index::{write_dirc_v2, IndexEntry};
+use fg_index::IndexEntry;
 use fg_storage::LooseOdb;
 use fractal_git::OdbStore;
 
@@ -43,6 +44,13 @@ pub use super::patch_parser::{parse_unified_diff, DiffHunk, FilePatch, HunkLine}
 pub fn handle_apply(ctx: &CliContext) {
     let opts = parse_apply_args(&ctx.args);
     let view = RepoView::open_or_exit(ctx);
+    let policy_floor = fg_gate::PolicyFloor::resolve(view.git_dir());
+    if let Err(err) = policy_floor.assert_healthy() {
+        super::common::reject(
+            fractal_git::constants::cli::CliTag::COMMIT_GOVERNANCE_FAIL,
+            format!("{err}"),
+        );
+    }
 
     let patch_bytes = match load_patch_payload(&opts.files) {
         Ok(b) => b,
@@ -57,6 +65,16 @@ pub fn handle_apply(ctx: &CliContext) {
     if opts.stat_only || opts.numstat {
         render_apply_stats(&patches, opts.numstat);
         return;
+    }
+
+    if let Err(err) = preflight_raw_patch_headers(
+        view.work_root(),
+        &patch_bytes,
+        opts.strip_leading,
+        patches.is_empty(),
+    ) {
+        eprintln!("{err}");
+        std::process::exit(1);
     }
 
     if let Err(err) = execute_apply(&view, &patches, &opts) {
@@ -78,10 +96,11 @@ fn parse_apply_args(args: &[String]) -> ApplyOptions {
         files: Vec::new(),
     };
 
+    let mut raw_files: Vec<&str> = Vec::new();
     let mut cursor = 0;
     while cursor < args.len() {
-        let arg = &args[cursor];
-        match arg.as_str() {
+        let arg = args[cursor].as_str();
+        match arg {
             "--stat" => opts.stat_only = true,
             "--numstat" => opts.numstat = true,
             "--check" => opts.check_only = true,
@@ -95,13 +114,12 @@ fn parse_apply_args(args: &[String]) -> ApplyOptions {
             other if other.starts_with('-') && other != "-" => {
                 fail_usage(format!("apply: unsupported option '{other}'"));
             }
-            file => {
-                opts.files.push(file.to_string());
-            }
+            file => raw_files.push(file),
         }
         cursor += 1;
     }
 
+    opts.files = raw_files.into_iter().map(str::to_owned).collect();
     opts
 }
 
@@ -128,16 +146,137 @@ fn load_patch_payload(files: &[String]) -> FractalResult<Vec<u8>> {
     Ok(combined)
 }
 
+/// Validates a single patch-relative path under `work_root`, rejecting traversal, symlinks, and
+/// `.git`/`.taxis` metadata paths case-insensitively.
+fn resolve_patch_target_path(work_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    let first = rel_path.split(['/', '\\']).next().unwrap_or("");
+    let trimmed_head = first.trim_end_matches('.');
+    if trimmed_head.eq_ignore_ascii_case(".git") || trimmed_head.eq_ignore_ascii_case(".taxis") {
+        return Err(format!(
+            "[PATH_ESCAPE] patch target '{rel_path}' cannot modify repository metadata"
+        ));
+    }
+    let joined =
+        fg_core::safe_join(work_root, rel_path).map_err(|err| format!("[PATH_ESCAPE] {err}"))?;
+    verify_no_symlink_escape(work_root, &joined, rel_path)?;
+    Ok(joined)
+}
+
+fn verify_no_symlink_escape(work_root: &Path, joined: &Path, rel_path: &str) -> Result<(), String> {
+    let canon_root = std::fs::canonicalize(work_root)
+        .map_err(|err| format!("[PATH_ESCAPE] canonicalize worktree root: {err}"))?;
+    let rel = joined
+        .strip_prefix(work_root)
+        .map_err(|_| format!("[PATH_ESCAPE] '{rel_path}' escapes worktree root"))?;
+    let mut cursor = work_root.to_path_buf();
+    for component in rel.components() {
+        cursor.push(component);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || std::fs::read_link(&cursor).is_ok() {
+                    return Err(format!(
+                        "[PATH_ESCAPE] patch target '{rel_path}' traverses or targets a symlink"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(format!("[PATH_ESCAPE] stat '{rel_path}': {err}")),
+        }
+    }
+    let mut ancestor = joined.parent();
+    while let Some(dir) = ancestor {
+        if dir.exists() {
+            let canon_anc = std::fs::canonicalize(dir)
+                .map_err(|err| format!("[PATH_ESCAPE] canonicalize '{rel_path}': {err}"))?;
+            if !canon_anc.starts_with(&canon_root) {
+                return Err(format!(
+                    "[PATH_ESCAPE] patch target '{rel_path}' resolves outside worktree root"
+                ));
+            }
+            break;
+        }
+        ancestor = dir.parent();
+    }
+    Ok(())
+}
+
+/// Validates raw `diff --git`, `---`, and `+++` headers before `parse_unified_diff` drops orphan stanzas.
+pub(crate) fn preflight_raw_patch_headers(
+    work_root: &Path,
+    patch_bytes: &[u8],
+    strip_leading: usize,
+    parsed_empty: bool,
+) -> Result<(), String> {
+    let text = String::from_utf8_lossy(patch_bytes);
+    let mut saw_header = false;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            saw_header = true;
+            for token in rest.split_whitespace().take(2) {
+                let stripped = super::patch_parser::strip_path_prefix(token, strip_leading);
+                resolve_patch_target_path(work_root, &stripped)?;
+            }
+            continue;
+        }
+        let header_target = line
+            .strip_prefix("--- ")
+            .or_else(|| line.strip_prefix("+++ "));
+        if let Some(rest) = header_target {
+            saw_header = true;
+            let raw_path = rest.split('\t').next().unwrap_or("").trim();
+            if raw_path != "/dev/null" {
+                let stripped = super::patch_parser::strip_path_prefix(raw_path, strip_leading);
+                resolve_patch_target_path(work_root, &stripped)?;
+            }
+        }
+    }
+    if parsed_empty && saw_header {
+        return Err("patch contains file headers that produced no valid patch stanza".to_string());
+    }
+    Ok(())
+}
+
+/// Validates every old/new path across a patch batch before any filesystem mutation occurs.
+pub(crate) fn preflight_patch_paths(work_root: &Path, patches: &[FilePatch]) -> Result<(), String> {
+    for patch in patches {
+        if let Some(old_path) = patch.old_path.as_deref() {
+            resolve_patch_target_path(work_root, old_path)?;
+        }
+        if let Some(new_path) = patch.new_path.as_deref() {
+            resolve_patch_target_path(work_root, new_path)?;
+        }
+        if patch.old_path.is_none() && patch.new_path.is_none() {
+            return Err("patch specifies neither old nor new path".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Executes patch application in dry-run or write mode.
 pub fn execute_apply(
     view: &RepoView,
     patches: &[FilePatch],
     opts: &ApplyOptions,
 ) -> Result<(), String> {
+    preflight_patch_paths(view.work_root(), patches)?;
+    if !opts.check_only {
+        let mut patch_paths: Vec<&str> = Vec::new();
+        for patch in patches {
+            if let Some(old_path) = patch.old_path.as_deref() {
+                patch_paths.push(old_path);
+            }
+            if let Some(new_path) = patch.new_path.as_deref() {
+                patch_paths.push(new_path);
+            }
+        }
+        super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &patch_paths);
+    }
+
     let odb = LooseOdb::new(view.git_dir());
     let mut staged_entries = match view.index() {
         Ok(Some(idx)) => idx.entries().to_vec(),
-        _ => Vec::new(),
+        Ok(None) => Vec::new(),
+        Err(err) => return Err(format!("failed reading index: {err}")),
     };
 
     for patch in patches {
@@ -146,9 +285,8 @@ pub fn execute_apply(
 
     if (opts.cached || opts.index) && !opts.check_only {
         staged_entries.sort_by(|a, b| a.path.cmp(&b.path));
-        let index_file = view.git_dir().join("index");
-        write_dirc_v2(&index_file, &staged_entries)
-            .map_err(|e| format!("failed updating index file: {e}"))?;
+        super::native_index::StagingIndex::save_atomic(view.git_dir(), &staged_entries)
+            .map_err(|e| format!("failed updating index: {e}"))?;
     }
 
     Ok(())
@@ -161,16 +299,20 @@ fn apply_single_file_patch(
     state: (&ApplyOptions, &LooseOdb, &mut Vec<IndexEntry>),
 ) -> Result<(), String> {
     let (opts, odb, staged_entries) = state;
+    if let Some(old_path) = patch.old_path.as_deref() {
+        resolve_patch_target_path(view.work_root(), old_path)?;
+    }
     let target_path = patch
         .new_path
         .as_deref()
         .or(patch.old_path.as_deref())
         .ok_or_else(|| "patch specifies neither old nor new path".to_string())?;
-    let disk_path = view.work_root().join(target_path);
+    let disk_path = resolve_patch_target_path(view.work_root(), target_path)?;
 
     if patch.is_deleted {
         if !opts.cached && disk_path.exists() && !opts.check_only {
-            let _ = fs::remove_file(&disk_path);
+            fs::remove_file(&disk_path)
+                .map_err(|e| format!("could not remove '{target_path}': {e}"))?;
         }
         if (opts.cached || opts.index) && !opts.check_only {
             staged_entries.retain(|e| e.path != target_path);
@@ -187,7 +329,8 @@ fn apply_single_file_patch(
 
     if !opts.cached {
         if let Some(parent) = disk_path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("could not create directory for '{target_path}': {e}"))?;
         }
         fs::write(&disk_path, new_content.as_bytes())
             .map_err(|e| format!("could not write to '{target_path}': {e}"))?;
@@ -203,9 +346,13 @@ fn apply_single_file_patch(
             mode: FileMode::RegularFile,
             oid: blob_oid,
             stage: IndexStage::Normal,
-            size: new_content.len() as u32,
+            size: new_content.len() as u64,
             mtime_seconds: 0,
             mtime_nanos: 0,
+            ctime_seconds: 0,
+            ctime_nanos: 0,
+            dev: 0,
+            ino: 0,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
@@ -300,12 +447,8 @@ pub fn apply_hunks_to_content(
             }
         }
 
-        let match_pos = matched_idx.ok_or_else(|| {
-            format!(
-                "error: patch failed: {path_for_err}:{}\nerror: {path_for_err}: patch does not apply",
-                hunk.old_start
-            )
-        })?;
+        let match_pos =
+            matched_idx.ok_or_else(|| format_patch_failed_error(path_for_err, hunk.old_start))?;
 
         result_lines.splice(
             match_pos..match_pos + del_len,
@@ -320,6 +463,11 @@ pub fn apply_hunks_to_content(
         final_text.push('\n');
     }
     Ok(final_text)
+}
+
+/// Formats a git-compatible patch rejection message outside hunk application loops.
+fn format_patch_failed_error(path: &str, old_start: usize) -> String {
+    format!("error: patch failed: {path}:{old_start}\nerror: {path}: patch does not apply")
 }
 
 /// Renders diff statistics for `apply --stat` and `apply --numstat`.

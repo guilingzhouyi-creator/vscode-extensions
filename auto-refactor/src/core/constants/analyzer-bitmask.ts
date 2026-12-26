@@ -126,3 +126,21 @@ export function analyzerNamesToMask(names: Iterable<string>): number {
     }
     return mask;
 }
+
+export type { AnalyzerMask } from './analyzer-mask';
+export {
+    EMPTY_ANALYZER_MASK,
+    allocateAnalyzerSlot,
+    releaseAnalyzerSlot,
+    getAnalyzerSlot,
+    getAnalyzerIdBySlot,
+    getRegisteredAnalyzerCount,
+    analyzerNameToMaskBit,
+    analyzerNamesToBigMask,
+    analyzerBigMaskToNames,
+    hasAnalyzerMaskBit,
+    popcountBigMask,
+    getAllRegisteredAnalyzersMask,
+    maskFromLegacy32,
+    maskToLegacy32,
+} from './analyzer-mask';

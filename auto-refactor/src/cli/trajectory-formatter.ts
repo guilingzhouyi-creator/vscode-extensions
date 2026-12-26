@@ -77,7 +77,7 @@ export function renderSparkline(values: readonly number[]): string {
  * @param snapshot - Individual bucket snapshot record.
  * @returns Formatted table line string.
  */
-export function formatBucketRow(snapshot: TimelineBucketSnapshot): string {
+function formatBucketRow(snapshot: TimelineBucketSnapshot): string {
     const {
         IDLE_LINE_WIDTH,
         BUCKET_ID_COL_WIDTH,

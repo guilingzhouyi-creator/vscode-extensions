@@ -19,14 +19,14 @@
  */
 import type * as ts from 'typescript';
 import type { Analyzer, AnalyzerContext, Issue } from '../core/types';
-import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
+import { OxcAdapter } from '../core/ast/oxc-adapter';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import type { NormalizedNode } from '../core/ast/multilang';
 import { NodeKind } from '../core/ast/multilang';
 import type { LiteralRecord } from '../core/diff/incremental-state';
 import { locN } from '../utils/normalized';
 import { runStreaming } from '../core/ast/traverse';
-import { classifyLiteral } from '../core/governance/semanticLiterals';
+import { classifyLiteral } from '../core/governance/semantic-literals';
 import { maskedLinesOfPath } from '../core/policy/source-mask';
 import { scanNearLiteralClusters } from '../core/intelligence/near-literal-cluster';
 import {
@@ -131,6 +131,7 @@ function resolveHardcodedStringMessage(
  */
 export class ConstantsAnalyzer implements Analyzer {
     name = ANALYZER_CONSTANTS;
+    readonly visitKinds = [NodeKind.NumericLiteral, NodeKind.StringLiteral] as const;
 
     private literals: LiteralRecord[] = [];
     private issues: Issue[] = [];
@@ -143,8 +144,10 @@ export class ConstantsAnalyzer implements Analyzer {
     analyze(sourceFile: ts.SourceFile, ctx: AnalyzerContext): Issue[] {
         this.resetState();
 
-        const adapter = new TypeScriptAdapter();
-        const ast = adapter.parse(sourceFile.text, ctx.filePath);
+        const adapter = new OxcAdapter();
+        const content =
+            sourceFile && typeof sourceFile.text === 'string' ? sourceFile.text : ctx.content || '';
+        const ast = adapter.parse(content, ctx.filePath);
         return runStreaming(adapter, ast.root, [
             { analyzer: this, ctx: { ...ctx, sourceFile, root: ast.root, adapter } },
         ]);
@@ -304,6 +307,7 @@ export class ConstantsAnalyzer implements Analyzer {
                     isDataOrConfig,
                     isConstLib,
                     content: ctx.content,
+                    lines: ctx.lines,
                 })
             ) {
                 continue;
@@ -317,11 +321,19 @@ export class ConstantsAnalyzer implements Analyzer {
         lit: LiteralRecord,
         min: number,
         suppress: Set<NormalizedNode>,
-        scope: { isDataOrConfig?: boolean; isConstLib?: boolean; content?: string } = {},
+        scope: {
+            isDataOrConfig?: boolean;
+            isConstLib?: boolean;
+            content?: string;
+            lines?: readonly string[];
+        } = {},
     ): boolean {
         if (!lit.numeric || lit.isConstBound || lit.tolerated) return true;
         if (suppress.has(lit.node)) return true;
-        if (scope.isConstLib && !this.isInComplexLogicFunction(lit.parent, scope.content)) {
+        if (
+            scope.isConstLib &&
+            !this.isInComplexLogicFunction(lit.parent, scope.content, scope.lines)
+        ) {
             return true;
         }
         if (scope.isDataOrConfig && !lit.parent?.functionLike) {
@@ -335,13 +347,23 @@ export class ConstantsAnalyzer implements Analyzer {
     private isInComplexLogicFunction(
         parent: NormalizedNode | undefined,
         content?: string,
+        ctxLines?: readonly string[],
     ): boolean {
         if (!parent || !parent.functionLike) return false;
-        if (!content || !parent.start || !parent.end) return false;
-        const lines = content.split(/\r?\n/).slice(parent.start.line - 1, parent.end.line);
+        if (!parent.start || !parent.end) return false;
+        const startIdx = Math.max(0, parent.start.line - 1);
+        const endIdx = parent.end.line;
+        if (ctxLines) {
+            const clampedEnd = Math.min(ctxLines.length, endIdx);
+            if (clampedEnd - startIdx > 20) return true;
+            return (
+                countControlFlowBranches(ctxLines.slice(startIdx, clampedEnd).join('\n'), 2) >= 2
+            );
+        }
+        if (!content) return false;
+        const lines = content.split(/\r?\n/).slice(startIdx, endIdx);
         if (lines.length > 20) return true;
-        const body = lines.join('\n');
-        return countControlFlowBranches(body, 2) >= 2;
+        return countControlFlowBranches(lines.join('\n'), 2) >= 2;
     }
 
     private buildMagicNumberIssue(
@@ -668,8 +690,8 @@ export class ConstantsAnalyzer implements Analyzer {
     }
 
     private detectNestedConstants(ctx: AnalyzerContext, _out: Issue[]): void {
-        const lines = ctx.content.split('\n');
-        const masked = maskedLinesOfPath(ctx.filePath, ctx.content);
+        const lines = ctx.lines ?? ctx.content.split(/\r?\n/);
+        const masked = ctx.maskedLines ?? maskedLinesOfPath(ctx.filePath, ctx.content);
 
         for (let i = 0; i < lines.length; i++) {
             const trimmed = (masked[i] ?? '').trim();

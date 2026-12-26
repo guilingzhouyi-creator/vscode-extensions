@@ -12,7 +12,7 @@
  */
 
 import type { ElocCounters, TrajectoryQualityMetrics } from '../trajectory/eloc-types';
-import { evaluateAntiGamingConjunction } from '../scoring/antiGaming';
+import { evaluateAntiGamingConjunction } from '../scoring/anti-gaming';
 
 /**
  * Lifecycle stage for composite gate threshold evaluation.

@@ -24,15 +24,9 @@ import {
     type NormalizedAst,
     type ProjectionSeed,
 } from './multilang';
-import type { TreeSitterNode, TreeSitterParser } from './tree-sitter-types';
+import { parseRustSyntax } from './rust-syntax-parser';
+import type { TreeSitterNode } from './tree-sitter-types';
 
-// Lazily-initialized shared parser (safe: parse is synchronous, workers get their own copy).
-let parser: TreeSitterParser | null = null;
-
-const MODULE_TREE_SITTER = 'tree-sitter';
-const MODULE_TREE_SITTER_RUST = 'tree-sitter-rust';
-
-const _ADAPTER_ID_RUST = 'rust';
 const EXTENSION_RS = '.rs';
 
 const FIELD_OPERATOR = 'operator';
@@ -57,25 +51,6 @@ const TYPE_VISIBILITY_MODIFIER = 'visibility_modifier';
 const PREFIX_PUB = 'pub';
 const OP_LOGICAL_AND = '&&';
 const OP_LOGICAL_OR = '||';
-
-/**
- * Lazily-initialize and return the shared tree-sitter-rust parser.
- *
- * Safe because `parse` is synchronous and every worker gets its own module copy.
- *
- * @returns the cached Parser instance; the first call requires the native bindings and
- * configures the Rust grammar, while later calls reuse the cached instance.
- */
-function getRustParser(): TreeSitterParser {
-    if (!parser) {
-        const Parser = require(MODULE_TREE_SITTER);
-        const Rust = require(MODULE_TREE_SITTER_RUST);
-        const parserInstance = new Parser();
-        parserInstance.setLanguage(Rust);
-        parser = parserInstance as TreeSitterParser;
-    }
-    return parser;
-}
 
 /** tree-sitter-rust node type of an `impl` block (`impl Foo { ... }`). */
 const NODE_KIND_IMPL_ITEM = 'impl_item';
@@ -175,7 +150,7 @@ export class RustAdapter extends BaseAstAdapter {
     extensions = [EXTENSION_RS];
 
     parse(content: string, _filePath: string, _seed?: ProjectionSeed): NormalizedAst {
-        const tree = getRustParser().parse(content);
+        const tree = parseRustSyntax(content);
         return { root: this.mapNode(tree.rootNode, undefined) };
     }
 
@@ -504,9 +479,6 @@ export class RustAdapter extends BaseAstAdapter {
         return false;
     }
 }
-
-/** Architectural alias preserving contract parity across naming conventions. */
-export { RustAdapter as RustAstAdapter };
 
 function checkRustExported(
     syntaxNode: TreeSitterNode,

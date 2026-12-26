@@ -111,16 +111,19 @@ fn select_three_way_oid(base: Option<Oid>, ours: Option<Oid>, theirs: Option<Oid
     ours.or(theirs)
 }
 
-/// Linear three-pointer scan merging sorted `(PathId, Oid)` slices without string hashing or tree balancing.
-///
-/// Runs in $O(N_b + N_o + N_t)$ time, evaluating 3-way conflict rules purely with integer comparisons.
-#[must_use]
-pub fn three_way_linear_scan(
+/// Appends the linear three-pointer scan of `(base, ours, theirs)` into `result` after clearing it,
+/// reusing the caller's `Vec` allocation across repeated merge steps.
+pub fn three_way_linear_scan_into(
     base: &[CompactTreeEntry],
     ours: &[CompactTreeEntry],
     theirs: &[CompactTreeEntry],
-) -> Vec<CompactTreeEntry> {
-    let mut result = Vec::with_capacity(ours.len().max(theirs.len()));
+    result: &mut Vec<CompactTreeEntry>,
+) {
+    result.clear();
+    let needed = ours.len().max(theirs.len());
+    if result.capacity() < needed {
+        result.reserve(needed - result.capacity());
+    }
     let (mut index_base, mut index_ours, mut index_theirs) = (0, 0, 0);
 
     while index_base < base.len() || index_ours < ours.len() || index_theirs < theirs.len() {
@@ -134,7 +137,19 @@ pub fn three_way_linear_scan(
             result.push((min_path_id, oid));
         }
     }
+}
 
+/// Linear three-pointer scan merging sorted `(PathId, Oid)` slices without string hashing or tree balancing.
+///
+/// Runs in $O(N_b + N_o + N_t)$ time, evaluating 3-way conflict rules purely with integer comparisons.
+#[must_use]
+pub fn three_way_linear_scan(
+    base: &[CompactTreeEntry],
+    ours: &[CompactTreeEntry],
+    theirs: &[CompactTreeEntry],
+) -> Vec<CompactTreeEntry> {
+    let mut result = Vec::with_capacity(ours.len().max(theirs.len()));
+    three_way_linear_scan_into(base, ours, theirs, &mut result);
     result
 }
 
@@ -154,12 +169,13 @@ impl VirtualMergeBaseSynthesizer {
             return bases[0].to_vec();
         }
 
-        let empty = Vec::new();
-        let base_tree = ancestor_base.unwrap_or(&empty);
+        let base_tree = ancestor_base.unwrap_or(&[]);
 
         let mut current_base = bases[0].to_vec();
+        let mut scratch = Vec::with_capacity(current_base.len());
         for next_base in &bases[1..] {
-            current_base = three_way_linear_scan(base_tree, &current_base, next_base);
+            three_way_linear_scan_into(base_tree, &current_base, next_base, &mut scratch);
+            std::mem::swap(&mut current_base, &mut scratch);
         }
         current_base
     }
@@ -168,7 +184,7 @@ impl VirtualMergeBaseSynthesizer {
     ///
     /// In criss-cross branch histories where two branches diverge from multiple common ancestors,
     /// this merges ancestor trees in memory (following Git's merge-ort virtual base strategy).
-    /// Interns paths into a contiguous arena and executes linear multi-pointer scanning.
+    /// Interns borrowed path slices into a zero-clone index and executes linear multi-pointer scanning.
     pub fn synthesize_virtual_base(
         ancestor_base: Option<&BTreeMap<String, Oid>>,
         bases: &[&BTreeMap<String, Oid>],
@@ -180,36 +196,56 @@ impl VirtualMergeBaseSynthesizer {
             return (*bases[0]).clone();
         }
 
-        let mut arena = PathArena::new();
-        let mut convert_tree = |tree: &BTreeMap<String, Oid>| -> Vec<CompactTreeEntry> {
-            let mut entries: Vec<CompactTreeEntry> = tree
-                .iter()
-                .map(|(path, &oid)| (arena.intern(path), oid))
-                .collect();
-            entries.sort_unstable_by_key(|entry| entry.0);
-            entries
-        };
+        let mut interned_paths: Vec<&str> = Vec::new();
+        let mut path_index: HashMap<&str, PathId> = HashMap::new();
 
-        let compact_ancestor = ancestor_base.map(&mut convert_tree);
-        let compact_bases: Vec<Vec<CompactTreeEntry>> = bases
-            .iter()
-            .map(|base_tree| convert_tree(base_tree))
-            .collect();
-        let compact_base_refs: Vec<&[CompactTreeEntry]> = compact_bases
-            .iter()
-            .map(|base_entries| base_entries.as_slice())
-            .collect();
+        let compact_ancestor = ancestor_base
+            .map(|tree| Self::intern_tree_entries(tree, &mut interned_paths, &mut path_index));
+        let mut compact_bases: Vec<Vec<CompactTreeEntry>> = Vec::with_capacity(bases.len());
+        for base_tree in bases {
+            compact_bases.push(Self::intern_tree_entries(
+                base_tree,
+                &mut interned_paths,
+                &mut path_index,
+            ));
+        }
+        let mut compact_base_refs: Vec<&[CompactTreeEntry]> =
+            Vec::with_capacity(compact_bases.len());
+        for base_entries in &compact_bases {
+            compact_base_refs.push(base_entries.as_slice());
+        }
 
         let merged_compact =
             Self::synthesize_compact(compact_ancestor.as_deref(), &compact_base_refs);
 
         let mut result = BTreeMap::new();
         for (path_id, oid) in merged_compact {
-            if let Some(path) = arena.resolve(path_id) {
-                result.insert(path.to_string(), oid);
+            if let Some(&path) = interned_paths.get(path_id as usize) {
+                result.insert(path.to_owned(), oid);
             }
         }
         result
+    }
+
+    fn intern_tree_entries<'a>(
+        tree: &'a BTreeMap<String, Oid>,
+        interned_paths: &mut Vec<&'a str>,
+        path_index: &mut HashMap<&'a str, PathId>,
+    ) -> Vec<CompactTreeEntry> {
+        let mut entries: Vec<CompactTreeEntry> = Vec::with_capacity(tree.len());
+        for (path, &oid) in tree {
+            let path_id = if let Some(&existing_id) = path_index.get(path.as_str()) {
+                existing_id
+            } else {
+                let next_id = interned_paths.len() as PathId;
+                interned_paths.push(path.as_str());
+                path_index.insert(path.as_str(), next_id);
+                next_id
+            };
+            entries.push((path_id, oid));
+        }
+        entries.sort_unstable_by_key(|entry| entry.0);
+        entries
     }
 
     /// Evaluates a 3-way tree merge with multiple common ancestors, synthesizing

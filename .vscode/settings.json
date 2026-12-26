@@ -11,6 +11,13 @@
     "search.exclude": {
         "**/node_modules": true,
         "**/dist": true,
+        "**/target": true,
+        "**/archive": true,
+        "**/.audit-logs": true,
+        "**/.bench-corpus": true,
+        "**/.auto-refactor-cache": true,
+        "**/.agents/plugin-packages": true,
+        "**/.agents/plugins": true,
         "**/archive/agent-refactor-demo/shared/artifacts/refactored/node_modules": true,
         "**/.vscode/workspace-timing.json": true,
         "**/.vscode/workspace-timing.journal": true

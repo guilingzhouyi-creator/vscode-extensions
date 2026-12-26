@@ -1,49 +1,33 @@
 {
   "archetype": "workspace-meta",
-  "displayName": "Workspace Meta-Governance",
+  "displayName": "Workspace Meta, CI Scripts & Skills",
   "rootDirectory": ".",
-  "allowedExtensions": [
-    ".json",
-    ".md",
-    ".js"
-  ],
+  "allowedExtensions": [".json", ".md", ".js", ".ts", ".ps1", ".sh"],
   "pathJail": {
-    "allowedPrefixes": [
-      ".agents/subagents/",
-      "scripts/common/",
-      "AGENTS.md"
-    ],
-    "forbiddenPrefixes": [
-      "workspace-timing/",
-      "auto-refactor/",
-      "WebGames/",
-      "scripts/ps1/",
-      "scripts/sh/",
-      "fractal-git/"
-    ]
+    "allowedPrefixes": [".agents/", "scripts/", "AGENTS.md", "docs/"],
+    "forbiddenPrefixes": ["workspace-timing/", "auto-refactor/", "WebGames/", "fractal-git/"]
   },
   "associatedSkills": [
+    "gate-governance",
+    "skill-governance",
+    "rule-catalog-governance",
+    "docs-archive-governance",
     "batch-commit",
     "constraint-driven-development",
-    "docs-archive-governance",
-    "release-package-workflow",
     "subagent-orchestration",
-    "rule-catalog-governance",
     "coding-craft",
     "complexity-budget",
-    "test-benchmark-engineering",
-    "debugging-and-error-recovery",
-    "gate-governance"
+    "test-benchmark-engineering"
   ],
   "rigidAxioms": [
-    "SSOT rule catalog supreme: All rule IDs must be registered in rule-catalog.json; zero fabricated rule IDs (RCFG-RULE-DRIFT).",
-    "8-dimension physical hygiene: UTF-8 no BOM, LF for non-ps1 / CRLF for .ps1, single EOF newline, space indentation.",
-    "100% green audit-all: scripts/ps1/audit-all.ps1 must pass completely before delivery; zero bypassing gates.",
-    "Document metrics SSOT closure: Metric counts in docs rendered via sync-doc-metrics.js; zero manual drifting (GUARD-DOC-001)."
+    "PowerShell/GNU semantic parity via linux-parity.ps1; closed gate verdicts and taint-guarded deletes (GUARD-DESTR-001, GUARD-VAR-001).",
+    "SSOT rule & skill closure: register rules in rule-catalog.json (RCFG-RULE-DRIFT) and metrics via sync-doc-metrics.js (GUARD-DOC-001).",
+    "8D physical hygiene and export parity without duplicating runtime rules/skills into .agents/plugins/."
   ],
   "localVerification": [
-    "node scripts/common/validate-physical-hygiene.js",
+    "node scripts/common/validate-skills.js",
     "node scripts/common/generate-rule-catalog.js",
-    "node scripts/common/evaluate-eloc-budget.js"
+    "pwsh -File scripts/ps1/pre-commit-gate.ps1",
+    "pwsh -File scripts/ps1/audit-all.ps1 -Fast"
   ]
 }

@@ -1,7 +1,7 @@
 # 07. 三平面质量量化模型与代码自治度 (CAI) 规范
 
 > **所属层级**：L5 规范、三平面质量度量与性能基准 (`docs/05-specs-and-benchmarks/`)  
-> **对应代码真源**：[`scoringTypes.ts`](../../src/core/scoring/scoringTypes.ts)、[`eightPillarModel.ts`](../../src/core/scoring/eightPillarModel.ts)、[`scorer-formulas.ts`](../../src/core/scoring/scorer-formulas.ts)、[`riskWeightModel.ts`](../../src/core/scoring/riskWeightModel.ts)、[`risk-fusion-engine.ts`](../../src/core/scoring/risk-fusion-engine.ts)、[`autonomy-scorer.ts`](../../src/core/scoring/autonomy-scorer.ts)
+> **对应代码真源**：[`scoringTypes.ts`](../../src/core/scoring/scoringTypes.ts)、[`eight-pillar-model.ts`](../../src/core/scoring/eight-pillar-model.ts)、[`scorer-formulas.ts`](../../src/core/scoring/scorer-formulas.ts)、[`risk-weight-model.ts`](../../src/core/scoring/risk-weight-model.ts)、[`risk-fusion-engine.ts`](../../src/core/scoring/risk-fusion-engine.ts)、[`autonomy-scorer.ts`](../../src/core/scoring/autonomy-scorer.ts)
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TD
 
 ### 2.1 维度与支柱映射矩阵 (`DIMENSION_TO_PILLAR_MAP`)
 
-根据 [`eightPillarModel.ts`](../../src/core/scoring/eightPillarModel.ts) 单一真源，10 大细粒度维度与 8 大战略支柱映射如下：
+根据 [`eight-pillar-model.ts`](../../src/core/scoring/eight-pillar-model.ts) 单一真源，10 大细粒度维度与 8 大战略支柱映射如下：
 
 | 八大战略支柱 (`PrimaryQualityPillar`) | 默认权重 | 汇聚归属的细粒度维度 (`QualityDimension`) | 核心评估关注点 |
 | :--- | :---: | :--- | :--- |
@@ -94,6 +94,18 @@ $$\text{density} = \frac{\text{rawPoints}}{\text{effectiveScale}}, \qquad \text{
 $$\text{CompositeScore} = \exp\left( \frac{\sum_{i \in \text{Evaluated}} w_i \ln\left(\max(15, \text{index}_i)\right)}{\sum_{i \in \text{Evaluated}} w_i} \right)$$
 
 - **短板放大效应**：若 9 个维度满分 100，但 1 个核心维度因致命缺陷跌入 15 分下限，算术平均仍高达 91.5（掩盖危机），而加权几何平均将直接暴跌至 75 分以下，强制倒逼解决根本缺陷。
+
+### 3.4 尺度平滑、抗拆分防稀释与 10D 贝叶斯不确定性传播
+
+1. **全尺度连续映射 (`sanitizeScaleFactor`)**：
+   单文件评估保留 $s = \text{LOC}/100$，当 $s < 1$ 时按 `microFileFloorScale` 平滑过渡至 $[0.2, 1)$，当 $s > \text{macroFileKneeScale}$ 时施加对数阻尼，避免微小文件豁免或超大文件稀释。
+2. **项目级抗拆分与安全非稀释模式**：
+   - `projectAggregationMode = 'macro-jensen-free'` 先线性累加各文件扣分后按项目总行数一次性映射双曲饱和曲线，消除机械拆分大文件导致的 Jensen 不等式虚高（默认 `'micro-loc'` 保持跨引擎字节对齐）；
+   - `securityAggregationMode = 'strict-absolute'` 禁止清洁代码行数稀释安全扣分，并始终公布 `worstFileSecurityScore` 与 Popoviciu 空间离散惩罚分 `dispersionAdjustedComposite`。
+3. **10D 贝叶斯不确定性传播 (`quality-uncertainty.ts`)**：
+   基于 $\text{Beta}(\text{tp}+0.5, \text{fp}+0.5)$ 后验方差与一阶 Delta 法传播至双曲衰减及加权几何均分，发布各维度与综合分的标准误及 $95\%$ 置信区间。
+4. **SQALE 与静态向量一致性**：
+   SQALE 展示层统一乘以 `100` 渲染百分比（`technicalDebtRatio` 内部仍维持比率契约 $[0, 1]$）；八大支柱 `data` 映射到 `[duplication, semanticPurity]`；`synthesizeStaticQualityVector` 透传 `notEvaluated` 过滤未测轴；`resolveAdaptiveFusionWeights` 采用最大余数单纯形舍入保证 $W_s + W_d + W_f = 1.00$。
 
 ---
 
@@ -176,7 +188,7 @@ $$\text{CAI} = \sum_{k=1}^6 w_k R_k \in [0.0, 100.0]$$
 
 ## 6. Finding 级置信校准与三级可裁决分层 (Jev-style Adjudication)
 
-> **代码真源**：[`confidence-calibration.ts`](../../src/core/scoring/confidence-calibration.ts)、[`finding-confidence-arbiter.ts`](../../src/core/scoring/finding-confidence-arbiter.ts)、[`validate-confidence-calibration.js`](../../scripts/validate-confidence-calibration.js)
+> **代码真源**：[`confidence-calibration.ts`](../../src/core/scoring/confidence-calibration.ts)、[`finding-confidence-arbiter.ts`](../../src/core/scoring/finding-confidence-arbiter.ts)、[`confidence-calibration-ratchet.test.ts`](../../tests/unit/scoring/confidence-calibration-ratchet.test.ts)
 
 ### 6.1 问题：自评分不是置信度
 
@@ -212,7 +224,7 @@ $$\mu = \frac{\alpha}{\alpha + \beta}, \qquad r = \frac{N}{N + N_0}, \qquad \tex
 
 ### 6.4 可靠性度量与单调棘轮
 
-`validate-confidence-calibration.js` 以冻结标注语料同时度量**两个方向相反**的指标：
+`confidence-calibration-ratchet.test.ts` 以冻结标注语料同时度量**两个方向相反**的指标：
 
 $$\text{ECE} = \sum_{b=1}^{B} \frac{|S_b|}{|S|} \left| \text{acc}(S_b) - \text{conf}(S_b) \right|, \qquad \text{Brier} = \frac{1}{|S|} \sum_{i=1}^{|S|} (\hat{p}_i - y_i)^2$$
 

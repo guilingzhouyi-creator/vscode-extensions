@@ -10,8 +10,8 @@
  */
 
 import type { NormalizedNode } from '../core/ast/multilang';
-import type { LoopSite } from '../core/intelligence/semanticComplexity';
-import { isBoundedCollection } from '../core/intelligence/semanticComplexity';
+import type { LoopSite } from '../core/intelligence/semantic-complexity';
+import { isBoundedCollection } from '../core/intelligence/semantic-complexity';
 import { calculateLoopStateEntropy } from '../core/intelligence/payload-density';
 import { isCommentLine } from '../core/scanner/text-scanner-utils';
 import type { AllocationSiteContext } from '../core/intelligence/resource-pooling-auditor';

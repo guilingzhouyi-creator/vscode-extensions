@@ -155,11 +155,11 @@ fn move_to_store(request: &RelocateRequest) -> Result<RelocateOutcome, String> {
         }
     };
 
-    let document = RepoDocument::load(&fg_native::container_path(&source_dir))
+    let meta = RepoDocument::load_meta_section(&fg_native::container_path(&source_dir))
         .map_err(|load_err| format!("read the container before moving it: {load_err}"))?;
 
     let home_root = resolve_home_root(request)?;
-    let store_dir = fg_native::store_path(&home_root, &document.meta.repo_id);
+    let store_dir = fg_native::store_path(&home_root, &meta.repo_id);
 
     if fg_native::container_path(&store_dir).exists() {
         return Err(format!(
@@ -202,7 +202,7 @@ fn move_to_store(request: &RelocateRequest) -> Result<RelocateOutcome, String> {
         from: LayoutMode::Dev,
         to: LayoutMode::Release,
         repository_dir: store_dir,
-        repo_id_hex: document.meta.repo_id_hex(),
+        repo_id_hex: meta.repo_id_hex(),
         moved_bytes: true,
     })
 }
@@ -229,7 +229,7 @@ fn move_to_workspace(request: &RelocateRequest) -> Result<RelocateOutcome, Strin
         }
     };
 
-    let document = RepoDocument::load(&fg_native::container_path(&store_dir))
+    let meta = RepoDocument::load_meta_section(&fg_native::container_path(&store_dir))
         .map_err(|load_err| format!("read the container in the store: {load_err}"))?;
 
     let entry_path = request.workspace_root.join(fg_native::WORKSPACE_DIR_NAME);
@@ -267,7 +267,7 @@ fn move_to_workspace(request: &RelocateRequest) -> Result<RelocateOutcome, Strin
         from: LayoutMode::Release,
         to: LayoutMode::Dev,
         repository_dir: entry_path,
-        repo_id_hex: document.meta.repo_id_hex(),
+        repo_id_hex: meta.repo_id_hex(),
         moved_bytes: store_removed,
     })
 }

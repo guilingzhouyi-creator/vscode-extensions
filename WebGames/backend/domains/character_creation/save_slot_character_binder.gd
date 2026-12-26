@@ -2,9 +2,13 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/save_slot_character_binder.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/character_creation.json | 信号: EventBus 领域广播
-# 职责说明: 完成「后端派生属性 → 构造角色档案 → 绑定目标档位 → 生成开局事件包」 的原子落档。档位状态以 Dictionary 数据契约传入/回写，键集与 `SaveSlotStateDTO.to_dto()` 对齐（slot_id/account_id/bound_world_id/ bound_character_id/is_occupied/is_first_creation/last_played_timestamp_utc）， 规避对 world_gateway 域（在途未 import）的跨文件类引用。 关联细则: 阶段2 §2.3（档位绑定与开局事件触发器）
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore
+#   配置: config/domains/character_creation.json | 信号: EventBus 领域广播
+# 职责说明: 完成「后端派生属性 → 构造角色档案 → 绑定目标档位 → 生成开局事件包」的原子落档。
+#   档位状态以 Dictionary 数据契约传入/回写，键集与 SaveSlotStateDTO.to_dto() 对齐
+#   （slot_id/account_id/bound_world_id/bound_character_id/is_occupied/is_first_creation/
+#   last_played_timestamp_utc），隔离对 world_gateway 域的跨文件类引用。
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## SaveSlotCharacterBinder：Domain Logic Component
@@ -27,18 +31,18 @@ static func commit_creation_and_bind_slot(
 ) -> Dictionary:
 	var binding_result := {}
 	if request == null or slot_state.is_empty():
-		return {"success": false, "error_code": "INVALID_INPUT", "message": "请求或档位数据为空"}
+		return {"success": false, "error_code": "INVALID_INPUT", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_binder_input")}
 
 	var slot_id := str(slot_state.get("slot_id", ""))
 	var account_id := str(slot_state.get("account_id", ""))
 	if slot_id.is_empty():
-		return {"success": false, "error_code": "INVALID_SLOT_ID", "message": "档位 ID 缺失"}
+		return {"success": false, "error_code": "INVALID_SLOT_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.missing_slot_id")}
 
 	if bool(slot_state.get("is_occupied", false)) and not str(slot_state.get("bound_character_id", "")).is_empty():
-		return {"success": false, "error_code": "SLOT_ALREADY_OCCUPIED", "message": "目标档位已存在角色，禁止覆盖创建"}
+		return {"success": false, "error_code": "SLOT_ALREADY_OCCUPIED", "message": GameConfig.resolve_i18n_text("protocol.character_creation.slot_occupied")}
 
 	# 1. 派生唯一角色 ID（档位维度稳定；账号下 slot 唯一 → 角色 ID 唯一）
-	var new_character_id := "CHAR_%s_%s" % [account_id, slot_id]
+	var new_character_id := "CHAR_" + account_id + "_" + slot_id
 
 	# 2. 后端权威生成属性等级（L1 层；L2 系数/L3 实值由既有生理表模型承接）
 	var baseline_stats := CharacterBaselineAttributeSolver.generate_baseline_attributes(race_definition)
@@ -66,7 +70,7 @@ static func commit_creation_and_bind_slot(
 
 	# 5. 生成开局事件包
 	var opening := OpeningEventStreamDTO.new()
-	opening.event_id = "EVT_OPENING_%s" % new_character_id
+	opening.event_id = "EVT_OPENING_" + new_character_id
 	opening.account_id = account_id
 	opening.slot_id = slot_id
 	opening.world_id = str(slot_state.get("bound_world_id", request.world_id))
@@ -91,6 +95,7 @@ static func commit_creation_and_bind_slot(
 	return binding_result
 
 
+## 依据种族与 L1 属性等级装配生理表并计算躯体机能
 static func _build_physiology_sheet(race_id: String, attribute_levels: Dictionary) -> CharacterPhysiologySheet:
 	var sheet := CharacterPhysiologySheet.new()
 	sheet.race_id = race_id

@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { ensureLogDirectory } = require('./lib/atomic-ledger-io');
 
 const UTF8 = 'utf8';
 
@@ -114,17 +115,6 @@ const CRITICAL_RULE_IDS = [...STATIC_CRITICAL_RULE_IDS, ...DICTIONARY_TIERS.crit
 const ELASTIC_RULE_IDS = [...STATIC_ELASTIC_RULE_IDS, ...DICTIONARY_TIERS.elasticRuleIds];
 
 /**
- * Ensures target audit log directory exists.
- *
- * @param {string} logDir - Target directory path
- */
-function ensureLogDirectory(logDir = DEFAULT_LOG_DIR) {
-  if (!fs.existsSync(logDir)) {
-    fs.mkdirSync(logDir, { recursive: true });
-  }
-}
-
-/**
  * Reads current active high-risk debt ledger from disk.
  *
  * @param {string} [logDir] - Custom directory path
@@ -165,8 +155,8 @@ function writeDebtLedger(ledgerData, logDir = DEFAULT_LOG_DIR) {
     };
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), UTF8);
     fs.renameSync(tmpPath, ledgerPath);
-  } catch {
-    // Fail soft without disrupting primary workflow
+  } catch (err) {
+    process.stderr.write(`[tech-debt-corridor] ledger write failed: ${err && err.message ? err.message : String(err)}\n`);
   }
 }
 

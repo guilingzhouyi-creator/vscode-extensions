@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/persistence_protocol/editor_hot_reload_manager.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: infrastructure.persistence.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# infrastructure.persistence.json | 信号: EventBus 领域广播
 # 职责说明: 监听并检测单机编辑器配置变更，按领域白名单精确重载并广播业务刷新。 严格仅单机模式生效，联机模式物理阻断（Inv-SV-8/9/14）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -98,7 +99,7 @@ static func apply_hot_reload(changed_tables: Dictionary) -> Dictionary:
 			}
 			continue
 
-		# 3. 确定性红线与运行时重建约束（战斗/经济等状态不可热更）
+		# 3. 确定性约束与运行时重建约束（战斗/经济等状态不可热更）
 		if should_rebuild:
 			results[domain_id if not domain_id.is_empty() else table_name] = {
 				"status": "skipped",
@@ -133,7 +134,7 @@ static func set_domain_scope(domain_id: String, is_allowed: bool, should_rebuild
 	if not table_name.is_empty():
 		_table_to_domain_map[table_name] = domain_id
 
-## 测试重置
+## 清空文件哈希基线与白名单映射，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_last_hashes.clear()
 	_hot_reload_scope.clear()

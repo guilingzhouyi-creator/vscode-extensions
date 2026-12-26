@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/mod_precheck_and_adaptation_solver.gd
 # 架构定位: Domain Logic Component / Precheck & List Adaptation Solver
-# 依赖与触发: 上游: WorldGateway / Orchestrator / UI | 下游: DestinyModManifestDTO, GameConfig | 配置: config/domains/character_creation/core.json, config/domains/starter_loadout/core.json | 信号: 无
+# 依赖与触发: 上游: WorldGateway / Orchestrator / UI | 下游: DestinyModManifestDTO, GameConfig | 配置:
+# config/domains/character_creation/core.json, config/domains/starter_loadout/core.json | 信号: 无
 # 职责说明: 单机显性命途 MOD 合规预检与多包列表冲突适配引擎；执行单包数值预算与因果天平静态预检、多包互斥/同名ID/UI策略冲突裁决，以及基础池与多包清单式动态合并适配。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -27,7 +28,6 @@
 #    - 单包与多包预检时间复杂度 O(P * (O + T + K))，采用预建哈希集合实现 O(1) 同名撞车判重，
 #      循环体内严格遵守零瞬态堆分配契约 (ADV-PRF-002)。
 # 6. 退出语义与返回信封契约 (Exit Semantics & Envelope Contract):
-#    - precheck_single_mod 始终返回 {valid, is_compliant, pack_id, pack_name, error_code, errors, manifest}；
 #    - precheck_and_adapt_mod_list 始终返回 {success, error_code, enabled_pack_ids, precheck_checklist,
 #      conflicts, adapted_manifest, creation_ui_snapshot}，确保前端视图与网关状态机零空指针安全消费。
 # ==============================================================================
@@ -37,20 +37,10 @@ class_name ModPrecheckAndAdaptationSolver
 extends RefCounted
 
 # ==============================================================================
-# 一、单包显性 MOD 合规性静态预检 (Single-Pack Compliance Precheck)
-# - 输入: DestinyModManifestDTO 实例或原始 Dictionary (支持工程测试夹具零磁盘直传)
-# - 输出: {valid, is_compliant, pack_id, pack_name, error_code, errors, manifest}
-# - 前置不变式: 任何单项超限立即登记结构化错误码，绝不向后透传未验签数据
-# ==============================================================================
-
-## 校验单个命途 MOD 声明清单的预算边界、因果平衡与初始套件合法性（委托至 ModManifestValidator）
-static func precheck_single_mod(manifest_input: Variant, base_manifest: Variant = null) -> Dictionary:
-    return ModManifestValidator.precheck_single_mod(manifest_input, base_manifest)
-
-# ==============================================================================
-# 二、多包列表冲突检测与清单式合并适配 (Multi-Pack Conflict & Adaptation)
+# 一、多包列表冲突检测与清单式合并适配 (Multi-Pack Conflict & Adaptation)
 # - 输入: candidate_packs (候选包数组), enabled_pack_ids (勾选启用包 ID 列表，["*"] 代表全选)
-# - 输出: {success, error_code, enabled_pack_ids, precheck_checklist, conflicts, adapted_manifest, creation_ui_snapshot}
+# - 输出: {success, error_code, enabled_pack_ids, precheck_checklist, conflicts, adapted_manifest,
+#          creation_ui_snapshot}
 # - 裁决顺序: 单包合规核验 -> 勾选集合规阻断 -> 互斥冲突 -> 同名ID撞车 -> UI策略冲突 -> 清单合并
 # ==============================================================================
 
@@ -70,7 +60,7 @@ static func precheck_and_adapt_mod_list(
 
     var ordered_packs: Array = _order_candidate_packs(candidate_packs, enabled_pack_ids, is_all_enabled)
     for raw_pack in ordered_packs:
-        var single_result: Dictionary = precheck_single_mod(raw_pack, base_reference_manifest)
+        var single_result: Dictionary = ModManifestValidator.precheck_single_mod(raw_pack, base_reference_manifest)
         var manifest_dto: DestinyModManifestDTO = single_result.get("manifest")
         var pack_id: String = manifest_dto.pack_id
         var is_enabled: bool = is_all_enabled or (not pack_id.is_empty() and enabled_set.has(pack_id))
@@ -87,69 +77,34 @@ static func precheck_and_adapt_mod_list(
                 collected_enabled_pack_ids.append(pack_id)
 
     if has_non_compliant_enabled:
-        return _build_adaptation_failure(
-            "ERR_MOD_COMPLIANCE_FAILED",
-            collected_enabled_pack_ids,
-            precheck_checklist,
-            []
-        )
+        return _build_adaptation_failure("ERR_MOD_COMPLIANCE_FAILED", collected_enabled_pack_ids, precheck_checklist, [])
 
     if enabled_manifests.is_empty():
-        return _build_adaptation_failure(
-            "ERR_NO_BASE_CONTENT_MOD",
-            collected_enabled_pack_ids,
-            precheck_checklist,
-            []
-        )
+        return _build_adaptation_failure("ERR_NO_BASE_CONTENT_MOD", collected_enabled_pack_ids, precheck_checklist, [])
 
     var incompatible_conflicts: Array[Dictionary] = _detect_incompatible_conflicts(enabled_manifests, collected_enabled_pack_ids)
     if not incompatible_conflicts.is_empty():
-        return _build_adaptation_failure(
-            "ERR_MOD_INCOMPATIBLE_CONFLICT",
-            collected_enabled_pack_ids,
-            precheck_checklist,
-            incompatible_conflicts
-        )
+        return _build_adaptation_failure("ERR_MOD_INCOMPATIBLE_CONFLICT", collected_enabled_pack_ids, precheck_checklist, incompatible_conflicts)
 
     var duplicate_conflicts: Array[Dictionary] = _detect_duplicate_id_conflicts(enabled_manifests)
     if not duplicate_conflicts.is_empty():
-        return _build_adaptation_failure(
-            "ERR_MOD_DUPLICATE_ID_CONFLICT",
-            collected_enabled_pack_ids,
-            precheck_checklist,
-            duplicate_conflicts
-        )
+        return _build_adaptation_failure("ERR_MOD_DUPLICATE_ID_CONFLICT", collected_enabled_pack_ids, precheck_checklist, duplicate_conflicts)
 
     var ui_conflicts: Array[Dictionary] = _detect_ui_policy_conflicts(enabled_manifests)
     if not ui_conflicts.is_empty():
-        return _build_adaptation_failure(
-            "ERR_MOD_UI_POLICY_CONFLICT",
-            collected_enabled_pack_ids,
-            precheck_checklist,
-            ui_conflicts
-        )
+        return _build_adaptation_failure("ERR_MOD_UI_POLICY_CONFLICT", collected_enabled_pack_ids, precheck_checklist, ui_conflicts)
 
     var topology_conflicts: Array[Dictionary] = []
     var sorted_manifests: Array[DestinyModManifestDTO] = _topological_sort_manifests(enabled_manifests, topology_conflicts, not is_all_enabled)
     if not topology_conflicts.is_empty():
-        return _build_adaptation_failure(
-            "ERR_MOD_INCOMPATIBLE_CONFLICT",
-            collected_enabled_pack_ids,
-            precheck_checklist,
-            topology_conflicts
-        )
+        return _build_adaptation_failure("ERR_MOD_INCOMPATIBLE_CONFLICT", collected_enabled_pack_ids, precheck_checklist, topology_conflicts)
 
     collected_enabled_pack_ids.clear()
     for sorted_manifest in sorted_manifests:
         collected_enabled_pack_ids.append(sorted_manifest.pack_id)
 
     if not _has_base_content_pack(enabled_manifests):
-        return _build_adaptation_failure(
-            "ERR_NO_BASE_CONTENT_MOD",
-            collected_enabled_pack_ids,
-            precheck_checklist,
-            []
-        )
+        return _build_adaptation_failure("ERR_NO_BASE_CONTENT_MOD", collected_enabled_pack_ids, precheck_checklist, [])
 
     var adapted_manifest: Dictionary = ModAdaptationManifestMerger.build_adapted_manifest(sorted_manifests, collected_enabled_pack_ids)
     var creation_ui_snapshot: Dictionary = CreationUiSnapshotBuilder.build_creation_ui_snapshot(
@@ -172,6 +127,7 @@ static func precheck_and_adapt_mod_list(
 # 三、多包冲突检测辅助方法 (CC <= 15, Depth <= 3)
 # ==============================================================================
 
+## 收集启用中的基础包与全改包引用，合并生成前置校验所需的特质/行囊/DAG 查找表
 static func _collect_base_reference_manifest(
     candidate_packs: Array,
     is_all_enabled: bool,
@@ -195,6 +151,7 @@ static func _collect_base_reference_manifest(
     }
 
 
+## 从原始条目快速提取或反序列化 DestinyModManifestDTO，类型不符时返回空
 static func _extract_manifest_dto_fast(raw_pack: Variant) -> DestinyModManifestDTO:
     if raw_pack is DestinyModManifestDTO:
         return raw_pack as DestinyModManifestDTO
@@ -203,6 +160,7 @@ static func _extract_manifest_dto_fast(raw_pack: Variant) -> DestinyModManifestD
     return null
 
 
+## 将单个基础包中的自定义特质、初始行囊与叙事图字典合并到公共参考表
 static func _merge_base_references_into(
     candidate_dto: DestinyModManifestDTO,
     traits_map: Dictionary,
@@ -217,6 +175,7 @@ static func _merge_base_references_into(
         dag_map.merge(candidate_dto.dag_graphs, true)
 
 
+## 检查已启用清单集合中是否至少包含一个官方基础包或全改包
 static func _has_base_content_pack(enabled_manifests: Array[DestinyModManifestDTO]) -> bool:
     for manifest_dto in enabled_manifests:
         if manifest_dto.pack_profile in ["OFFICIAL_BASE", "TOTAL_CONVERSION"]:
@@ -224,6 +183,7 @@ static func _has_base_content_pack(enabled_manifests: Array[DestinyModManifestDT
     return false
 
 
+## 将已启用包 ID 数组归一化为去空白后的查找集合
 static func _build_enabled_lookup(enabled_pack_ids: Array) -> Dictionary:
     var enabled_lookup: Dictionary = {}
     for raw_pack_id in enabled_pack_ids:
@@ -232,6 +192,7 @@ static func _build_enabled_lookup(enabled_pack_ids: Array) -> Dictionary:
             enabled_lookup[clean_id] = true
     return enabled_lookup
 
+## 构造单条 MOD 预检清单展示项并深拷贝错误列表
 static func _build_checklist_item(
     single_result: Dictionary,
     is_compliant: bool,
@@ -246,6 +207,7 @@ static func _build_checklist_item(
         "errors": (single_result.get("errors", []) as Array).duplicate(true)
     }
 
+## 构造统一的预检/适配失败返回结构
 static func _build_adaptation_failure(
     error_code: String,
     enabled_ids: Array[String],
@@ -262,6 +224,7 @@ static func _build_adaptation_failure(
         "creation_ui_snapshot": {}
     }
 
+## 遍历所有已启用 MOD，汇总互斥宣言与缺失前置依赖冲突
 static func _detect_incompatible_conflicts(
     enabled_manifests: Array[DestinyModManifestDTO],
     enabled_ids: Array[String]
@@ -272,45 +235,79 @@ static func _detect_incompatible_conflicts(
         _check_pack_incompatibilities(manifest_dto, active_lookup, conflicts)
     return conflicts
 
+## 校验单个 MOD 清单的互斥声明列表与前置依赖完整性并追加冲突条目
 static func _check_pack_incompatibilities(
     manifest_dto: DestinyModManifestDTO,
     active_lookup: Dictionary,
     conflicts: Array[Dictionary]
 ) -> void:
+    # 1. 检查互斥声明列表中是否命中当前已启用 MOD
     for incompatible_id in manifest_dto.incompatible_packs:
         if active_lookup.has(incompatible_id):
-            _append_conflict(
+            _append_i18n_conflict(
                 conflicts,
-                "ERR_MOD_INCOMPATIBLE_CONFLICT",
                 manifest_dto.pack_id,
                 incompatible_id,
-                "启用包存在显式互斥声明: %s <-> %s" % [manifest_dto.pack_id, incompatible_id]
+                "mod_validation.pack_incompatible",
+                {"pack_id": manifest_dto.pack_id, "incompatible_id": incompatible_id}
             )
+    # 2. 检查前置依赖包是否均已启用
     for dependency_id in manifest_dto.dependencies:
         if not active_lookup.has(dependency_id):
-            _append_conflict(
+            _append_i18n_conflict(
                 conflicts,
-                "ERR_MOD_INCOMPATIBLE_CONFLICT",
                 manifest_dto.pack_id,
                 dependency_id,
-                "启用包缺少前置依赖包: %s 需要 %s" % [manifest_dto.pack_id, dependency_id]
+                "mod_validation.pack_missing_dep",
+                {"pack_id": manifest_dto.pack_id, "dependency_id": dependency_id}
             )
 
-static func _new_list() -> Array:
-    return []
+## 按 i18n 键登记模组兼容性或依赖缺失冲突条目
+static func _append_i18n_conflict(
+    conflicts: Array[Dictionary],
+    pack_id: String,
+    related_pack_id: String,
+    message_key: String,
+    message_parameters: Dictionary
+) -> void:
+    _append_conflict(
+        conflicts,
+        BackendErrorCodes.ERR_MOD_INCOMPATIBLE_CONFLICT,
+        pack_id,
+        related_pack_id,
+        GameConfig.resolve_i18n_text(message_key, message_parameters)
+    )
 
+## 向邻接表和入度表登记当前 MOD 对同批次前置包的依赖边
+static func _ensure_adjacency_bucket(adjacency_map: Dictionary, dependency_id: String) -> Array:
+    if not adjacency_map.has(dependency_id):
+        var fresh_bucket: Array = []
+        adjacency_map[dependency_id] = fresh_bucket
+    return adjacency_map[dependency_id] as Array
+
+## 将单条前置依赖关系写入邻接表与入度计数映射
 static func _record_dependencies(manifest_dto: DestinyModManifestDTO, manifest_by_pack_id: Dictionary, adjacency_map: Dictionary, in_degree: Dictionary) -> void:
     for dependency_id in manifest_dto.dependencies:
         if manifest_by_pack_id.has(dependency_id):
-            adjacency_map[dependency_id].append(manifest_dto.pack_id)
+            _ensure_adjacency_bucket(adjacency_map, dependency_id).append(manifest_dto.pack_id)
             in_degree[manifest_dto.pack_id] = in_degree[manifest_dto.pack_id] + 1
 
-static func _decrement_dependents(dependents: Array, in_degree: Dictionary, queue: Array[String]) -> void:
+## 扣减下游 MOD 的依赖入度并在归零时直接压入就绪队列
+static func _decrement_dependents(
+    dependents: Array,
+    in_degree: Dictionary,
+    manifest_by_pack_id: Dictionary,
+    queue: Array[DestinyModManifestDTO]
+) -> bool:
+    var has_unlocked: bool = false
     for dependent_pack_id in dependents:
         in_degree[dependent_pack_id] = in_degree[dependent_pack_id] - 1
         if in_degree[dependent_pack_id] == 0:
-            queue.append(dependent_pack_id)
+            queue.append(manifest_by_pack_id[dependent_pack_id])
+            has_unlocked = true
+    return has_unlocked
 
+## 当存在显式勾选列表时按其声明顺序重排候选包，并将未登记包追加至尾部
 static func _order_candidate_packs(
     candidate_packs: Array,
     enabled_pack_ids: Array,
@@ -318,6 +315,7 @@ static func _order_candidate_packs(
 ) -> Array:
     if is_all_enabled or enabled_pack_ids.is_empty():
         return candidate_packs
+    # 1. 按 pack_id 索引候选包并归集无法提取 ID 的条目
     var packs_by_id: Dictionary = {}
     var remaining_packs: Array = []
     for raw_pack in candidate_packs:
@@ -326,6 +324,7 @@ static func _order_candidate_packs(
             packs_by_id[manifest_dto.pack_id] = raw_pack
         else:
             remaining_packs.append(raw_pack)
+    # 2. 按启用序列先行放置，再补齐其余已索引及未索引条目
     var ordered_packs: Array = []
     var placed_ids: Dictionary = {}
     for raw_enabled_id in enabled_pack_ids:
@@ -342,6 +341,7 @@ static func _order_candidate_packs(
     return ordered_packs
 
 
+## 按前置依赖关系执行 Kahn 拓扑排序，存在环路时登记冲突并回退原序
 static func _topological_sort_manifests(
     manifests: Array[DestinyModManifestDTO],
     conflicts: Array[Dictionary],
@@ -355,16 +355,17 @@ static func _topological_sort_manifests(
     var manifest_by_pack_id: Dictionary = {}
     var input_order_map: Dictionary = {}
 
+    # 1. 初始化各包节点索引与依赖图入度
     for manifest_index in range(manifests.size()):
         var manifest_dto: DestinyModManifestDTO = manifests[manifest_index]
         manifest_by_pack_id[manifest_dto.pack_id] = manifest_dto
         input_order_map[manifest_dto.pack_id] = manifest_index
         in_degree[manifest_dto.pack_id] = 0
-        adjacency_map[manifest_dto.pack_id] = _new_list()
 
     for manifest_dto in manifests:
         _record_dependencies(manifest_dto, manifest_by_pack_id, adjacency_map, in_degree)
 
+    # 2. 收集零入度起点并按输入顺位或优先级排序
     var queue: Array[DestinyModManifestDTO] = []
     for pack_id in in_degree.keys():
         if in_degree[pack_id] == 0:
@@ -372,41 +373,41 @@ static func _topological_sort_manifests(
     var comparator := Callable(ModPrecheckAndAdaptationSolver, "_compare_manifest_input_order").bind(input_order_map) if preserve_input_order else Callable(ModPrecheckAndAdaptationSolver, "_compare_manifest_priority")
     queue.sort_custom(comparator)
 
+    # 3. 逐层弹出就绪节点并释放下游依赖入度
     var sorted_manifests_list: Array[DestinyModManifestDTO] = []
     var empty_dependents: Array = []
-    var newly_unlocked: Array[String] = []
     while not queue.is_empty():
         var source_manifest: DestinyModManifestDTO = queue.pop_front()
         sorted_manifests_list.append(source_manifest)
         var dependents: Array = adjacency_map.get(source_manifest.pack_id, empty_dependents)
-        newly_unlocked.clear()
-        _decrement_dependents(dependents, in_degree, newly_unlocked)
-        if not newly_unlocked.is_empty():
-            for unlocked_id in newly_unlocked:
-                queue.append(manifest_by_pack_id[unlocked_id])
+        if _decrement_dependents(dependents, in_degree, manifest_by_pack_id, queue):
             queue.sort_custom(comparator)
 
+    # 4. 已输出数量不足总包数说明存在循环依赖
     if sorted_manifests_list.size() < manifests.size():
         _append_conflict(
             conflicts,
-            "ERR_MOD_INCOMPATIBLE_CONFLICT",
+            BackendErrorCodes.ERR_MOD_INCOMPATIBLE_CONFLICT,
             manifests[0].pack_id,
             "",
-            "已启用的 MOD 包集合中存在循环依赖死锁环"
+            GameConfig.resolve_i18n_text("mod_validation.cycle_detected")
         )
         return manifests
 
     return sorted_manifests_list
 
+## 拓扑队列比较器：按调用方原始启用顺位升序排列
 static func _compare_manifest_input_order(left: DestinyModManifestDTO, right: DestinyModManifestDTO, input_order_map: Dictionary) -> bool:
     return int(input_order_map.get(left.pack_id, 999999)) < int(input_order_map.get(right.pack_id, 999999))
 
+## 拓扑队列比较器：优先按 priority 降序，同优先级按 pack_id 字典序升序
 static func _compare_manifest_priority(left: DestinyModManifestDTO, right: DestinyModManifestDTO) -> bool:
     if left.priority != right.priority:
         return left.priority > right.priority
     return left.pack_id < right.pack_id
 
 
+## 跨已启用 MOD 检测出身、特质及初始行囊实体的同名 ID 撞车冲突
 static func _detect_duplicate_id_conflicts(
     enabled_manifests: Array[DestinyModManifestDTO]
 ) -> Array[Dictionary]:
@@ -420,6 +421,7 @@ static func _detect_duplicate_id_conflicts(
 
     return conflicts
 
+## 提取单个 MOD 的自定义出身、特质与行囊 ID 并登记查重
 static func _check_pack_duplicate_ids(
     manifest_dto: DestinyModManifestDTO,
     seen_origins: Dictionary,
@@ -442,6 +444,7 @@ static func _check_pack_duplicate_ids(
         if not kit_key.is_empty():
             _record_or_conflict_id(kit_key, manifest_dto.pack_id, seen_kits, "kit_id", conflicts)
 
+## 登记实体 ID 的首次归属包，若与不同 MOD 重名则写入同名冲突列表
 static func _record_or_conflict_id(
     entity_id: String,
     pack_id: String,
@@ -449,19 +452,26 @@ static func _record_or_conflict_id(
     id_kind: String,
     conflicts: Array[Dictionary]
 ) -> void:
+    # 同一实体 ID 在不同 MOD 间重复声明时记录冲突
     if seen_map.has(entity_id):
         var previous_pack_id: String = str(seen_map[entity_id])
         if previous_pack_id != pack_id:
             _append_conflict(
                 conflicts,
-                "ERR_MOD_DUPLICATE_ID_CONFLICT",
+                BackendErrorCodes.ERR_MOD_DUPLICATE_ID_CONFLICT,
                 previous_pack_id,
                 pack_id,
-                "多包定义了重复的 %s [%s]: %s vs %s" % [id_kind, entity_id, previous_pack_id, pack_id]
+                GameConfig.resolve_i18n_text("mod_validation.duplicate_entity_id", {
+                    "id_kind": id_kind,
+                    "entity_id": entity_id,
+                    "first_pack": previous_pack_id,
+                    "second_pack": pack_id
+                })
             )
     else:
         seen_map[entity_id] = pack_id
 
+## 检测多包之间在出身或特质选择策略上的 ALLOW_MANUAL 与 FORCE_RANDOM 对立冲突
 static func _detect_ui_policy_conflicts(
     enabled_manifests: Array[DestinyModManifestDTO]
 ) -> Array[Dictionary]:
@@ -471,6 +481,7 @@ static func _detect_ui_policy_conflicts(
     var trait_manual_pack: String = ""
     var trait_random_pack: String = ""
 
+    # 1. 扫描各 MOD 对出身与特质选择模式的显式声明
     for manifest_dto in enabled_manifests:
         var origin_mode: String = str(manifest_dto.ui_capabilities.get("origin_selection_mode", "INHERIT")).strip_edges()
         if origin_mode == "ALLOW_MANUAL" and origin_manual_pack.is_empty():
@@ -484,26 +495,28 @@ static func _detect_ui_policy_conflicts(
         elif trait_mode == "FORCE_RANDOM" and trait_random_pack.is_empty():
             trait_random_pack = manifest_dto.pack_id
 
+    # 2. 若同一维度同时出现手动放开与强制随机则记录策略冲突
     if not origin_manual_pack.is_empty() and not origin_random_pack.is_empty():
         _append_conflict(
             conflicts,
-            "ERR_MOD_UI_POLICY_CONFLICT",
+            BackendErrorCodes.ERR_MOD_UI_POLICY_CONFLICT,
             origin_manual_pack,
             origin_random_pack,
-            "身世选择策略冲突 (ALLOW_MANUAL vs FORCE_RANDOM)"
+            GameConfig.resolve_i18n_text("mod_validation.ui_policy_origin_conflict")
         )
 
     if not trait_manual_pack.is_empty() and not trait_random_pack.is_empty():
         _append_conflict(
             conflicts,
-            "ERR_MOD_UI_POLICY_CONFLICT",
+            BackendErrorCodes.ERR_MOD_UI_POLICY_CONFLICT,
             trait_manual_pack,
             trait_random_pack,
-            "天赋选择策略冲突 (ALLOW_MANUAL vs FORCE_RANDOM)"
+            GameConfig.resolve_i18n_text("mod_validation.ui_policy_trait_conflict")
         )
 
     return conflicts
 
+## 按统一结构向冲突集合追加一条预检冲突记录
 static func _append_conflict(
     conflicts: Array[Dictionary],
     code: String,

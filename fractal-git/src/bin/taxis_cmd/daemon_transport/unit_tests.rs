@@ -9,41 +9,16 @@
 mod tests {
     use std::net::TcpListener;
 
-    use fractal_git::{IpcCodec, IpcMessage};
-
     use super::super::auth::generate_session_token_hex;
     use super::super::*;
 
     #[test]
-    fn token_auth_rejects_mismatched_and_missing_hello() {
-        let valid_token = generate_session_token_hex();
-        let req_frame = IpcCodec::encode(&IpcMessage::QueryAuditStatus).expect("encode");
-
-        let mut cursor_unauth = std::io::Cursor::new(req_frame.clone());
-        assert!(read_authenticated_request(&mut cursor_unauth, &valid_token, true).is_err());
-
-        let bad_hello = IpcCodec::encode(&IpcMessage::HelloAuth {
-            token: String::from("wrong-token"),
-        })
-        .expect("encode bad");
-        let mut combined_bad = Vec::new();
-        combined_bad.extend_from_slice(&bad_hello);
-        combined_bad.extend_from_slice(&req_frame);
-        let mut cursor_bad = std::io::Cursor::new(combined_bad);
-        assert!(read_authenticated_request(&mut cursor_bad, &valid_token, true).is_err());
-
-        let good_hello = IpcCodec::encode(&IpcMessage::HelloAuth {
-            token: valid_token.clone(),
-        })
-        .expect("encode good");
-        let mut combined_good = Vec::new();
-        combined_good.extend_from_slice(&good_hello);
-        combined_good.extend_from_slice(&req_frame);
-        let mut cursor_good = std::io::Cursor::new(combined_good);
-        let decoded = read_authenticated_request(&mut cursor_good, &valid_token, true)
-            .expect("decode auth")
-            .expect("message");
-        assert_eq!(decoded, IpcMessage::QueryAuditStatus);
+    fn session_token_generator_produces_unique_64_hex_chars() {
+        let valid_token = generate_session_token_hex().expect("csprng token");
+        let other_token = generate_session_token_hex().expect("second csprng token");
+        assert_eq!(valid_token.len(), 64);
+        assert_ne!(valid_token, other_token);
+        assert!(valid_token.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
     #[test]
@@ -60,7 +35,7 @@ mod tests {
             pid: 999_999,
             transport: String::from("tcp"),
             endpoint: dead_addr,
-            token_hex: generate_session_token_hex(),
+            token_hex: generate_session_token_hex().expect("token"),
             manages_async_audit: true,
             started_at_ms: 1,
         };

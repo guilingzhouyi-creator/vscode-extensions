@@ -31,7 +31,12 @@ pub(super) fn send_ipc_with_auth(meta: &Value, request: &IpcMessage) -> IpcMessa
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .expect("read timeout");
+        let hello = IpcCodec::encode(&IpcMessage::HelloAuth {
+            token: token_hex.to_owned(),
+        })
+        .expect("encode hello");
         let frame = IpcCodec::encode(request).expect("encode frame");
+        stream.write_all(&hello).expect("write hello");
         stream.write_all(&frame).expect("write frame");
         stream.flush().expect("flush frame");
         return read_single_frame(&mut stream);

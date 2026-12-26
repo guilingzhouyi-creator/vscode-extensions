@@ -3,10 +3,19 @@
 //! Architecture Role: Fast line-aware multi-pattern search operator
 //! for forbidden tokens, imports, and AST pattern anchors.
 
+pub mod preflight;
 pub mod secrets;
+pub mod simd;
+pub use preflight::{
+    scan_builtin_preflight, FilePreflightSummary, PREFLIGHT_BIT_CLIENT_EXPOSURE,
+    PREFLIGHT_BIT_COMMENTS, PREFLIGHT_BIT_COMPLEXITY, PREFLIGHT_BIT_CONCURRENCY,
+    PREFLIGHT_BIT_DATA_ARCHITECTURE, PREFLIGHT_BIT_FRONTEND, PREFLIGHT_BIT_SECRETS,
+    PREFLIGHT_BIT_VSCODE,
+};
 pub use secrets::{
     calculate_shannon_entropy, scan_secrets_native, SecretFinding, SecretScanOptions,
 };
+pub use simd::{count_lines_and_non_blank_simd, PreflightTeddy16};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternMatch {
@@ -25,6 +34,114 @@ pub struct BumpyRoadResult {
     pub spikes_count: u32,
 }
 
+fn check_teddy_bucket(
+    bytes: &[u8],
+    hit: usize,
+    bucket: usize,
+    teddy: &PreflightTeddy16,
+    pat_slices: &[&[u8]],
+    active: &mut [bool],
+    remaining: &mut usize,
+) -> bool {
+    let mut all_active = true;
+    for &pat_idx in teddy.bucket_patterns(bucket) {
+        if active[pat_idx] {
+            continue;
+        }
+        if bytes[hit..].starts_with(pat_slices[pat_idx]) {
+            active[pat_idx] = true;
+            *remaining -= 1;
+        } else {
+            all_active = false;
+        }
+    }
+    all_active
+}
+
+fn find_active_patterns_teddy(bytes: &[u8], patterns: &[String]) -> Option<Vec<String>> {
+    if patterns.iter().any(|p| !p.is_empty() && p.len() < 2) {
+        return None;
+    }
+    let non_empty: Vec<&String> = patterns.iter().filter(|p| !p.is_empty()).collect();
+    if non_empty.len() < 2 {
+        return None;
+    }
+    let pat_slices: Vec<&[u8]> = non_empty.iter().map(|p| p.as_bytes()).collect();
+    let teddy = PreflightTeddy16::build(&pat_slices)?;
+
+    let mut active = vec![false; non_empty.len()];
+    let mut active_buckets_mask = 0u16;
+    for b in 0..16 {
+        if !teddy.bucket_patterns(b).is_empty() {
+            active_buckets_mask |= 1u16 << b;
+        }
+    }
+    let mut remaining = non_empty.len();
+    let mut pos = 0usize;
+    while remaining > 0 {
+        let Some((hit, mask)) = teddy.find_candidate(bytes, pos) else {
+            break;
+        };
+        let mut relevant = mask & active_buckets_mask;
+        while relevant != 0 {
+            let b = relevant.trailing_zeros() as usize;
+            relevant &= relevant - 1;
+            if check_teddy_bucket(
+                bytes,
+                hit,
+                b,
+                &teddy,
+                &pat_slices,
+                &mut active,
+                &mut remaining,
+            ) {
+                active_buckets_mask &= !(1u16 << b);
+            }
+        }
+        pos = hit + 1;
+    }
+
+    Some(
+        non_empty
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, _)| active[i])
+            .map(|(_, p)| p.clone())
+            .collect(),
+    )
+}
+
+fn has_any_pattern_teddy(bytes: &[u8], patterns: &[String]) -> Option<bool> {
+    if patterns.iter().any(|p| !p.is_empty() && p.len() < 2) {
+        return None;
+    }
+    let pat_slices: Vec<&[u8]> = patterns
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| p.as_bytes())
+        .collect();
+    if pat_slices.len() < 2 {
+        return None;
+    }
+    let teddy = PreflightTeddy16::build(&pat_slices)?;
+    let mut pos = 0usize;
+    while let Some((hit, mut mask)) = teddy.find_candidate(bytes, pos) {
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if teddy
+                .bucket_patterns(b)
+                .iter()
+                .any(|&p| bytes[hit..].starts_with(pat_slices[p]))
+            {
+                return Some(true);
+            }
+        }
+        pos = hit + 1;
+    }
+    Some(false)
+}
+
 pub fn run_fast_pattern_match(source_text: &str, patterns: &[String]) -> Vec<PatternMatch> {
     let mut results = Vec::new();
     if source_text.is_empty() || patterns.is_empty() {
@@ -32,11 +149,14 @@ pub fn run_fast_pattern_match(source_text: &str, patterns: &[String]) -> Vec<Pat
     }
 
     if source_text.len() >= 512 && patterns.len() > 1 {
-        let active_patterns: Vec<String> = patterns
-            .iter()
-            .filter(|p| !p.is_empty() && source_text.contains(p.as_str()))
-            .cloned()
-            .collect();
+        let active_patterns = find_active_patterns_teddy(source_text.as_bytes(), patterns)
+            .unwrap_or_else(|| {
+                patterns
+                    .iter()
+                    .filter(|p| !p.is_empty() && source_text.contains(p.as_str()))
+                    .cloned()
+                    .collect()
+            });
         if active_patterns.is_empty() {
             return results;
         }
@@ -98,12 +218,15 @@ fn match_single_pattern(source_text: &str, pattern: &str, results: &mut Vec<Patt
 
 /// Reports whether any of `patterns` occurs in `source_text`.
 ///
-/// Answers the existence question without building a match record, so a gate that only branches on
-/// "did anything match" does not pay two heap allocations per hit. Delegated to `str::contains`:
-/// a hand-written byte loop pays a branch per offset and measured slower than the record path.
+/// Answers the existence question without building a match record, using a single-pass
+/// `PreflightTeddy16` prefilter + exact verification when `patterns.len() >= 2` and all
+/// non-empty patterns have length >= 2, falling back to `str::contains` otherwise.
 pub fn has_any_pattern(source_text: &str, patterns: &[String]) -> bool {
     if source_text.is_empty() || patterns.is_empty() {
         return false;
+    }
+    if let Some(hit) = has_any_pattern_teddy(source_text.as_bytes(), patterns) {
+        return hit;
     }
     patterns
         .iter()
@@ -817,5 +940,24 @@ mod tests {
 
         let closing = "}";
         assert_eq!(count_brace_delta(closing), -1);
+    }
+
+    #[test]
+    fn test_large_multi_pattern_teddy_parity() {
+        let padding = "const fillerValue = 1234567890;\n".repeat(30);
+        let text = format!("{padding}let targetAlpha = 1;\n{padding}let targetBeta = 2;\n");
+        let mut patterns: Vec<String> = (0..24).map(|i| format!("unusedPattern_{i:02}")).collect();
+        patterns.push("targetAlpha".to_string());
+        patterns.push("targetBeta".to_string());
+
+        assert!(has_any_pattern(&text, &patterns));
+        assert!(!has_any_pattern(&text, &patterns[..24]));
+
+        let matches = run_fast_pattern_match(&text, &patterns);
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].pattern, "targetAlpha");
+        assert_eq!(matches[0].line, 31);
+        assert_eq!(matches[1].pattern, "targetBeta");
+        assert_eq!(matches[1].line, 62);
     }
 }

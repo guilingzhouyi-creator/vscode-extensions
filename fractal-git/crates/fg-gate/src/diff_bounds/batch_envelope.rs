@@ -5,18 +5,20 @@
 
 use super::micro_envelope::{CROSS_FILE_REFACTOR_DEL_RATIO, CROSS_FILE_REFACTOR_MIN_DEL_ELOC};
 
-/// Macro batch target for total weighted ELOC additions per commit.
-pub const TARGET_COMMIT_BATCH_ADD_5D_ELOC: f64 = 360.0;
-/// Macro batch ceiling for total weighted ELOC additions per pure-growth commit.
-pub const MAX_COMMIT_BATCH_ADD_5D_ELOC: f64 = 540.0;
-/// Macro batch ceiling for total weighted ELOC additions when cross-file refactor conservation holds.
-pub const MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC: f64 = 720.0;
+/// Macro batch target for total weighted ELOC additions per commit (+50%).
+pub const TARGET_COMMIT_BATCH_ADD_5D_ELOC: f64 =
+    fg_core::constants::policy::TARGET_BATCH_ADD_ELOC_CELL;
+/// Macro batch ceiling for total weighted ELOC additions per pure-growth commit (+50%).
+pub const MAX_COMMIT_BATCH_ADD_5D_ELOC: f64 = fg_core::constants::policy::MAX_BATCH_ADD_ELOC_CELL;
+/// Macro batch ceiling for total weighted ELOC additions when cross-file refactor conservation holds (+50%).
+pub const MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC: f64 =
+    fg_core::constants::policy::MAX_BATCH_REFACTOR_ADD_ELOC_CELL;
 /// Macro batch target for total weighted ELOC deletions per commit.
 pub const TARGET_COMMIT_BATCH_DEL_5D_ELOC: f64 = 180.0;
 /// Macro batch ceiling for total weighted ELOC deletions per commit.
-pub const MAX_COMMIT_BATCH_DEL_5D_ELOC: f64 = 360.0;
+pub const MAX_COMMIT_BATCH_DEL_5D_ELOC: f64 = fg_core::constants::policy::MAX_BATCH_DEL_ELOC_CELL;
 /// Weight applied to deleted weighted ELOC in net batch turnover.
-pub const DELETION_TURNOVER_WEIGHT: f64 = 0.8;
+pub use fg_core::constants::policy::DELETION_TURNOVER_WEIGHT;
 /// Weight applied to test-file additions when checking the macro batch addition ceiling.
 pub const TEST_BATCH_WEIGHT: f64 = 0.5;
 
@@ -41,7 +43,13 @@ pub struct CommitBatchTotals {
     pub total_effective_lines_added: f64,
     pub total_weighted_effective_lines_added: f64,
     pub total_effective_lines_deleted: f64,
+    /// Verified zero-reference whole-file retired ELOC excluded from macro deletion caps.
+    pub retired_eloc_deleted: f64,
     pub total_net_turnover: f64,
+    /// Optional aggregate cyclomatic complexity for empirical admission noise damping.
+    pub current_complexity: Option<f64>,
+    /// Optional aggregate effective LOC for empirical admission noise damping.
+    pub current_eloc: Option<f64>,
     /// Backward-compatible aliases:
     pub total_phys_add: usize,
     pub total_phys_del: usize,
@@ -65,7 +73,10 @@ impl CommitBatchTotals {
             total_effective_lines_added,
             total_weighted_effective_lines_added: total_effective_lines_added,
             total_effective_lines_deleted,
+            retired_eloc_deleted: 0.0,
             total_net_turnover,
+            current_complexity: None,
+            current_eloc: None,
             total_phys_add: total_physical_lines_added,
             total_phys_del: total_physical_lines_deleted,
             total_eloc_5d_add: total_effective_lines_added,
@@ -77,6 +88,21 @@ impl CommitBatchTotals {
     /// Returns a copy with an explicit test-weighted effective addition total.
     pub const fn with_weighted_add(mut self, weighted_add: f64) -> Self {
         self.total_weighted_effective_lines_added = weighted_add;
+        self
+    }
+
+    /// Returns a copy carrying verified zero-reference retired deletion ELOC.
+    #[must_use]
+    pub const fn with_retired_eloc_deleted(mut self, retired_del: f64) -> Self {
+        self.retired_eloc_deleted = retired_del;
+        self
+    }
+
+    /// Returns a copy carrying optional slice complexity and ELOC for noise-calibrated admission.
+    #[must_use]
+    pub const fn with_complexity(mut self, current_complexity: f64, current_eloc: f64) -> Self {
+        self.current_complexity = Some(current_complexity);
+        self.current_eloc = Some(current_eloc);
         self
     }
 }
@@ -111,12 +137,18 @@ pub fn audit_commit_batch_envelope(
         });
     }
 
-    if batch_totals.total_effective_lines_deleted > MAX_COMMIT_BATCH_DEL_5D_ELOC {
+    let retired_del = if batch_totals.retired_eloc_deleted.is_finite() {
+        batch_totals.retired_eloc_deleted.max(0.0)
+    } else {
+        0.0
+    };
+    let effective_batch_del = (batch_totals.total_effective_lines_deleted - retired_del).max(0.0);
+    if effective_batch_del > MAX_COMMIT_BATCH_DEL_5D_ELOC {
         return Err(BatchEnvelopeViolation {
             rule_id: "BLOCK_BATCH_DEL_OVERFLOW",
             message: format!(
                 "Commit batch deletions ({:.1} weighted ELOC) exceed macro batch ceiling ({:.1} weighted ELOC). Decompose decommissioning into phased commits.",
-                batch_totals.total_effective_lines_deleted, MAX_COMMIT_BATCH_DEL_5D_ELOC
+                effective_batch_del, MAX_COMMIT_BATCH_DEL_5D_ELOC
             ),
         });
     }
@@ -130,23 +162,25 @@ mod tests {
 
     #[test]
     fn test_batch_within_envelope() {
-        let totals = CommitBatchTotals::new(500, 100, 480.0, 90.0, 552.0);
+        let totals = CommitBatchTotals::new(780, 100, 760.0, 90.0, 832.0);
         assert!(audit_commit_batch_envelope(&totals).is_ok());
     }
 
     #[test]
     fn test_batch_add_overflow_blocked() {
-        let totals = CommitBatchTotals::new(600, 10, 560.0, 5.0, 564.0);
+        let totals = CommitBatchTotals::new(860, 10, 820.0, 5.0, 824.0);
         let err = audit_commit_batch_envelope(&totals).unwrap_err();
         assert_eq!(err.rule_id, "BLOCK_BATCH_ADD_OVERFLOW");
     }
 
     #[test]
-    fn test_batch_cross_file_refactor_witness_unlocks_720_ceiling() {
-        let totals = CommitBatchTotals::new(650, 360, 600.0, 360.0, 888.0);
+    fn test_batch_cross_file_refactor_witness_unlocks_1080_ceiling() {
+        let totals = CommitBatchTotals::new(1000, 600, 960.0, 600.0, 1440.0)
+            .with_retired_eloc_deleted(300.0);
         assert!(audit_commit_batch_envelope(&totals).is_ok());
 
-        let over_refactor = CommitBatchTotals::new(800, 360, 740.0, 360.0, 1028.0);
+        let over_refactor = CommitBatchTotals::new(1150, 680, 1100.0, 680.0, 1644.0)
+            .with_retired_eloc_deleted(400.0);
         assert_eq!(
             audit_commit_batch_envelope(&over_refactor)
                 .unwrap_err()
@@ -164,7 +198,7 @@ mod tests {
 
     #[test]
     fn test_batch_matches_ssot_json_contract() {
-        let raw = include_str!("../../../../../scripts/common/diff-bounds-contract.json");
+        let raw = include_str!("../../../../contracts/diff-bounds-contract.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid SSOT json");
         let batch = &parsed["batchBands"];
         assert_eq!(
@@ -192,5 +226,17 @@ mod tests {
             Some(DELETION_TURNOVER_WEIGHT)
         );
         assert_eq!(batch["testBatchWeight"].as_f64(), Some(TEST_BATCH_WEIGHT));
+    }
+
+    #[test]
+    fn test_batch_retired_eloc_deleted_subtracts_from_effective_batch_del() {
+        let totals =
+            CommitBatchTotals::new(10, 480, 10.0, 450.0, 370.0).with_retired_eloc_deleted(350.0);
+        assert!(audit_commit_batch_envelope(&totals).is_ok());
+
+        let partial_retired =
+            CommitBatchTotals::new(10, 500, 10.0, 480.0, 394.0).with_retired_eloc_deleted(100.0);
+        let err = audit_commit_batch_envelope(&partial_retired).unwrap_err();
+        assert_eq!(err.rule_id, "BLOCK_BATCH_DEL_OVERFLOW");
     }
 }

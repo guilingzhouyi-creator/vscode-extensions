@@ -23,7 +23,7 @@ use fg_core::models::{
     CardBlackboard, Oid, PatchHunkChoice, PatchPlan, RebaseAction, RebaseItem, RebasePlan,
     SymbolClaim,
 };
-use fg_transport::remote::{LoopbackTransport, MockTransport, RemoteRef, RemoteTransport};
+use fg_transport::remote::{LoopbackTransport, RemoteTransport};
 
 /// Author identity of every commit created by the test fixtures.
 const AUTHOR_NAME: &str = "Alice Author";
@@ -189,12 +189,64 @@ fn seed_branching_history(label: &str) -> SeedRepo {
     }
 }
 
-/// Writes a todo-format plan file inside the git directory and returns its relative name.
-///
-/// The plan lives under .git so it never appears as an untracked worktree file and cannot weaken
-/// the cleanliness assertions that the CLI tests rely on.
+/// Runs the built taxis binary inside a repository and returns trimmed stdout.
+fn taxis_stdout(repo: &Path, args: &[&str]) -> String {
+    let output = run_taxis_with_env(repo, args, &[]);
+    assert!(
+        output.status.success(),
+        "taxis {:?} failed: {}{}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string()
+}
+
+fn taxis_commit_header_line(repo: &Path, commit: &str, prefix: &str) -> String {
+    let payload = taxis_stdout(repo, &["cat-file", "commit", commit]);
+    payload
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Converts a Git-seeded branching history into a pure native `.taxis` clone on `feature`.
+fn seed_taxis_branching_history(label: &str) -> SeedRepo {
+    let git_seed = seed_branching_history(&format!("{label}_src"));
+    let taxis_repo = scratch_repo(label);
+    let _ = fs::remove_dir_all(&taxis_repo);
+    let cloned = run_taxis_with_env(
+        &git_seed.repo,
+        &[
+            "clone",
+            git_seed.repo.to_str().expect("utf8 git_seed"),
+            taxis_repo.to_str().expect("utf8 taxis_repo"),
+        ],
+        &[],
+    );
+    assert!(
+        cloned.status.success(),
+        "taxis clone failed: {}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    let _ = taxis_stdout(&taxis_repo, &["branch", "main", &git_seed.upstream_tip]);
+    let _ = fs::remove_dir_all(&git_seed.repo);
+    SeedRepo {
+        repo: taxis_repo,
+        upstream_tip: git_seed.upstream_tip,
+        feature_tip: git_seed.feature_tip,
+        first_feature: git_seed.first_feature,
+        second_feature: git_seed.second_feature,
+        feature_tip_author_line: git_seed.feature_tip_author_line,
+    }
+}
+
+/// Writes a todo-format plan file inside `.taxis/` and returns its relative name.
 fn write_plan(seed: &SeedRepo, name: &str, lines: &str) -> String {
-    let relative = format!(".git/{name}");
+    let relative = format!(".taxis/{name}");
     fs::write(seed.repo.join(&relative), lines).expect("write rebase plan");
     relative
 }
@@ -463,37 +515,11 @@ fn test_intent_blackboard_v2_ast_symbol_leases() {
 }
 
 #[test]
-fn test_remote_transport_mock_and_loopback() {
+fn test_remote_transport_loopback_cas() {
     let commit1 = Oid::from_bytes([10u8; 20]);
     let commit2 = Oid::from_bytes([20u8; 20]);
 
-    // 1. MockTransport
-    let mut mock = MockTransport::new("mock://origin")
-        .with_refs(vec![RemoteRef {
-            name: "refs/heads/main".into(),
-            target: commit1,
-        }])
-        .with_fetch_payload(b"PACK_DUMMY_PAYLOAD".to_vec());
-
-    assert_eq!(mock.url(), "mock://origin");
-    let refs = mock.list_refs().expect("List mock refs");
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].name, "refs/heads/main");
-
-    let push_res = mock
-        .push(
-            &[("refs/heads/feature".into(), commit2, None)],
-            Some(b"PACK_DATA"),
-        )
-        .expect("Push to mock");
-    assert_eq!(push_res.len(), 1);
-    assert!(push_res[0].1.is_ok());
-    assert_eq!(mock.recorded_pushes.len(), 1);
-
-    let fetch_bytes = mock.fetch(&[commit1], &[]).expect("Fetch from mock");
-    assert_eq!(fetch_bytes, b"PACK_DUMMY_PAYLOAD");
-
-    // 2. LoopbackTransport with atomic CAS validation
+    // LoopbackTransport with atomic CAS validation
     let mut loopback = LoopbackTransport::new("loopback://peer");
     loopback.set_ref("refs/heads/main", commit1);
 
@@ -535,10 +561,10 @@ fn test_first_squash_or_fixup_rejected_before_any_repository_change() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let seed = seed_branching_history("reject_first_squash");
-    let before_head = git_stdout(&seed.repo, &["rev-parse", "HEAD"]);
+    let seed = seed_taxis_branching_history("reject_first_squash");
+    let before_head = taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]);
     assert_eq!(before_head, seed.feature_tip);
-    let before_status = git_stdout(&seed.repo, &["status", "--porcelain"]);
+    let before_status = taxis_stdout(&seed.repo, &["status", "--porcelain"]);
     assert!(before_status.is_empty());
 
     let squash_plan = write_plan(
@@ -565,12 +591,19 @@ fn test_first_squash_or_fixup_rejected_before_any_repository_change() {
     );
 
     // Zero repository change: no tip movement, no state directory, no ORIG_HEAD, clean worktree.
-    assert_eq!(git_stdout(&seed.repo, &["rev-parse", "HEAD"]), before_head);
-    assert_eq!(git_stdout(&seed.repo, &["status", "--porcelain"]), "");
-    assert!(!seed.repo.join(".git").join("ORIG_HEAD").exists());
-    assert!(!seed.repo.join(".git").join("rebase-merge").exists());
     assert_eq!(
-        git_stdout(&seed.repo, &["rev-parse", "feature"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),
+        before_head
+    );
+    assert_eq!(taxis_stdout(&seed.repo, &["status", "--porcelain"]), "");
+    assert!(
+        !run_taxis_with_env(&seed.repo, &["rev-parse", "ORIG_HEAD"], &[])
+            .status
+            .success()
+    );
+    assert!(!seed.repo.join(".taxis").join("rebase-merge").exists());
+    assert_eq!(
+        taxis_stdout(&seed.repo, &["rev-parse", "feature"]),
         before_head
     );
 
@@ -596,9 +629,12 @@ fn test_first_squash_or_fixup_rejected_before_any_repository_change() {
         stderr_fixup.contains("cannot 'fixup' without a previous commit"),
         "unexpected stderr: {stderr_fixup}"
     );
-    assert_eq!(git_stdout(&seed.repo, &["rev-parse", "HEAD"]), before_head);
-    assert_eq!(git_stdout(&seed.repo, &["status", "--porcelain"]), "");
-    assert!(!seed.repo.join(".git").join("rebase-merge").exists());
+    assert_eq!(
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),
+        before_head
+    );
+    assert_eq!(taxis_stdout(&seed.repo, &["status", "--porcelain"]), "");
+    assert!(!seed.repo.join(".taxis").join("rebase-merge").exists());
 }
 
 #[test]
@@ -607,7 +643,7 @@ fn test_edit_stop_then_continue_matches_system_git() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let seed = seed_branching_history("edit_continue");
+    let seed = seed_taxis_branching_history("edit_continue");
     let baseline = seed_branching_history("edit_continue_baseline");
     let committer = committer_identity(1_700_000_500);
     let plan_name = write_plan(
@@ -637,54 +673,55 @@ fn test_edit_stop_then_continue_matches_system_git() {
     assert!(stop_stdout.contains("Stopped at"), "stdout: {stop_stdout}");
     assert!(stop_stdout.contains("taxis rebase --continue"));
 
-    let state_dir = seed.repo.join(".git").join("rebase-merge");
+    let state_dir = seed.repo.join(".taxis").join("rebase-merge");
     assert!(
-        state_dir.is_dir(),
-        "rebase state directory must be persisted"
+        !state_dir.exists(),
+        "TAXC native repo must not create loose .taxis/rebase-merge directory"
     );
-    let stopped_head = git_stdout(&seed.repo, &["rev-parse", "HEAD"]);
+    assert!(!seed.repo.join(".taxis").join("REBASE_HEAD").exists());
+    let wkfl_stopped =
+        fractal_git::native::RepoDocument::load_wkfl_section(&seed.repo.join(".taxis/repo.txc"))
+            .expect("load WKFL on rebase edit stop");
+    let state_json: serde_json::Value = serde_json::from_slice(
+        wkfl_stopped
+            .rebase_state
+            .as_deref()
+            .expect("WKFL rebase_state must be populated"),
+    )
+    .expect("parse WKFL rebase_state JSON");
+    let stopped_head = taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]);
     assert_ne!(stopped_head, seed.first_feature);
     assert_eq!(
-        git_stdout(&seed.repo, &["rev-parse", "HEAD^"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD^"]),
         seed.upstream_tip
     );
     assert_eq!(
-        commit_header_line(&seed.repo, &stopped_head, "author "),
-        commit_header_line(&seed.repo, &seed.first_feature, "author ")
+        taxis_commit_header_line(&seed.repo, &stopped_head, "author "),
+        taxis_commit_header_line(&seed.repo, &seed.first_feature, "author ")
     );
     assert_eq!(
-        git_stdout(&seed.repo, &["show", "-s", "--format=%s", "HEAD"]),
+        taxis_stdout(&seed.repo, &["log", "-1", "--format=%s", "HEAD"]),
         SUBJECT_FIRST
     );
+    assert_eq!(state_json["head_name"].as_str(), Some("feature"));
     assert_eq!(
-        fs::read_to_string(state_dir.join("head-name"))
-            .expect("read head-name")
-            .trim(),
-        "refs/heads/feature"
+        state_json["orig_head"].as_str(),
+        Some(seed.feature_tip.as_str())
     );
     assert_eq!(
-        fs::read_to_string(state_dir.join("orig-head"))
-            .expect("read orig-head")
-            .trim(),
-        seed.feature_tip
+        state_json["upstream"].as_str(),
+        Some(seed.upstream_tip.as_str())
     );
     assert_eq!(
-        fs::read_to_string(state_dir.join("onto"))
-            .expect("read onto")
-            .trim(),
-        seed.upstream_tip
+        state_json["stopped_sha"].as_str(),
+        Some(stopped_head.as_str())
     );
-    let todo = fs::read_to_string(state_dir.join("git-rebase-todo")).expect("read todo");
-    // Git writes todo instructions with seven-character abbreviations.
-    assert!(todo.contains(&format!("pick {}", &seed.second_feature[..7])));
-    let done = fs::read_to_string(state_dir.join("done")).expect("read done");
-    assert!(done.contains(&format!("edit {}", &seed.first_feature[..7])));
-    assert_eq!(
-        fs::read_to_string(state_dir.join("stopped-sha"))
-            .expect("read stopped-sha")
-            .trim(),
-        stopped_head
-    );
+    assert!(state_json["remaining"].as_array().is_some_and(|items| items
+        .iter()
+        .any(|item| item["commit"].as_str() == Some(seed.second_feature.as_str()))));
+    assert!(state_json["done"].as_array().is_some_and(|items| items
+        .iter()
+        .any(|item| item["commit"].as_str() == Some(seed.first_feature.as_str()))));
 
     // Continue in a fresh process: the remaining pick must be replayed onto the stopped tip.
     let resumed = run_taxis_with_env(&seed.repo, &["rebase", "--continue"], &committer);
@@ -696,29 +733,34 @@ fn test_edit_stop_then_continue_matches_system_git() {
     );
     assert!(String::from_utf8_lossy(&resumed.stdout).contains("Successfully rebased"));
     assert!(!state_dir.exists());
-    assert_eq!(git_stdout(&seed.repo, &["status", "--porcelain"]), "");
+    let wkfl_after_continue =
+        fractal_git::native::RepoDocument::load_wkfl_section(&seed.repo.join(".taxis/repo.txc"))
+            .expect("load WKFL after rebase continue");
+    assert!(wkfl_after_continue.rebase_state.is_none());
+    assert!(wkfl_after_continue.rebase_head.is_none());
+    assert_eq!(taxis_stdout(&seed.repo, &["status", "--porcelain"]), "");
 
     // Reference baseline: system git performs the same rebase (no edit stop) under the same committer identity.
     run_git_success(&baseline.repo, &["rebase", "main"], &committer);
     assert_eq!(
-        git_stdout(&seed.repo, &["rev-parse", "HEAD"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),
         git_stdout(&baseline.repo, &["rev-parse", "HEAD"])
     );
     assert_eq!(
-        git_stdout(&seed.repo, &["rev-parse", "HEAD^"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD^"]),
         git_stdout(&baseline.repo, &["rev-parse", "HEAD^"])
     );
     let log_format = "--format=%H|%T|%P|%an|%ae|%at|%cn|%ce|%ct|%s";
     assert_eq!(
-        git_stdout(&seed.repo, &["log", "-2", log_format]),
+        taxis_stdout(&seed.repo, &["log", "-2", log_format]),
         git_stdout(&baseline.repo, &["log", "-2", log_format])
     );
     assert_eq!(
-        git_stdout(&seed.repo, &["cat-file", "commit", "HEAD"]),
+        taxis_stdout(&seed.repo, &["cat-file", "commit", "HEAD"]),
         git_stdout(&baseline.repo, &["cat-file", "commit", "HEAD"])
     );
     assert_eq!(
-        commit_header_line(&seed.repo, "HEAD", "author "),
+        taxis_commit_header_line(&seed.repo, "HEAD", "author "),
         commit_header_line(&baseline.repo, &baseline.feature_tip, "author ")
     );
 }
@@ -729,7 +771,7 @@ fn test_exec_failure_then_abort_restores_original_tip() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let seed = seed_branching_history("exec_abort");
+    let seed = seed_taxis_branching_history("exec_abort");
     let committer = committer_identity(1_700_000_500);
     let failing_command = if cfg!(windows) { "exit /b 3" } else { "exit 3" };
     let plan_name = write_plan(
@@ -755,10 +797,15 @@ fn test_exec_failure_then_abort_restores_original_tip() {
     assert!(stderr.contains("Execution failed"), "stderr: {stderr}");
     assert!(stderr.contains("taxis rebase --continue"));
     assert!(stderr.contains("taxis rebase --abort"));
-    assert!(seed.repo.join(".git").join("rebase-merge").is_dir());
+    assert!(!seed.repo.join(".taxis").join("rebase-merge").exists());
+    assert!(!seed.repo.join(".taxis").join("REBASE_HEAD").exists());
+    let wkfl_exec =
+        fractal_git::native::RepoDocument::load_wkfl_section(&seed.repo.join(".taxis/repo.txc"))
+            .expect("load WKFL on exec failure");
+    assert!(wkfl_exec.rebase_state.is_some());
     // The pick before the failing exec was already applied, so the tip moved.
     assert_ne!(
-        git_stdout(&seed.repo, &["rev-parse", "HEAD"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),
         seed.feature_tip
     );
 
@@ -773,15 +820,15 @@ fn test_exec_failure_then_abort_restores_original_tip() {
 
     // Full restoration: tip, branch, worktree, index, and no residual state.
     assert_eq!(
-        git_stdout(&seed.repo, &["rev-parse", "HEAD"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),
         seed.feature_tip
     );
     assert_eq!(
-        git_stdout(&seed.repo, &["rev-parse", "feature"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "feature"]),
         seed.feature_tip
     );
-    assert_eq!(git_stdout(&seed.repo, &["status", "--porcelain"]), "");
-    assert!(!seed.repo.join(".git").join("rebase-merge").exists());
+    assert_eq!(taxis_stdout(&seed.repo, &["status", "--porcelain"]), "");
+    assert!(!seed.repo.join(".taxis").join("rebase-merge").exists());
     assert_eq!(
         fs::read_to_string(seed.repo.join("b.txt")).expect("read b.txt"),
         "bravo\n"
@@ -791,9 +838,7 @@ fn test_exec_failure_then_abort_restores_original_tip() {
         "charlie\n"
     );
     assert_eq!(
-        fs::read_to_string(seed.repo.join(".git").join("ORIG_HEAD"))
-            .expect("read ORIG_HEAD")
-            .trim(),
+        taxis_stdout(&seed.repo, &["rev-parse", "ORIG_HEAD"]),
         seed.feature_tip
     );
 }
@@ -804,7 +849,7 @@ fn test_committer_identity_from_environment_matches_system_git() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let seed = seed_branching_history("committer_env");
+    let seed = seed_taxis_branching_history("committer_env");
     let baseline = seed_branching_history("committer_env_baseline");
     // A non-UTC zone proves the offset is carried through instead of being normalized to +0000.
     let committer = vec![
@@ -820,15 +865,15 @@ fn test_committer_identity_from_environment_matches_system_git() {
         String::from_utf8_lossy(&rebased.stdout),
         String::from_utf8_lossy(&rebased.stderr)
     );
-    let head = git_stdout(&seed.repo, &["rev-parse", "HEAD"]);
-    let committer_line = commit_header_line(&seed.repo, &head, "committer ");
+    let head = taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]);
+    let committer_line = taxis_commit_header_line(&seed.repo, &head, "committer ");
     assert_eq!(
         committer_line,
         "committer Release Bot <release@example.com> 1700000900 +0530"
     );
     // Author provenance is preserved verbatim, including the original author time and zone.
     assert_eq!(
-        commit_header_line(&seed.repo, &head, "author "),
+        taxis_commit_header_line(&seed.repo, &head, "author "),
         seed.feature_tip_author_line
     );
 
@@ -836,7 +881,7 @@ fn test_committer_identity_from_environment_matches_system_git() {
     run_git_success(&baseline.repo, &["rebase", "main"], &committer);
     assert_eq!(head, git_stdout(&baseline.repo, &["rev-parse", "HEAD"]));
     assert_eq!(
-        git_stdout(&seed.repo, &["rev-parse", "HEAD^"]),
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD^"]),
         git_stdout(&baseline.repo, &["rev-parse", "HEAD^"])
     );
 }

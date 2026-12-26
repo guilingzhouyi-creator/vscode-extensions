@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/matter_disposal/disposal_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/matter_disposal.json | 信号: EventBus 领域广播
-# 职责说明: 执行物品销毁、从背包扣除并将生成的炉渣与魔素尘埃按产量逐件回流进背包 （物质守恒：产物实例数 == yield_count == 统计记账数；已穿戴物品销毁时与 loadout 侧联动清槽，杜绝双簿记悬挂引用）
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/matter_disposal.json | 信号: EventBus 领域广播
+# 职责说明: 执行物品销毁、从背包扣除并将生成的炉渣与魔素尘埃按产量逐件回流进背包 （物质守恒：产物实例数 == yield_count == 统计记账数；已穿戴物品销毁时与 loadout
+# 侧联动清槽，杜绝双簿记悬挂引用）
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -64,7 +66,7 @@ static func process_item_disposal(
 		products.append(dust_item)
 
 	# 2. 移除输入物品（背包或穿戴槽；穿戴销毁联动 loadout 清槽）
-	#    快照面 = INVENTORY ∪ LOADOUT（M5：穿戴销毁失败须对称回滚，双簿记引用同源）
+	#    同时保存 INVENTORY 与 LOADOUT 快照：穿戴销毁失败时对称回滚以维持引用同源
 	var inventory_snapshot := inventory.snapshot()
 	var loadout_snapshot: Dictionary = loadout.snapshot_slots() if loadout != null else {}
 	var remove_outcome := inventory.remove_owned_item(target_item)
@@ -79,7 +81,7 @@ static func process_item_disposal(
 	for product in products:
 		if not inventory.add_item(product):
 			inventory.restore(inventory_snapshot)
-			# M5：先重建背包（原装备实例随 equipped_payloads 复原），再按 uid 回挂 loadout 槽位
+			# 先重建背包使装备实例随 equipped_payloads 复原，再按 uid 重新挂载 loadout 槽位引用
 			if loadout != null and not loadout_snapshot.is_empty():
 				loadout.restore_slots(loadout_snapshot, inventory)
 			return {
@@ -111,5 +113,6 @@ static func process_item_disposal(
 # 配置读取
 # ==============================================================================
 
+## 读取物质销毁领域本地化提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("matter_disposal", key)

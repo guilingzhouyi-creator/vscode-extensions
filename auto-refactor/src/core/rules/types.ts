@@ -137,7 +137,7 @@ export const RULE_FAMILY_RUST_MODERN = 'RSM';
 /** Canonical rule-family prefix for GDScript modernization rules. */
 export const RULE_FAMILY_GDSCRIPT_MODERN = 'GDM';
 /** Canonical rule-family prefix for backward-compatible legacy rules. */
-export const RULE_FAMILY_LEGACY = 'LEGACY';
+const RULE_FAMILY_LEGACY = 'LEGACY';
 /** Canonical rule-family prefix for numeric precision and calculation governance rules. */
 export const RULE_FAMILY_NUMERIC = 'NUM';
 
@@ -190,7 +190,14 @@ export interface RuleDefinition {
     remediation: string;
     /** Documentation section anchor identifier for the rule. */
     docsAnchor: string;
+    /** Whether a built-in automated codemod transform exists for this rule. */
+    readonly fixable?: boolean;
+    /** Built-in codemod transform identifier associated with this rule, if fixable. */
+    readonly codemodId?: string;
 }
+
+/** Alias preserving RuleDescriptor terminology for registry consumers. */
+export type RuleDescriptor = RuleDefinition;
 
 /** Language scope used by rules that are not language-specific. */
 export const ALL_LANGUAGES: readonly string[] = ['all'];

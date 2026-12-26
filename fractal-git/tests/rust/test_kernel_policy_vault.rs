@@ -85,7 +85,11 @@ fn policy_vault_binary_encryption_deletion_recovery_and_authority_gates() {
         "policy show with authority failed: {}",
         String::from_utf8_lossy(&show_ok.stderr)
     );
-    assert!(String::from_utf8_lossy(&show_ok.stdout).contains("fractal-git"));
+    let show_stdout = String::from_utf8_lossy(&show_ok.stdout);
+    assert!(
+        show_stdout.contains("branch_floor") && show_stdout.contains("strict"),
+        "unexpected policy show output: {show_stdout}"
+    );
 
     let add_cell = run_taxis_with_auth(
         repo,

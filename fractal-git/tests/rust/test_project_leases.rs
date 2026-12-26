@@ -382,8 +382,8 @@ fn test_disk_blackboard_store_write_guard() {
         .unwrap();
     assert_eq!(outside, None);
 
-    // 5. Same cell is permitted
-    let same_cell = store
+    // 5. Distinct peer agent in the same cell is blocked by agent-a's exclusive lease
+    let same_cell_other_agent = store
         .assert_write_permitted(
             "src/core/parser.rs",
             Some("agent-peer"),
@@ -391,7 +391,40 @@ fn test_disk_blackboard_store_write_guard() {
             now_ms,
         )
         .unwrap();
-    assert_eq!(same_cell, None);
+    assert!(
+        same_cell_other_agent.is_some(),
+        "distinct subagent in same cell must not bypass agent-a's lease"
+    );
+    assert_eq!(same_cell_other_agent.unwrap().conflicting_agent, "agent-a");
+
+    // 5b. Normalized path equivalence & bidirectional scope containment (parent dir / wildcard)
+    let normalized_hit = store
+        .assert_write_permitted(
+            "./src\\core\\parser.rs",
+            Some("agent-peer"),
+            Some("cell-a"),
+            now_ms,
+        )
+        .unwrap();
+    assert!(normalized_hit.is_some());
+
+    let parent_scope_hit = store
+        .assert_write_permitted("src", Some("agent-peer"), Some("cell-b"), now_ms)
+        .unwrap();
+    assert!(
+        parent_scope_hit.is_some(),
+        "parent directory scope must conflict with child lease"
+    );
+
+    let batch_hit = store
+        .check_paths(
+            &["docs/readme.md", "src/core/parser.rs"],
+            Some("agent-peer"),
+            Some("cell-b"),
+            now_ms,
+        )
+        .unwrap();
+    assert!(batch_hit.is_some());
 
     // 6. Same agent is permitted
     let same_agent = store

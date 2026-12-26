@@ -27,15 +27,19 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if (-not $env:CARGO_TARGET_DIR) {
-    $env:CARGO_TARGET_DIR = Join-Path ([System.IO.Path]::GetTempPath()) "taxis-cargo-target"
-}
-
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $ScriptDir)
+$RepoRoot = Split-Path -Parent $ProjectRoot
 $ManifestPath = Join-Path $ProjectRoot "Cargo.toml"
 
-$taxisArgs = @("run", "--release", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "--level", "4")
+$gateRuntime = Join-Path $RepoRoot "scripts/ps1/lib/gate-runtime.ps1"
+if (-not (Test-Path -LiteralPath $gateRuntime -PathType Leaf)) {
+    throw "gate-runtime.ps1 missing: $gateRuntime"
+}
+. $gateRuntime
+
+$cargoCmd = Resolve-GateCargoCommand -Required
+$taxisArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench", "--level", "4")
 
 if ($Workload) {
     $taxisArgs += @("--workload", $Workload)
@@ -53,5 +57,11 @@ if ($Json) {
     $taxisArgs += @("--json")
 }
 
-& cargo @taxisArgs
-exit $LASTEXITCODE
+Push-Location $ProjectRoot
+try {
+    & $cargoCmd @taxisArgs
+    $benchExitCode = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
+exit $benchExitCode

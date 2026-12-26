@@ -2,9 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/lifecycle/game_lifecycle_manager.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/lifecycle.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore
+#   配置: config/domains/lifecycle.json | 信号: EventBus 领域广播
 # 职责说明: 维护引擎生命周期状态机权威单例、执行单向跃迁守卫与统一 EventBus 广播
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## GameLifecycleManager：Domain Service / State Orchestrator
@@ -46,8 +47,13 @@ func is_stopped() -> bool:
 	return _current_phase == GameLifecycleModel.LifecyclePhase.STOPPED
 
 ## 推进状态跃迁（写权限内部收敛，Inv-EX-1 / Inv-EX-2）
-func transition_to(target_phase: int) -> bool:
-	if not _is_valid_transition(_current_phase, target_phase):
+func transition_to(target_phase: int, should_restore_before_commit: bool = false) -> bool:
+	var is_precommit_restore := should_restore_before_commit \
+		and _current_phase == GameLifecycleModel.LifecyclePhase.STOPPING \
+		and (target_phase == GameLifecycleModel.LifecyclePhase.RUNNING \
+			or target_phase == GameLifecycleModel.LifecyclePhase.PAUSED \
+			or target_phase == GameLifecycleModel.LifecyclePhase.UNINITIALIZED)
+	if not is_precommit_restore and not _is_valid_transition(_current_phase, target_phase):
 		var previous_name := GameLifecycleModel.get_phase_name(_current_phase)
 		var target_name := GameLifecycleModel.get_phase_name(target_phase)
 		EventBusCore.get_instance().emit_log("warn", TemplateFormatter.format("Illegal lifecycle phase transition intercepted: {previous} -> {target}.", {"previous": previous_name, "target": target_name}))

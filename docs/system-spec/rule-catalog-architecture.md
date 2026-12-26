@@ -51,14 +51,14 @@ flowchart LR
 
 ### 4.1 Single-Source Rule Distribution Matrix
 
-`scripts/common/rule-catalog.json` governs <!-- METRICS:BEGIN rule-total -->**536 条规则**<!-- METRICS:END rule-total --> across five controlled scopes:
+`scripts/common/rule-catalog.json` governs <!-- METRICS:BEGIN rule-total -->**549 条规则**<!-- METRICS:END rule-total --> across five controlled scopes:
 
 | Scope | Source Location | Rule Count | Primary Governance Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`auto-refactor`** | `auto-refactor/src/core/rules/registry.ts` | <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor --> | 32-expert Sparse MoE static analysis, AST slice guards, 10D scoring, 5-language modernization |
 | **`workspace-timing`** | `workspace-timing/scripts/src/review/` | <!-- METRICS:BEGIN rule-workspace-timing -->**49 条规则**<!-- METRICS:END rule-workspace-timing --> | VS Code extension 5-layer decoupling, RingBuffer+Journal crash recovery, bilingual UI & a11y |
-| **`WebGames`** | `scripts/common/rule-sources/webgames-rules.json` | <!-- METRICS:BEGIN rule-webgames -->**50 条规则**<!-- METRICS:END rule-webgames --> | Kalar `GameConfig` SSOT, unidirectional `apply_snapshot` views, object-pool zero loop allocation |
-| **`fractal-git`** | `fractal-git/crates/fg-gate/` | <!-- METRICS:BEGIN rule-fractal-git -->**37 条规则**<!-- METRICS:END rule-fractal-git --> | 10-crate kernel boundaries, lock-free CAS, zero panic, `// SAFETY:` invariants & poset integrity |
+| **`WebGames`** | `scripts/common/rule-sources/webgames-rules.json` | <!-- METRICS:BEGIN rule-webgames -->**54 条规则**<!-- METRICS:END rule-webgames --> | Kalar `GameConfig` SSOT, unidirectional `apply_snapshot` views, object-pool zero loop allocation |
+| **`fractal-git`** | `fractal-git/crates/fg-gate/` | <!-- METRICS:BEGIN rule-fractal-git -->**46 条规则**<!-- METRICS:END rule-fractal-git --> | 10-crate kernel boundaries, lock-free CAS, zero panic, `// SAFETY:` invariants & poset integrity |
 | **`global-tooling`** | `scripts/common/rule-sources/global-rules.json` | <!-- METRICS:BEGIN rule-global-tooling -->**23 条规则**<!-- METRICS:END rule-global-tooling --> | 8D physical hygiene, cross-platform script isomorphism, destructive-op taint guards, commit gates |
 
 ### 4.2 Bidirectional Closure Verification

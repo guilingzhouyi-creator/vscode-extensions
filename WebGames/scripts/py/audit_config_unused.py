@@ -47,7 +47,9 @@ GETTER_RE = re.compile(
     r"GameConfig\.(?:get_int|get_float|get_string|get_bool|get_dict|get_array|get_table|get_value)"
     r'\(\s*"([a-zA-Z0-9_.]+)"'
 )
-MSG_RE = re.compile(r'GameConfig\.msg\(\s*"([a-z0-9_]+)"')
+TABLE_CONST_RE = re.compile(r"\bGameConfigTables\.([A-Z0-9_]+)\b")
+TABLES_CONTRACT_PATH = ROOT / "backend" / "contracts" / "constants" / "game_config_tables.gd"
+MSG_RE = re.compile(r'GameConfig\.msg(?:_fmt)?\(\s*"([a-z0-9_]+)"')
 NARRATIVE_RE = re.compile(
     r'(?:render_narrative|emit_narrative_by_key)\(\s*"([a-z0-9_]+)/'
 )
@@ -147,16 +149,34 @@ def collect_tables() -> list[tuple[str, str]]:
     return out
 
 
+def _load_table_const_map() -> dict[str, str]:
+    """解析 GameConfigTables 常量符号表，避免表名常量化后被误判为死配置。"""
+    mapping: dict[str, str] = {}
+    if not TABLES_CONTRACT_PATH.is_file():
+        return mapping
+    for line in TABLES_CONTRACT_PATH.read_text(encoding="utf-8").splitlines():
+        m = re.match(r'^const\s+([A-Z0-9_]+)\s*:\s*String\s*=\s*"([^"]+)"', line.strip())
+        if m:
+            mapping[m.group(1)] = m.group(2)
+    return mapping
+
+
 def _scan_single_gd_file(
-    f: Path, referenced: set[str], dynamic: set[str], weak: set[str]
+    f: Path, referenced: set[str], dynamic: set[str], weak: set[str], table_consts: dict[str, str]
 ) -> None:
     """提取单个 GDScript 中的配置引用标记。"""
+    if f.resolve() == TABLES_CONTRACT_PATH.resolve():
+        return
     try:
         text = f.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
         return
     for m in GETTER_RE.finditer(text):
         referenced.add(m.group(1))
+    for mc in TABLE_CONST_RE.finditer(text):
+        resolved = table_consts.get(mc.group(1), "")
+        if resolved:
+            referenced.add(resolved)
     for m in MSG_RE.finditer(text):
         referenced.add("narratives." + m.group(1))
     for m in NARRATIVE_RE.finditer(text):
@@ -172,9 +192,10 @@ def _collect_gd_references() -> tuple[set[str], set[str], set[str]]:
     referenced: set[str] = set()
     dynamic_narratives: set[str] = set()
     weak: set[str] = set()
+    table_consts = _load_table_const_map()
     for search_dir in (BACKEND_DIR, FRONTEND_DIR):
         for f in search_dir.rglob("*.gd"):
-            _scan_single_gd_file(f, referenced, dynamic_narratives, weak)
+            _scan_single_gd_file(f, referenced, dynamic_narratives, weak, table_consts)
     return referenced, dynamic_narratives, weak
 
 

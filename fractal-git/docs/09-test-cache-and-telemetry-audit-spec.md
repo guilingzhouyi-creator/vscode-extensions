@@ -1,186 +1,106 @@
-# 09. 专属测试与编译缓存区、内核验证器与密码学防篡改独立遥测审计规约
+# 09. 隔离工作区、内核静态检查与遥测审计规约
 
-> **所属模块**：`fractal-git/docs/`  
-> **核心议题**：系统阐述 Taxis 双自动化专属提交区域的权威架构规约——涵盖 Direct-Bypass 独占测试与编译缓存直通空间、Taxis 内核代码验证器（TKCV，对标 Linux eBPF Verifier）、实时隐藏探针微变异击杀率验证引擎（IKCE）、贝叶斯动态信用流控总督、以及密码学防篡改遥测审计账本（`refs/fractal/telemetry/*`）与分层历史归约台账。  
-> **关联 Crate**：`fg-core`, `fg-pools`, `fg-topology`, `fg-gate`, `fg-storage`, `fg-native`  
+> **所属模块**：`fractal-git/docs/`
+> **核心议题**：客观说明 Taxis 的受限工作树隔离、静态检查器（TKCV）、静态变异诊断与实测适配器契约（IKCE）、贝叶斯信用与检疫区（`.taxis/quarantine/`），以及紧凑遥测审计链（`refs/fractal/telemetry/*`）与 v1 权威质量回执（`quality-evidence.md`）的边界划分。
+> **关联 Crate**：`fg-core`, `fg-pools`, `fg-topology`, `fg-gate`, `fg-storage`, `fg-native`
 > **SSOT 契约**：`FGT-COR-001`, `FGT-STO-001`, `FGT-GAT-001`, `FGT-TOP-001`, `FGT-LCK-001`, `FGT-PRF-001`, `FGT-VRF-001`, `FGT-POL-001`, `FGT-TRN-001`
 
 ---
 
-## 一、 架构第一性原理与核心矛盾消解
+## 一、 架构动机与职责边界
 
-在多智能体（Multi-Agent）高频并发试错与自治进化的版本控制系统中，传统 Git 单一工作区模型暴露出三大根本性物理与机制冲突：
-
-```mermaid
-flowchart TD
-    subgraph CONFLICTS ["传统 Git 面临的三大架构冲突"]
-        C1["冲突 1：测试与编译瞬态资产<br/>与 Git ODB 永久体积膨胀的矛盾"]
-        C2["冲突 2：审查历史客观连续留痕<br/>与代码提交树零噪音污染的矛盾"]
-        C3["冲突 3：公开门禁规则的透视透明<br/>与大模型 Goodhart 指标刷分的矛盾"]
-    end
-
-    subgraph TAXIS_SOLUTIONS ["Taxis 双专属提交区域与内嵌验证架构"]
-        S1["【区域一：Direct-Bypass 独占空间】<br/>物理 SSD 直通原生 I/O，完全绕过 LayerVFS，&lt;20ms 槽位回收"]
-        S2["【区域二：密码学独立遥测链】<br/>refs/fractal/telemetry/* 遥测分支，单调只增，单条 NDJSON &lt; 350B"]
-        S3["【内核双引擎：TKCV + IKCE】<br/>Linux eBPF 级形式化推导 + 内存隐藏变异盲测评估 + 贝叶斯动态信用"]
-    end
-
-    C1 --> S1
-    C2 --> S2
-    C3 --> S3
-```
-
-1. **瞬态资产与 Git 树纯净的物理冲突**：编译中间产物（`.tsbuildinfo`、Rust `target/`）、快照测试黄金文件（Snapshot Fixtures）若被提交进 Git 树，将导致对象数据库（ODB）以数 GB 规模永久膨胀，引发网络拉取与差分树计算严重卡顿；若仅采用 `.gitignore`，不同智能体并发争夺同一物理目录，必然产生时间戳混淆与文件锁死锁；
-2. **审计连续性与代码 DAG 零噪音的冲突**：智能体的代码演化、测试覆盖、变异击杀与技术债消除轨迹必须作为不可磨灭的数据资产存档；但若直接提交至生产代码分支（例如不断在根目录提交 `audit-report.json`），将导致 `git log` 被流水账淹没，且不同智能体的报告文件产生持续并发合并冲突；
-3. **公开门禁的 Goodhart 效应陷阱**：根据 Goodhart 定律（“当指标变成目标，它就不再是好指标”），一旦静态审查与单测覆盖规则完全固定公开，大模型会倾向于生成空断言（`assert!(true)`）、硬编码返回值或虚假重构骗取 100 分。
-
-为此，Taxis 在内核底层划设**两大自动化专属提交区域**，并内嵌 **TKCV 形式化推导验证器** 与 **IKCE 实时隐藏探针微变异击杀率验证引擎**。
+多智能体并发开发场景需要同时处理三类容易混淆的问题：
+1. **工作树范围隔离**：避免多个并发任务相互覆盖文件或污染受保护主干；
+2. **静态规则检查 vs. 实测验证证据**：明确区分毫秒级静态诊断（不执行代码/测试）与真实测试/变异执行结果，杜绝将静态扫描结果伪装为实测覆盖率或变异击杀率；
+3. **诊断历史轨迹 vs. 权威晋级凭证**：将轻量级历史演化遥测（HMAC-SHA1 紧凑 NDJSON）与结构化可信审查回执（RFC 8785 + SM3/HMAC-SM3，见 [`quality-evidence.md`](quality-evidence.md)）严格分层。
 
 ---
 
-## 二、 区域一：Direct-Bypass 独占测试与编译缓存空间
+## 二、 受限工作树隔离与路径安全守卫 (`FGT-POL-001`)
 
-### 2.1 物理 SSD 直通机制 (Native SSD Bypass)
-针对测试数据与编译缓存，绕开虚拟文件系统（LayerVFS）与 Git 内存索引（`InMemoryIndexTree`）的封装抽象，直接开辟宿主物理 SSD 槽位：
+> **事实澄清**：历史架构草案中的 `WorktreePool`、`SandboxPool` 与 `DirectBypassPool` 均已从 `fg-pools` 移除（`fg-pools` 当前包含线程局部字节缓冲池 `PageBufferPool`、字节预算 LRU 缓存 `ByteLruCache`、单环 SIEVE 缓存 `SieveRingCache` 与 16 分片抗扫描缓存 `ShardedSieveCache`，详见 [`17-dag-revset-sieve-cache-and-distribution-guide.md`](17-dag-revset-sieve-cache-and-distribution-guide.md)）。
 
-```
-.taxis/worktrees/{slot_id}/
-├── cache/                  # Direct-Bypass 独占增量编译缓存空间
-└── test-store/             # Direct-Bypass 独占大型测试夹具与金样快照空间
-```
-
-- **读写性能**：直接利用宿主操作系统 NVMe SSD 原生读写能力，避免虚拟文件层系统调用代理开销；
-- **槽位物理隔离**：每个并发 SubAgent 或私有 Card 分配独占槽位（`slot_000` $\sim$ `slot_063`），槽位间严格无交集，避免并发竞争；
-- **提交树隔离**：两个目录在文件系统层面被划定于提交索引之外，不纳入提交索引与对象库存储。
-
-### 2.2 `<20ms` 物理回收与安全防误删污点追踪 (`FGT-POL-001`)
-在工作树生命周期完结（SubAgent 合入父级工作树或评估未采纳废弃）时，宿主内核调度器接管物理回收：
-- **极速清空**：单槽位清空耗时实测控制在 **$< 20\text{ms}$** 内；
-- **防误删安全断言**：在执行物理递归清理前，必须强制调用 `WorktreePool::assert_safe_scratch_path`：
-  - 阻断系统根目录（POSIX 根路径与 Windows 盘符根）；
-  - 阻断宿主主目录（如用户家目录与个人文档目录）；
-  - 严格限制操作数路径必须显式包含 `.taxis-worktrees` 或 `slot_` 隔离命名空间，防范变量空置或路径逃逸引发的非预期删除。
+当前工作树分配与生命周期管理由 [`worktree.rs`](../src/bin/taxis_cmd/worktree.rs)、[`worktree_lifecycle.rs`](../src/bin/taxis_cmd/worktree_lifecycle.rs) 与 `fg-native` `WKTR` 节实现：
+- **分配、隔离与登记**：通过 `taxis worktree add <rel-path> --mode <virtual|cow|sparse> --scope <prefix>` 创建并登记至 `.taxis/repo.txc` 的 `WKTR` 节，同时在 `<common_dir>/projections/<wt_id>/` 下为其分配独立的 `HEAD`、`index.txi`、`workflow.txw` 与按需 `cache/worktree.txw`（隔离 `merge`/`cherry-pick`/`revert`/`rebase`/`stash` 与热侧车状态），并受 `QuotaGovernor` 并发配额与 `DiskBlackboardStore` 黑板路径租约冲突检查约束；
+- **锁定与只读安全回收**：`taxis worktree lock [--reason ...]` / `unlock` 在 `WKTR` v2 扩展负载持久化锁标记，阻止误删或被 `prune` 清理；`taxis worktree remove [-f]` 借助 `remove_tree_clearing_readonly` 在不跟随符号链接或 NTFS Junction 的前提下清除只读属性并清理工作树目录及 `projections/<wt_id>/`，失效目录可通过 `taxis worktree prune` 回收 `WKTR` 记录（实际耗时取决于文件系统与目录文件规模，不承诺固定 `<20ms` 硬上限）；
+- **路径越界阻断**：目标路径与范围前缀均经 `fg_core::validate_repo_relative_path` 与 `fg_core::safe_join` 校验，拒绝 `..`、绝对路径及 Windows 盘符。
 
 ---
 
-## 三、 区域二：Taxis 内核代码验证器 (TKCV) 与实时盲测引擎 (IKCE)
+## 三、 内核静态检查器 (TKCV) 与变异诊断引擎 (IKCE)
 
-对标 Linux 内核的 eBPF Verifier，Taxis 将质量审查系统直接内嵌于版本控制内核中，在任何代码物化推进之前执行严格的形式化与对抗性检验。
+### 3.1 TKCV：纯内存静态词法与结构启发式检查
+[`../crates/fg-gate/src/verifier/mod.rs`](../crates/fg-gate/src/verifier/mod.rs) 与 [`../crates/fg-gate/src/verifier/lexical.rs`](../crates/fg-gate/src/verifier/lexical.rs) 共同实现**纯内存词法与结构启发式检查器**（并非形式化定理证明器或 Linux eBPF 抽象解释器），当前覆盖 5 类检查项：
 
-### 3.1 TKCV：静态抽象推导与形式化边界证明
-在代码物化进提交树之前，`crates/fg-gate/src/verifier/mod.rs` 启动纯内存 AST 静态分析与控制流图（CFG）推导（全量校验耗时 $<5\text{ms}$）：
-
-| 不变式维度 | 对应 SSOT 规则 | 形式化推导与断言契约 | 违规裁决 |
+| 检查项 | 关联规则 | 实际检测内容 | 默认级别 |
 | :--- | :--- | :--- | :---: |
-| **空间拓扑边界** | `FGT-POL-001` | 严格阻断 `..` 相对路径跨界逃逸与任何绝对路径（盘符/Unix根）；断言变更收敛于指定 Path Jail | **Block** |
-| **循环零瞬态堆分配** | `FGT-PRF-001` | 词法与 CFG 联合扫描，识别 `for` / `while` / `loop` 内出现的 `Vec::new`、`format!`、`String::from`、`.to_string()` 等堆分配模式 | **Block** |
-| **句柄生命周期闭合** | `FGT-POL-001` | 扫描文件句柄、网络监听器与锁分配，断言必须具备显式 `drop()`、RAII 闭包或作用域自动销毁 | **Warn** |
-| **形参收敛与参数对象** | `FGT-TRN-001` | 扫描函数签名形参列表，排除 `self` 后若参数个数 $\ge 4$，断言强制收敛为单一强类型参数对象 | **Block** |
-| **宿主反破坏性删除** | `FGT-STO-001` | 静态阻断代码中向 `fs::remove_dir_all` 传入系统根路径或未清洗动态变量 | **Block** |
+| **空间拓扑边界** | `GUARD-JAIL-001` | 阻断 `..` 相对路径逃逸与绝对路径/盘符；校验 Path Jail 前缀约束 | `Block` |
+| **循环瞬态堆分配模式** | `FGT-PRF-001` | 借助字符串/注释感知的 `LoopBraceState` 追踪 `for`/`while`/`loop`/`.for_each(` 体，拦截瞬态堆分配（豁免 `#[cfg(test)]` 块与 `=> fail_fatal`/`fail_usage`/`reject` 冷分支） | `Block` |
+| **句柄生命周期提示** | `FGT-VRF-001` | 启发式提示句柄释放与作用域闭合 | `Warn` |
+| **函数形参收敛** | `FGT-VRF-001` | 支持跨行 Rust 签名拼接并跳过 `extern` ABI 与 `#[cfg(test)]`，非 `self` 形参 > `3` 时单行触发 `Block`、多行触发 `Warn` | `Block` / `Warn` |
+| **反破坏性删除** | `GUARD-DESTR-001` | 静态阻断 `fs::remove_dir_all` 等原语的根路径或未约束动态路径 | `Block` |
 
-### 3.2 IKCE：实时隐藏探针与微变异击杀率验证
-为防范测试用例退化与规避行为，`crates/fg-gate/src/canary/mod.rs` 引入隐藏探针机制：
-1. **反向内存微变异（Canary Mutation）**：
-   无需将变异代码落盘，在内存中动态合成三类微突变体：
-   - **算子翻转**：`>` $\leftrightarrow$ `<=`, `==` $\leftrightarrow$ `!=`, `<` $\leftrightarrow$ `>=`；
-   - **布尔极性倒转**：`true` $\leftrightarrow$ `false`；
-   - **边界偏移动摇**：`+ 1` $\leftrightarrow$ `- 1`。
-2. **测试穿透击杀断言**：
-   将变异后的代码镜像与智能体提交的单元测试进行交叉校验，断言变异击杀率：
-   $$K = \frac{M_{\text{killed}}}{M_{\text{total}}} \ge 60\%$$
-3. **空断言与违规模式自动识破**：
-   静态识别恒真断言：`assert!(true)`、`assert_eq!(1, 1)`、`assert_eq!(x, x)` 等欺诈模式；若击杀率不足或捕获空断言，判定为无效断言违规。
+此外，[`crates/fg-gate/src/audit_engine/`](../crates/fg-gate/src/audit_engine/)（受 Cargo 特性 `ast-gate` 控制）已硬化为完整静态分析套件：
+- **Oxc JS/TS 解析**（`oxc_ts_experts/`）：覆盖 `.ts/.tsx/.mts/.cts` 及 `.js/.jsx/.mjs/.cjs`（`SourceType::unambiguous()`），识别 `*.execSync` 危险调用（`SEC-VUL-002`）与 `ExportNamed`/`ExportAll` 导入循环（Tarjan SCC）；
+- **Rust `syn` AST**（`rust_expert.rs` / `rust_visitor.rs` / `rust_visit_impl.rs`）：遍历自由函数、`visit_impl_item_fn` 与 `visit_trait_item_fn`，校验逐块邻近 `// SAFETY:`（`has_safety_comment_near`），非测试 `.rs` 解析失败报 `FGT-VRF-001` Error；
+- **密钥与 Shell 污点**：两阶段 `AcMatcher` + 香农熵（`>= 4.2`）密钥扫描（`secrets.rs` / `secrets_rules.rs`，报 `HC-SECRET`）及循环零分配、上限 `TAINT_VISIT_LIMIT = 64` 的有界 Shell 污点传播与 PowerShell 只读变量遮蔽检查（`shell_taint.rs` / `shell_taint_operands.rs`，`GUARD-DESTR-001` / `GUARD-VAR-001`）。
 
-### 3.3 贝叶斯客观信用流控与弹性检疫区 (`.taxis/quarantine/`)
-`crates/fg-gate/src/credit.rs` 采用 Jeffreys Beta 共轭后验分布计算智能体真实客观信用：
+### 3.2 IKCE、外部实测隔离执行与 Ring 1 证据接入
+[`../crates/fg-gate/src/canary/mod.rs`](../crates/fg-gate/src/canary/mod.rs) 提议算子翻转、布尔取反和边界偏移等文本变异候选，并独立诊断 `assert!(true)`、`assert_eq!(1, 1)`、`assert_eq!(x, x)` 等恒真断言。候选数反映可供执行的样本数，只有带样本身份的执行结果可以形成击杀率。
+
+配置了外部 `MutationRunner` 执行适配器时，适配器负责确认基线通过并将样本身份绑定到完成的变异试验。击杀率以实际执行的变异数为分母，现有默认阈值为 60%。缺少执行证据时返回 `unmeasured`，要求执行证据的策略返回 `ReviewUnavailable`。`taxis verify` 生成的静态回执保留门禁结论，质量数值为 `null`，用于提交晋升申请时返回缺少实测证据；若传入 `--exec` 运行外部测试命令，[`verify_exec_job.rs`](../src/bin/taxis_cmd/verify_exec_job.rs) 会将其绑定至 Win32 Job Object（`KILL_ON_JOB_CLOSE`）或 Unix 独立进程组（`pgid`），确保超时或守卫析构时整棵子孙进程树被终止。
+
+此外，Ring 1 分析器（如 `auto-refactor` Praxis）产出的完整 schema-v1 `AnalysisEvidence` 可通过 `taxis audit ingest --evidence <path>` 校验提交 `tree_oid` 并经 `bootstrap_scheduler_telemetry` 延续 `previousEvidenceDigest` 摘要链后签发 HMAC-SM3 权威回执至 `refs/fractal/audit/...`。
+
+### 3.3 贝叶斯信用评估与检疫隔离区 (`.taxis/quarantine/`)
+[`../crates/fg-gate/src/credit.rs`](../crates/fg-gate/src/credit.rs) 采用 Jeffreys $\text{Beta}(0.5, 0.5)$ 共轭后验计算统计信用：
 
 $$\hat{\mu} = \frac{\alpha_0 + s}{\alpha_0 + \beta_0 + n}, \quad \alpha_0 = 0.5, \;\beta_0 = 0.5$$
 
-- **阻断违规并隔离**：一旦触发规避违规或后验均值低于阈值（$0.65$），立即触发 `BLOCK_GAMING_DETECTED` 熔断；
-- **现场保留零丢失**：拒绝代码合入代码树，但完整保留未采纳变更。通过 `assert_credit_or_quarantine` 将未批准代码打包为原子 Patch 存放至 `.taxis/quarantine/`，由主管 Agent 或人类工程师通过 `taxis quarantine` 审计复核。
+- **诚实先验边界**：零个实测试验（$n = 0$）时，均值（`0.5`）和区间只描述先验，不代表实测信誉；
+- **检疫与现场保留**：触发防作伪违规（`BLOCK_GAMING_DETECTED`）或信用低于阈值（默认 `0.65`）时，拒绝合入主分支并将未批准改动保存为补丁至 `.taxis/quarantine/`，供 `taxis quarantine` 审计、恢复或清理。
 
 ---
 
-## 四、 密码学防篡改独立遥测审计账本 (`refs/fractal/telemetry/*`)
+## 四、 紧凑遥测审计链 (`refs/fractal/telemetry/*`) 及其安全边界
 
-### 4.1 引用命名空间与拓扑隔离
-审计遥测数据被移出常规源码提交 DAG，收归专属独立遥测命名空间：
-
+### 4.1 五层分支与独立遥测命名空间
 ```text
 refs/fractal/
-├── trunk                                               # [代码主干] 仅接纳人类签字提拔
-├── cell/{cell_id}/main                                 # [代码集成] 部门集成主线
-├── cell/{cell_id}/card/{card_id}                       # [私有工作树] 任务卡私有树
-│   └── sub/{subagent_id}                               # [临时变体树] 瞬态候选变体分支
-│
-└── telemetry/                                          # 【专属自动化遥测审计区】
-    ├── cell/{cell_id}/ledger                           # 连续质量演化哈希链流 (NDJSON 单行追加)
-    ├── card/{card_id}/summary                          # 任务卡折叠后的里程碑质量快照
-    └── commit/{commit_oid}                             # 单次提交不可变审查验证收据
+├── trunk                                               # Tier 1: 全局集成主干
+├── cell/{cell_id}/main                                 # Tier 2: 部门集成主线
+├── cell/{cell_id}/card/{card_id}/main                  # Tier 3: 规范任务卡分支（拒绝 4 段旧格式）
+├── cell/{cell_id}/card/{card_id}/sub/{subagent_id}     # Tier 4: SubAgent 探索叶分支
+└── telemetry/                                          # 独立遥测审计命名空间（与业务代码分支分离）
+    ├── cell/{cell_id}/ledger                           # 紧凑遥测哈希链 (单行 NDJSON < 350B)
+    ├── card/{card_id}/summary                          # 线性归约里程碑快照
+    └── commit/{commit_oid}                             # 单次提交诊断记录
 ```
 
-- **标准 Git 指针不感知**：`git log`、`git status`、`git diff` 均感知不到该引用的存在；
-- **只增防回退策略**：在 `crates/fg-topology/src/refs.rs` 中通过 `verify_telemetry_update_policy` 物理阻断一切 `--force` 覆写与 `delete_ref` 删除操作。
-
-### 4.2 密码学“四重防御纵深”阻断外部篡改
-
-```mermaid
-flowchart LR
-    L1["第一重：HMAC-SHA1 密码哈希链<br/>绑定 prev 指纹，篡改单字节即链条断裂"]
-    L2["第二重：内核独占内存密钥<br/>K_kernel 驻留保护内存，外部沙箱无法伪造签名"]
-    L3["第三重：Git 引用单调只增<br/>verify_telemetry_update_policy 物理拦截回退与删除操作"]
-    L4["第四重：OS 物理权限互锁<br/>Windows 只读物理锁 + Linux chattr +a 仅追加属性锁"]
-
-    L1 --> L2 --> L3 --> L4
-```
-
-1. **HMAC 单向 Merkle-Audit-Chain**：
-   每条记录强制绑定前序哈希指纹：
-   $$\text{RecordHash}_n = \text{HMAC}_{K_{\text{kernel}}}\Big(\text{prev\_hash}_{n-1} \parallel \text{clk} \parallel \text{rev} \parallel \text{actor} \parallel \text{score} \parallel \text{payload}\Big)$$
-   任何外部进程若篡改历史记录中的字段，哈希链校验即告失败，内核在启动时判定篡改并拒绝服务；
-2. **内核独占内存签名密钥**：
-   签名私钥仅在 Taxis 内核启动时派生并常驻保护内存中，沙箱进程中的 Agent 无法窃取或伪造；
-3. **Git 引用单调只增**：引用指针只能快进推进；
-4. **操作系统级物理互锁 (`apply_os_telemetry_protection`)**：
-   在物理文件系统层施加锁止：
-   - **Windows**：文件落盘后立即施加只读（Read-Only）权限，阻断外部任意进程的无感覆写；
-   - **Linux/Unix**：施加只读（`0o444`）并在支持的环境中调用 `chattr +a`（仅追加属性锁），从操作系统 VFS 内核层封死覆写与清空。
-
-### 4.3 单行紧凑 NDJSON 契约 (<350B)
-每条记录严格控制在 350 字节以内，包含 Lamport 单调逻辑时钟（防时钟回拨攻击）：
-
-```json
-{"t":1729000,"clk":1042,"rev":"a1b2c3d4","prev":"f8e7d6c5","actor":"sub-03","mod":"engine","tkcv":{"cfg":true,"alloc":0},"ikce":{"mut_kill":0.95},"score":{"net":+0.45,"cred":96.5},"sig":"9a8b7c6d5e4f3a2b"}
-```
-
-- 多智能体并发合并算法：采用 `merge_cat_sort_uniq`，按 `(clk, actor, rev)` 排序并按 `(clk, rev)` 消除重叠，实现数学级无冲突合并。
+- **单调只增策略**：`crates/fg-topology/src/refs.rs` 中的 `verify_telemetry_update_policy` 阻断遥测引用的强制覆写与删除；
+- **签名算法与权威边界**：
+  - 紧凑遥测记录（`AuditRecord`）使用 **HMAC-SHA1** 串联前序哈希指纹与 Lamport 逻辑时钟（`< 350B` 单行 NDJSON），并支持 `merge_cat_sort_uniq` 按 `(clk, actor, rev)` 合并。
+  - **关键声明**（与 [`quality-evidence.md`](quality-evidence.md) 一致）：紧凑遥测记录缺少试验样本身份与分母，仅作为历史诊断/演化轨迹，**不能替代或升级为权威晋级回执**；权威晋级必须使用 RFC 8785 + **SM3 / HMAC-SM3** 签名的 v1 回执与显式 32 字节 `AuthoritySecret`（无默认生产密钥）。
+- **操作系统级保护的真实边界（`refs_protection.rs`）**：
+  - `apply_os_telemetry_protection` 在 Windows 上设置文件只读属性（`set_readonly(true)`），在 Unix/Linux 上设置 `0o444` 并**尽力而为（best-effort）**调用 `chattr +a`（若无 `CAP_LINUX_IMMUTABLE` 权限或文件系统不支持则静默忽略）。该机制用于防意外覆写加固，**并非**可抵御本地特权用户篡改的硬件级防线。
 
 ---
 
-## 五、 分层历史归约台账与三位一体演化流形度量
+## 五、 线性里程碑归约与 5D 欧氏流形摘要
 
-### 5.1 分层历史归约器 (`HierarchicalHistoryRollup`)
-为防范海量 SubAgent 高频微提交导致 Git 遥测引用膨胀，`crates/fg-topology/src/history_rollup.rs` 实现了分层树状归约：
-- **$O(N) \to O(1)$ 压缩**：将一次任务卡（Card）周期内数十次 SubAgent 微演化记录，折叠压缩为 1 条 Card 里程碑总结记录；
-- **密码链完整性继承**：里程碑记录继承创世指纹（`genesis_record.prev`）与末端指纹（`tip_record.rev`），累加净质量增量并计算综合贝叶斯信用，重新签署内核 HMAC 印记，体积依然保持 $<350$ 字节。
+### 5.1 线性里程碑归约 (`HierarchicalHistoryRollup`)
+[`../crates/fg-topology/src/history_rollup.rs`](../crates/fg-topology/src/history_rollup.rs) 将一组 SubAgent 紧凑 `AuditRecord` **线性聚合**为 1 条 `< 350B` 的 Card 里程碑记录：累加净质量增量与违规计数、继承首条 `prev` 与末条 `rev` 指纹并重签。该归约为**有损汇总**（不含 K-Means 聚类或可逆还原），且因紧凑记录缺少样本分母，汇总结果实测试验数为 0 并省略 `mut_kill`。
 
-### 5.2 三位一体复合流形度量模型
-在 `crates/fg-topology/src/manifold.rs` 中，系统综合三维柱石度量代码库演化质量：
-1. **密码学完整性（Pillar 1）**：HMAC-SHA1 链条从创世到末端完整未篡改；
-2. **不变式与变异金丝雀（Pillar 2）**：变异平均击杀率 $K \ge 60\%$，热路径瞬态分配为 0，Jeffreys Beta 信用均值与 95% 置信区间；
-3. **5D 黎曼相空间与技术债（Pillar 3）**：相空间张量 $[D_{\text{line}}, D_{\text{col}}, D_{\text{reuse}}, D_{\text{shared}}, D_{\text{payload}}]$ 引力偏离度与净技术债消除点数（$\Delta\text{Debt}$）。
+### 5.2 三柱综合快照 (`TrinityManifoldEvaluator`)
+[`../crates/fg-topology/src/manifold.rs`](../crates/fg-topology/src/manifold.rs) 汇总三项信息：
+1. **紧凑链完整性**：校验 HMAC-SHA1 链从创世到末端的连续性；
+2. **审验指标**：累计紧凑记录的瞬态分配数；缺少权威试验样本时将 `avg_mutant_kill_rate` 与 `bayesian_credit` 明确置为 `None`；
+3. **5D 欧氏偏离度**：对输入向量 $[d_{\text{line}}, d_{\text{col}}, d_{\text{reuse}}, d_{\text{shared}}, d_{\text{payload}}]$ 计算相对 `(0, 0, 1, 0, 0)` 的标准欧氏距离；缺少校准模型时 `net_debt_delta` 置为 `None`。
 
 ### 5.3 CLI 命令面
-Taxis 原生暴露全套命令，支持文本与机器 JSON 输出：
-
 ```bash
-# 1. 实时展示演化质量三位一体流形全息图
 taxis quality trace [--cell <id>] [--json]
-
-# 2. 检视底层密码学防篡改审计台账并验签
 taxis quality audit [--cell <id>] [--json]
-
-# 3. 检疫隔离区现场安全查看、恢复或销毁
 taxis quarantine list [--all]
 taxis quarantine show <quarantine_id>
 taxis quarantine restore <quarantine_id>
@@ -189,11 +109,6 @@ taxis quarantine discard <quarantine_id>
 
 ---
 
-## 六、 架构指标与落地验证总览
-
-全套机制已在 `fractal-git` 10 大内核子系统中完整实现并通过工规级验收：
-- **内核子系统单向无环拓扑**：`validate-crate-topology.js` 验证通过；
-- **零瞬态堆分配与安全契约**：`check-zero-alloc-boundary.js` 300 个源码文件验证通过；
-- **全量单元与集成测试回归**：1,100+ 项测试验证通过（0 failed, 0 ignored）；
-- **Clippy 终审**：`-D warnings` 零警告、零错误；
-- **全工作区物理卫生八维**：物理卫生各项规范验证通过。
+## 六、 当前验证基线
+- **内核子系统单向无环拓扑与零分配安全契约**：纯 Rust 原生命令 `taxis audit kernel --topology --boundary` 校验 `10` 个 crate 拓扑与 `689` 个 `.rs` 文件全部通过（零 Node.js 依赖；历史早期基线为 `559` 个文件）；
+- **回归测试套件与静态检查**：全工作区 `cargo test --workspace`（`1,572` 项）、`npm test`（`83` 项）、双特性 `cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 均纳入实测验证。

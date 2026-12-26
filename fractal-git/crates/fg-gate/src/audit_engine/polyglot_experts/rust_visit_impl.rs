@@ -10,7 +10,7 @@
 use syn::visit::{self, Visit};
 use syn::{
     ExprBinary, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprUnsafe, ExprWhile,
-    ItemEnum, ItemFn, ItemMod, ItemStruct, Macro,
+    ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStruct, Macro, TraitItemFn,
 };
 
 use crate::audit_engine::rule_registry::AuditSeverity;
@@ -28,15 +28,25 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
     }
 
     fn visit_item_struct(&mut self, item_struct: &'ast ItemStruct) {
-        let ident = item_struct.ident.to_string();
-        self.record_pub_item_doc(&item_struct.vis, &item_struct.attrs, &ident, "struct");
+        let line = item_struct.ident.span().start().line;
+        self.record_pub_item_doc(&item_struct.vis, &item_struct.attrs, line, "struct");
         visit::visit_item_struct(self, item_struct);
     }
 
     fn visit_item_enum(&mut self, item_enum: &'ast ItemEnum) {
-        let ident = item_enum.ident.to_string();
-        self.record_pub_item_doc(&item_enum.vis, &item_enum.attrs, &ident, "enum");
+        let line = item_enum.ident.span().start().line;
+        self.record_pub_item_doc(&item_enum.vis, &item_enum.attrs, line, "enum");
         visit::visit_item_enum(self, item_enum);
+    }
+
+    fn visit_item_impl(&mut self, item_impl: &'ast ItemImpl) {
+        let prev_trait = self.in_trait_impl;
+        let prev_inherent = self.in_inherent_impl;
+        self.in_trait_impl = item_impl.trait_.is_some();
+        self.in_inherent_impl = item_impl.trait_.is_none();
+        visit::visit_item_impl(self, item_impl);
+        self.in_trait_impl = prev_trait;
+        self.in_inherent_impl = prev_inherent;
     }
 
     fn visit_item_fn(&mut self, item_fn: &'ast ItemFn) {
@@ -44,46 +54,43 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
         if Self::has_attr(&item_fn.attrs, "test") || Self::is_cfg_test(&item_fn.attrs) {
             self.in_test_scope = true;
         }
-        let fn_ident = item_fn.sig.ident.to_string();
-        self.record_pub_item_doc(&item_fn.vis, &item_fn.attrs, &fn_ident, "function");
-        let non_self_params = item_fn
-            .sig
-            .inputs
-            .iter()
-            .filter(|arg| matches!(arg, syn::FnArg::Typed(_)))
-            .count();
-        if !self.in_test_scope && non_self_params > 4 {
-            let line = self.find_pattern_line(&fn_ident);
-            self.emit(
-                "SIM-ARGS-001",
-                "simplify",
-                AuditSeverity::Warning,
-                line,
-                "Function declares > 4 positional parameters (use parameter struct)",
-            );
-        }
+        self.inspect_fn_signature(Some(&item_fn.vis), &item_fn.attrs, &item_fn.sig);
+        self.inspect_rust_trampoline(&item_fn.vis, &item_fn.sig, &item_fn.block);
         self.cc_stack.push(1);
         visit::visit_item_fn(self, item_fn);
-        let cc = self.cc_stack.pop().unwrap_or(1);
-        self.function_complexities.push(f64::from(cc));
-        if !self.in_test_scope && cc > 15 {
-            let line = self.find_pattern_line(&fn_ident);
-            self.emit(
-                "high-complexity",
-                "complexity",
-                AuditSeverity::Warning,
-                line,
-                &format!("Rust function cyclomatic complexity {cc} exceeds ceiling 15"),
-            );
-        }
+        self.finish_fn_complexity(item_fn.sig.ident.span().start().line);
         self.in_test_scope = prev_test;
+    }
+
+    fn visit_impl_item_fn(&mut self, method: &'ast ImplItemFn) {
+        let prev_test = self.in_test_scope;
+        if Self::has_attr(&method.attrs, "test") || Self::is_cfg_test(&method.attrs) {
+            self.in_test_scope = true;
+        }
+        self.inspect_fn_signature(Some(&method.vis), &method.attrs, &method.sig);
+        self.inspect_rust_trampoline(&method.vis, &method.sig, &method.block);
+        self.cc_stack.push(1);
+        visit::visit_impl_item_fn(self, method);
+        self.finish_fn_complexity(method.sig.ident.span().start().line);
+        self.in_test_scope = prev_test;
+    }
+
+    fn visit_trait_item_fn(&mut self, method: &'ast TraitItemFn) {
+        self.inspect_fn_signature(None, &method.attrs, &method.sig);
+        if method.default.is_some() {
+            self.cc_stack.push(1);
+            visit::visit_trait_item_fn(self, method);
+            self.finish_fn_complexity(method.sig.ident.span().start().line);
+        } else {
+            visit::visit_trait_item_fn(self, method);
+        }
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         if !self.in_test_scope {
-            let name = call.method.to_string();
-            if name == "unwrap" || name == "expect" {
-                let line = self.find_pattern_line(&format!(".{name}("));
+            let ident = &call.method;
+            let line = ident.span().start().line.max(1);
+            if ident == "unwrap" || ident == "expect" {
                 self.emit(
                     "RSM-UNWRAP-001",
                     "rust-modern",
@@ -92,9 +99,8 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
                     "Forbidden bare unwrap or expect call in production Rust path",
                 );
             } else if self.loop_depth > 0
-                && (name == "to_string" || name == "to_owned" || name == "to_vec")
+                && (ident == "to_string" || ident == "to_owned" || ident == "to_vec")
             {
-                let line = self.find_pattern_line(&format!(".{name}("));
                 self.emit(
                     "FGT-PRF-001",
                     "performance",
@@ -109,30 +115,26 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
         if !self.in_test_scope {
-            let macro_name = mac
-                .path
-                .segments
-                .last()
-                .map(|seg| seg.ident.to_string())
-                .unwrap_or_default();
-            if macro_name == "panic" || macro_name == "todo" || macro_name == "unimplemented" {
-                let line = self.find_pattern_line(&format!("{macro_name}!("));
-                self.emit(
-                    "RSM-PNC-001",
-                    "rust-modern",
-                    AuditSeverity::Error,
-                    line,
-                    "Explicit panic!/todo!/unimplemented! macro forbidden in production Rust",
-                );
-            } else if self.loop_depth > 0 && (macro_name == "format" || macro_name == "vec") {
-                let line = self.find_pattern_line(&format!("{macro_name}!"));
-                self.emit(
-                    "FGT-PRF-001",
-                    "performance",
-                    AuditSeverity::Warning,
-                    line,
-                    "Transient macro allocation inside Rust loop body",
-                );
+            let line = mac.bang_token.span.start().line.max(1);
+            if let Some(seg) = mac.path.segments.last() {
+                let ident = &seg.ident;
+                if ident == "panic" || ident == "todo" || ident == "unimplemented" {
+                    self.emit(
+                        "RSM-PNC-001",
+                        "rust-modern",
+                        AuditSeverity::Error,
+                        line,
+                        "Explicit panic!/todo!/unimplemented! macro forbidden in production Rust",
+                    );
+                } else if self.loop_depth > 0 && (ident == "format" || ident == "vec") {
+                    self.emit(
+                        "FGT-PRF-001",
+                        "performance",
+                        AuditSeverity::Warning,
+                        line,
+                        "Transient macro allocation inside Rust loop body",
+                    );
+                }
             }
         }
         visit::visit_macro(self, mac);
@@ -140,7 +142,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
 
     fn visit_expr_unsafe(&mut self, expr: &'ast ExprUnsafe) {
         if !self.in_test_scope {
-            let line = self.find_pattern_line("unsafe");
+            let line = expr.unsafe_token.span.start().line.max(1);
             if !self.has_safety_comment_near(line) {
                 self.emit(
                     "RSM-SAF-001",
@@ -156,7 +158,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
 
     fn visit_expr_if(&mut self, expr: &'ast ExprIf) {
         self.bump_cc();
-        self.enter_control(1);
+        self.enter_control(expr.if_token.span.start().line.max(1));
         visit::visit_expr_if(self, expr);
         self.exit_control();
     }
@@ -165,7 +167,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
         if let Some(current) = self.cc_stack.last_mut() {
             *current += u32::try_from(expr.arms.len()).unwrap_or(1);
         }
-        self.enter_control(1);
+        self.enter_control(expr.match_token.span.start().line.max(1));
         visit::visit_expr_match(self, expr);
         self.exit_control();
     }
@@ -173,7 +175,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
     fn visit_expr_for_loop(&mut self, expr: &'ast ExprForLoop) {
         self.bump_cc();
         self.loop_depth += 1;
-        self.enter_control(1);
+        self.enter_control(expr.for_token.span.start().line.max(1));
         visit::visit_expr_for_loop(self, expr);
         self.exit_control();
         self.loop_depth = self.loop_depth.saturating_sub(1);
@@ -182,7 +184,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
     fn visit_expr_while(&mut self, expr: &'ast ExprWhile) {
         self.bump_cc();
         self.loop_depth += 1;
-        self.enter_control(1);
+        self.enter_control(expr.while_token.span.start().line.max(1));
         visit::visit_expr_while(self, expr);
         self.exit_control();
         self.loop_depth = self.loop_depth.saturating_sub(1);
@@ -191,7 +193,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
     fn visit_expr_loop(&mut self, expr: &'ast ExprLoop) {
         self.bump_cc();
         self.loop_depth += 1;
-        self.enter_control(1);
+        self.enter_control(expr.loop_token.span.start().line.max(1));
         visit::visit_expr_loop(self, expr);
         self.exit_control();
         self.loop_depth = self.loop_depth.saturating_sub(1);

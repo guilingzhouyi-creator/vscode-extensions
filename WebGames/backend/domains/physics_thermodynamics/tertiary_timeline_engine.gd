@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/tertiary_timeline_engine.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 独立于玩家操作轴与小回合轴的第三时间轴，负责持续推演战斗虚拟时钟， 按离散随机分布排期并触发「随机发放点」与「回内紧张点」两大离散时间事件。 配置由 config/domains/combat.json tertiary_timeline 驱动，代码零硬编码。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
+# 职责说明: 独立于玩家操作轴与小回合轴的第三时间轴，负责持续推演战斗虚拟时钟， 按离散随机分布排期并触发「随机发放点」与「回内紧张点」两大离散时间事件。 配置由
+# config/domains/combat.json tertiary_timeline 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -82,7 +84,7 @@ func initialize(start_ms: int, in_rng: DeterministicRNG) -> void:
 
 ## 时间推进：驱动虚拟时钟前进 delta_ms，两阶段处理——
 ## 零分配快速前置判定：若无任何事件到期，直接跳过 fired/pending 数组分配，零瞬态堆分配返回。
-## 阶段 A 只收集到期事件；阶段 B 在循环外统一重排期（M8/Inv-TL-2：禁止迭代中修改被迭代容器）。
+## 阶段 A 只收集到期事件；阶段 B 在循环外统一重排期（Inv-TL-2：禁止迭代中修改被迭代容器）。
 ## 新事件 trigger 严格 > now（interval 下限 maxi(1,…)，Inv-TL-1：杜绝 interval=0 同趟再触发死循环）。
 func advance_time(delta_ms: int) -> Array[TimelineEventPointDTO]:
 	if delta_ms <= 0:
@@ -123,7 +125,7 @@ func advance_time(delta_ms: int) -> Array[TimelineEventPointDTO]:
 	scheduled_events = pending_events
 	return fired_events
 
-## 生成下一随机发放点（返回式；trigger 严格 > current_timeline_ms，M8 收敛：原 _schedule_* 原地 append 改返回式）
+## 构造下一随机发放事件 DTO（纯返回式构造，trigger_time_ms 严格大于 current_timeline_ms）。
 func _build_next_dispatch_event() -> TimelineEventPointDTO:
 	_ensure_timeline_cache()
 	var timeline_parameters := _timeline_cache

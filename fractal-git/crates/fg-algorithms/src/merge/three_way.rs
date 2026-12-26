@@ -15,9 +15,17 @@
 //!
 //! Domain Governance Rules: FGT-ALG-001 (three-way merge engine), FGT-COR-001, FGT-PRF-001.
 
-use fg_core::models::{FileMode, Oid};
-use fg_object::{GitTree, GitTreeEntry};
+use fg_core::error::FractalResult;
+use fg_core::models::{compute_object_oid, FileMode, ObjectKind, Oid};
+use fg_object::{GitTree, GitTreeEntry, GitTreeEntryRef, GitTreeIter, GitTreeRef};
 use std::collections::BTreeMap;
+
+#[path = "three_way_canonical.rs"]
+mod canonical;
+use canonical::CanonicalCtx;
+
+/// Maximum directory nesting depth allowed during recursive canonical three-way tree merge.
+pub use fg_core::constants::runtime::MAX_TREE_DEPTH;
 
 /// Fast-path resolution for canonical tree OIDs during three-way merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +87,20 @@ pub enum CanonicalMergeResult {
     },
 }
 
+/// Result of a zero-copy canonical 3-way tree merge over borrowed [`GitTreeRef`] slices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BorrowedMergeResult {
+    /// Fast-forward merge: target tree can point directly to the returned Oid.
+    FastForward(Oid),
+    /// Clean merge: root tree OID produced without owned `GitTree` allocations.
+    Clean(Oid),
+    /// Conflicted merge: optional partial root tree OID and conflict entries.
+    Conflicted {
+        partial_tree_oid: Option<Oid>,
+        conflicts: Vec<CanonicalConflictEntry>,
+    },
+}
+
 /// Three-way merge algorithm operator.
 pub struct ThreeWayMerge;
 
@@ -112,6 +134,11 @@ impl ThreeWayMerge {
         // Fast-forward check: if ours is identical to base, fast-forward to theirs
         if ours == base {
             return ThreeWayMergeResult::FastForward;
+        }
+        if theirs == base || ours == theirs {
+            return ThreeWayMergeResult::Clean {
+                merged_tree: ours.clone(),
+            };
         }
 
         let mut merged = BTreeMap::new();
@@ -253,10 +280,8 @@ impl ThreeWayMerge {
 
     /// Canonical 3-way hierarchical tree merge conforming to Git's merge-ort architecture.
     ///
-    /// Operates directly on sorted GitTree slices with a 3-way zipper.
-    /// - Fast-paths: skips identical subtrees in O(1) time without tree expansion.
-    /// - Zero BTreeMap allocation: merges into a pre-allocated Vec<GitTreeEntry>.
-    /// - Recursively descends into modified subdirectories, or records conflicts if mode differs.
+    /// Walks pre-sorted entries with zero-copy cursors and a reusable scratch arena,
+    /// short-circuiting identical subtrees in O(1) time.
     pub fn merge_canonical_trees<F>(
         base: Option<&GitTree>,
         ours: Option<&GitTree>,
@@ -266,266 +291,204 @@ impl ThreeWayMerge {
     where
         F: FnMut(&Oid) -> Option<GitTree>,
     {
-        let base_oid = base.map(|tree| *tree.oid()).unwrap_or(Oid::ZERO);
-        let ours_oid = ours.map(|tree| *tree.oid()).unwrap_or(Oid::ZERO);
-        let theirs_oid = theirs.map(|tree| *tree.oid()).unwrap_or(Oid::ZERO);
-
-        // O(1) Fast-Path evaluation
-        if let Some(fast_path) = Self::evaluate_tree_fast_paths(&base_oid, &ours_oid, &theirs_oid) {
-            match fast_path {
-                FastPathMerge::BothUnchanged | FastPathMerge::TakeOurs => {
-                    return match ours {
-                        Some(tree) => CanonicalMergeResult::Clean(tree.clone()),
-                        None => CanonicalMergeResult::Clean(GitTree::new(Vec::new())),
-                    };
-                }
-                FastPathMerge::TakeTheirs => {
-                    return CanonicalMergeResult::FastForward(theirs_oid);
-                }
-            }
-        }
-
-        let mut merged_entries = Vec::new();
-        let mut conflicts = Vec::new();
-        let mut context = CanonicalMergeContext {
-            lookup_tree,
-            out_conflicts: &mut conflicts,
-        };
-
-        context.merge_canonical_recursive("", base, ours, theirs, &mut merged_entries);
-
-        if conflicts.is_empty() {
-            CanonicalMergeResult::Clean(GitTree::new(merged_entries))
-        } else {
-            let partial = if merged_entries.is_empty() {
-                None
-            } else {
-                Some(GitTree::new(merged_entries))
+        let (bo, oo, to) = (
+            base.map_or(Oid::ZERO, |t| *t.oid()),
+            ours.map_or(Oid::ZERO, |t| *t.oid()),
+            theirs.map_or(Oid::ZERO, |t| *t.oid()),
+        );
+        if let Some(fast) = Self::evaluate_tree_fast_paths(&bo, &oo, &to) {
+            return match fast {
+                FastPathMerge::TakeTheirs => CanonicalMergeResult::FastForward(to),
+                _ => CanonicalMergeResult::Clean(
+                    ours.cloned().unwrap_or_else(|| GitTree::new(Vec::new())),
+                ),
             };
+        }
+        let mut conflicts = Vec::new();
+        let mut read = |id: &Oid| lookup_tree(id).map(MergeSrc::Owned::<&[u8]>);
+        let mut write_oid = |p: &[u8]| Ok(compute_object_oid(ObjectKind::Tree, p));
+        let mut ctx = CanonicalCtx::with_roots(
+            &mut read,
+            &mut write_oid,
+            &mut conflicts,
+            [
+                base.map(GitTree::oid),
+                ours.map(GitTree::oid),
+                theirs.map(GitTree::oid),
+            ],
+        );
+        let c = [base, ours, theirs]
+            .map(|t| t.map_or_else(RawCursor::empty, |g| RawCursor::from_slice(g.entries())));
+        let _ = ctx.merge_cursors(0, c);
+        ctx.sort_slice(0);
+        let root: Vec<_> = ctx
+            .s
+            .slots
+            .iter()
+            .map(|s| GitTreeEntry::new(s.0, &ctx.s.arena[s.1..s.1 + s.2], s.3))
+            .collect();
+        drop(ctx);
+        if conflicts.is_empty() {
+            CanonicalMergeResult::Clean(GitTree::new(root))
+        } else {
             CanonicalMergeResult::Conflicted {
-                partial_tree: partial,
+                partial_tree: (!root.is_empty()).then(|| GitTree::new(root)),
                 conflicts,
             }
         }
     }
-}
 
-/// Helper context holding state for hierarchical canonical merge traversal.
-struct CanonicalMergeContext<'a, F> {
-    lookup_tree: &'a mut F,
-    out_conflicts: &'a mut Vec<CanonicalConflictEntry>,
-}
-
-impl<'a, F> CanonicalMergeContext<'a, F>
-where
-    F: FnMut(&Oid) -> Option<GitTree>,
-{
-    fn merge_canonical_recursive(
-        &mut self,
-        prefix: &str,
-        base: Option<&GitTree>,
-        ours: Option<&GitTree>,
-        theirs: Option<&GitTree>,
-        out_entries: &mut Vec<GitTreeEntry>,
-    ) {
-        const EMPTY_ENTRIES: &[GitTreeEntry] = &[];
-        let base_entries = base.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES);
-        let ours_entries = ours.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES);
-        let theirs_entries = theirs.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES);
-
-        let mut base_index = 0;
-        let mut ours_index = 0;
-        let mut theirs_index = 0;
-
-        while base_index < base_entries.len()
-            || ours_index < ours_entries.len()
-            || theirs_index < theirs_entries.len()
-        {
-            let min_name = Self::next_min_name(
-                base_entries,
-                base_index,
-                ours_entries,
-                ours_index,
-                theirs_entries,
-                theirs_index,
-            );
-
-            let base_entry = Self::advance_matching_entry(base_entries, &mut base_index, min_name);
-            let ours_entry = Self::advance_matching_entry(ours_entries, &mut ours_index, min_name);
-            let theirs_entry =
-                Self::advance_matching_entry(theirs_entries, &mut theirs_index, min_name);
-
-            self.resolve_three_way_entry(
-                prefix,
-                min_name,
-                base_entry,
-                ours_entry,
-                theirs_entry,
-                out_entries,
-            );
-        }
-    }
-
-    fn next_min_name<'e>(
-        base_entries: &'e [GitTreeEntry],
-        base_index: usize,
-        ours_entries: &'e [GitTreeEntry],
-        ours_index: usize,
-        theirs_entries: &'e [GitTreeEntry],
-        theirs_index: usize,
-    ) -> &'e str {
-        let mut min_name = "";
-        if base_index < base_entries.len() {
-            min_name = &base_entries[base_index].name;
-        }
-        if ours_index < ours_entries.len()
-            && (min_name.is_empty() || ours_entries[ours_index].name.as_str() < min_name)
-        {
-            min_name = &ours_entries[ours_index].name;
-        }
-        if theirs_index < theirs_entries.len()
-            && (min_name.is_empty() || theirs_entries[theirs_index].name.as_str() < min_name)
-        {
-            min_name = &theirs_entries[theirs_index].name;
-        }
-        min_name
-    }
-
-    #[inline]
-    fn advance_matching_entry<'e>(
-        entries: &'e [GitTreeEntry],
-        index: &mut usize,
-        target_name: &str,
-    ) -> Option<&'e GitTreeEntry> {
-        if *index < entries.len() && entries[*index].name == target_name {
-            let entry = &entries[*index];
-            *index += 1;
-            Some(entry)
-        } else {
-            None
-        }
-    }
-
-    fn resolve_three_way_entry(
-        &mut self,
-        prefix: &str,
-        min_name: &str,
-        base_entry: Option<&GitTreeEntry>,
-        ours_entry: Option<&GitTreeEntry>,
-        theirs_entry: Option<&GitTreeEntry>,
-        out_entries: &mut Vec<GitTreeEntry>,
-    ) {
-        // Fast path 1: identical modifications on both sides
-        if let (Some(ours_item), Some(theirs_item)) = (ours_entry, theirs_entry) {
-            if ours_item.oid == theirs_item.oid && ours_item.mode == theirs_item.mode {
-                out_entries.push(ours_item.clone());
-                return;
-            }
-        }
-
-        // Fast path 2: ours matches base => accept theirs (modification or deletion)
-        if Self::entries_match(ours_entry, base_entry) {
-            if let Some(theirs_item) = theirs_entry {
-                out_entries.push(theirs_item.clone());
-            }
-            return;
-        }
-
-        // Fast path 3: theirs matches base => accept ours (modification or deletion)
-        if Self::entries_match(theirs_entry, base_entry) {
-            if let Some(ours_item) = ours_entry {
-                out_entries.push(ours_item.clone());
-            }
-            return;
-        }
-
-        // Fast path 4: both sides are directories => recursively merge subdirectory
-        if let (Some(ours_item), Some(theirs_item)) = (ours_entry, theirs_entry) {
-            if ours_item.mode == FileMode::Directory && theirs_item.mode == FileMode::Directory {
-                self.merge_subdirectory_entry(
-                    prefix,
-                    min_name,
-                    base_entry,
-                    ours_item,
-                    theirs_item,
-                    out_entries,
-                );
-                return;
-            }
-        }
-
-        // Divergent modifications => conflict
-        self.record_conflict(prefix, min_name, base_entry, ours_entry, theirs_entry);
-    }
-
-    fn record_conflict(
-        &mut self,
-        prefix: &str,
-        min_name: &str,
-        base_entry: Option<&GitTreeEntry>,
-        ours_entry: Option<&GitTreeEntry>,
-        theirs_entry: Option<&GitTreeEntry>,
-    ) {
-        let conflict_path = if prefix.is_empty() {
-            min_name.to_string()
-        } else {
-            format!("{}/{}", prefix, min_name)
-        };
-        self.out_conflicts.push(CanonicalConflictEntry {
-            path: conflict_path,
-            mode_base: base_entry.map(|entry| entry.mode),
-            oid_base: base_entry.map(|entry| entry.oid),
-            mode_ours: ours_entry.map(|entry| entry.mode),
-            oid_ours: ours_entry.map(|entry| entry.oid),
-            mode_theirs: theirs_entry.map(|entry| entry.mode),
-            oid_theirs: theirs_entry.map(|entry| entry.oid),
-        });
-    }
-
-    fn merge_subdirectory_entry(
-        &mut self,
-        prefix: &str,
-        name: &str,
-        base_entry: Option<&GitTreeEntry>,
-        ours_entry: &GitTreeEntry,
-        theirs_entry: &GitTreeEntry,
-        out_entries: &mut Vec<GitTreeEntry>,
-    ) {
-        let sub_path = if prefix.is_empty() {
-            name.to_string()
-        } else {
-            format!("{}/{}", prefix, name)
-        };
-        let sub_base = base_entry.and_then(|base_elem| (self.lookup_tree)(&base_elem.oid));
-        let sub_ours = (self.lookup_tree)(&ours_entry.oid);
-        let sub_theirs = (self.lookup_tree)(&theirs_entry.oid);
-
-        let mut sub_entries = Vec::new();
-        self.merge_canonical_recursive(
-            &sub_path,
-            sub_base.as_ref(),
-            sub_ours.as_ref(),
-            sub_theirs.as_ref(),
-            &mut sub_entries,
+    /// Zero-copy canonical 3-way hierarchical tree merge over borrowed [`GitTreeRef`] slices.
+    ///
+    /// # Errors
+    ///
+    /// Propagates tree entry parse errors or `write_tree` persistence failures.
+    pub fn merge_canonical_tree_refs<F, P, W>(
+        base: Option<(&Oid, GitTreeRef<'_>)>,
+        ours: Option<(&Oid, GitTreeRef<'_>)>,
+        theirs: Option<(&Oid, GitTreeRef<'_>)>,
+        lookup_tree_bytes: &mut F,
+        write_tree: &mut W,
+    ) -> FractalResult<BorrowedMergeResult>
+    where
+        F: FnMut(&Oid) -> Option<P>,
+        P: AsRef<[u8]>,
+        W: FnMut(&[u8]) -> FractalResult<Oid>,
+    {
+        let (bo, oo, to) = (
+            base.map_or(Oid::ZERO, |(o, _)| *o),
+            ours.map_or(Oid::ZERO, |(o, _)| *o),
+            theirs.map_or(Oid::ZERO, |(o, _)| *o),
         );
-        let merged_sub_tree = GitTree::new(sub_entries);
-        out_entries.push(GitTreeEntry::new(
-            FileMode::Directory,
-            name,
-            *merged_sub_tree.oid(),
-        ));
-    }
-
-    #[inline]
-    fn entries_match(
-        left_entry: Option<&GitTreeEntry>,
-        right_entry: Option<&GitTreeEntry>,
-    ) -> bool {
-        match (left_entry, right_entry) {
-            (None, None) => true,
-            (Some(left), Some(right)) => left.oid == right.oid && left.mode == right.mode,
-            _ => false,
+        if let Some(fast) = Self::evaluate_tree_fast_paths(&bo, &oo, &to) {
+            return Ok(match fast {
+                FastPathMerge::TakeTheirs => BorrowedMergeResult::FastForward(to),
+                _ => BorrowedMergeResult::Clean(if ours.is_some() { oo } else { write_tree(&[])? }),
+            });
         }
+        let mut conflicts = Vec::new();
+        let mut read = |id: &Oid| lookup_tree_bytes(id).map(MergeSrc::Raw);
+        let mut ctx = CanonicalCtx::with_roots(
+            &mut read,
+            write_tree,
+            &mut conflicts,
+            [base.map(|x| x.0), ours.map(|x| x.0), theirs.map(|x| x.0)],
+        );
+        ctx.merge_cursors(
+            0,
+            [
+                base.map(|(_, t)| RawCursor::from_ref(t))
+                    .transpose()?
+                    .unwrap_or_else(RawCursor::empty),
+                ours.map(|(_, t)| RawCursor::from_ref(t))
+                    .transpose()?
+                    .unwrap_or_else(RawCursor::empty),
+                theirs
+                    .map(|(_, t)| RawCursor::from_ref(t))
+                    .transpose()?
+                    .unwrap_or_else(RawCursor::empty),
+            ],
+        )?;
+        let clean = ctx.conflicts.is_empty();
+        let root_oid = if ctx.s.slots.is_empty() && !clean {
+            None
+        } else {
+            ctx.serialize_slice(0);
+            Some((ctx.write)(&ctx.s.buf)?)
+        };
+        drop(ctx);
+        Ok(if clean {
+            BorrowedMergeResult::Clean(root_oid.unwrap_or(Oid::ZERO))
+        } else {
+            BorrowedMergeResult::Conflicted {
+                partial_tree_oid: root_oid,
+                conflicts,
+            }
+        })
+    }
+}
+
+enum MergeSrc<P> {
+    Owned(GitTree),
+    Raw(P),
+}
+
+fn src_cur<P: AsRef<[u8]>>(s: &Option<MergeSrc<P>>) -> FractalResult<RawCursor<'_>> {
+    match s {
+        Some(MergeSrc::Owned(t)) => Ok(RawCursor::from_slice(t.entries())),
+        Some(MergeSrc::Raw(p)) => RawCursor::from_ref(GitTreeRef::from_bytes(p.as_ref())),
+        None => Ok(RawCursor::empty()),
+    }
+}
+
+enum RawCursor<'e> {
+    Slice(&'e [GitTreeEntry], usize),
+    Stream(GitTreeIter<'e>, Option<GitTreeEntryRef<'e>>),
+    Sorted(Vec<GitTreeEntryRef<'e>>, usize),
+}
+
+impl<'e> RawCursor<'e> {
+    const fn empty() -> Self {
+        Self::Slice(&[], 0)
+    }
+    fn from_slice(entries: &'e [GitTreeEntry]) -> Self {
+        if entries.windows(2).all(|p| p[0].name <= p[1].name) {
+            return Self::Slice(entries, 0);
+        }
+        let mut sorted: Vec<_> = entries
+            .iter()
+            .map(|e| GitTreeEntryRef {
+                mode: e.mode,
+                name: &e.name,
+                oid: e.oid,
+            })
+            .collect();
+        sorted.sort_by(|a, b| a.name.cmp(b.name));
+        Self::Sorted(sorted, 0)
+    }
+    fn from_ref(tree: GitTreeRef<'e>) -> FractalResult<Self> {
+        let mut iter = tree.iter();
+        let Some(first) = iter.next().transpose()? else {
+            return Ok(Self::empty());
+        };
+        let (mut prev, mut unordered) = (first.name, false);
+        for next_entry in iter {
+            let next = next_entry?;
+            if prev > next.name {
+                unordered = true;
+                break;
+            }
+            prev = next.name;
+        }
+        if unordered {
+            let mut entries: Vec<_> = tree.iter().collect::<FractalResult<_>>()?;
+            entries.sort_by(|a, b| a.name.cmp(b.name));
+            return Ok(Self::Sorted(entries, 0));
+        }
+        let mut stream = tree.iter();
+        let cur = stream.next().transpose()?;
+        Ok(Self::Stream(stream, cur))
+    }
+    fn peek(&self) -> Option<GitTreeEntryRef<'e>> {
+        match self {
+            Self::Slice(e, i) => e.get(*i).map(|x| GitTreeEntryRef {
+                mode: x.mode,
+                name: &x.name,
+                oid: x.oid,
+            }),
+            Self::Stream(_, cur) => *cur,
+            Self::Sorted(e, i) => e.get(*i).copied(),
+        }
+    }
+    fn advance(&mut self, name: &str) -> FractalResult<Option<GitTreeEntryRef<'e>>> {
+        let Some(entry) = self.peek().filter(|e| e.name == name) else {
+            return Ok(None);
+        };
+        match self {
+            Self::Slice(_, i) | Self::Sorted(_, i) => *i += 1,
+            Self::Stream(it, cur) => *cur = it.next().transpose()?,
+        }
+        Ok(Some(entry))
     }
 }
 
@@ -623,5 +586,198 @@ mod tests {
         } else {
             panic!("Expected conflicted canonical merge");
         }
+    }
+
+    #[test]
+    fn test_canonical_tree_merge_dir_vs_blob_sort_and_empty_name() {
+        let file_oid = Oid::from_bytes([0x20; 20]);
+        let empty_name_oid = Oid::from_bytes([0x30; 20]);
+
+        let sub_a = GitTree::new(vec![GitTreeEntry::new(
+            FileMode::RegularFile,
+            "a.txt",
+            Oid::from_bytes([0x41; 20]),
+        )]);
+        let sub_b = GitTree::new(vec![
+            GitTreeEntry::new(FileMode::RegularFile, "a.txt", Oid::from_bytes([0x41; 20])),
+            GitTreeEntry::new(FileMode::RegularFile, "b.txt", Oid::from_bytes([0x42; 20])),
+        ]);
+
+        // In Git canonical sort: "" < "foo-bar" (blob, '-'=45) < "foo/" (dir, '/'=47).
+        let base_tree = GitTree::new(vec![
+            GitTreeEntry::new(FileMode::RegularFile, "", empty_name_oid),
+            GitTreeEntry::new(FileMode::Directory, "foo", *sub_a.oid()),
+        ]);
+        let ours_tree = GitTree::new(vec![
+            GitTreeEntry::new(FileMode::RegularFile, "", empty_name_oid),
+            GitTreeEntry::new(FileMode::Directory, "foo", *sub_a.oid()),
+            GitTreeEntry::new(FileMode::RegularFile, "foo-bar", file_oid),
+        ]);
+        let theirs_tree = GitTree::new(vec![
+            GitTreeEntry::new(FileMode::RegularFile, "", empty_name_oid),
+            GitTreeEntry::new(FileMode::Directory, "foo", *sub_b.oid()),
+        ]);
+
+        let mut lookup = |oid: &Oid| -> Option<GitTree> {
+            if *oid == *sub_a.oid() {
+                Some(sub_a.clone())
+            } else if *oid == *sub_b.oid() {
+                Some(sub_b.clone())
+            } else {
+                None
+            }
+        };
+
+        let result = ThreeWayMerge::merge_canonical_trees(
+            Some(&base_tree),
+            Some(&ours_tree),
+            Some(&theirs_tree),
+            &mut lookup,
+        );
+        match result {
+            CanonicalMergeResult::Clean(merged) => {
+                let names: Vec<&str> = merged.entries().iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names, vec!["", "foo-bar", "foo"]);
+            }
+            other => panic!("Expected clean merge preserving canonical order, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_canonical_tree_merge_rejects_cyclic_subtrees() {
+        let ours_target = Oid::from_bytes([0xaa; 20]);
+        let theirs_target = Oid::from_bytes([0xbb; 20]);
+        let ours_self = GitTree::new(vec![GitTreeEntry::new(
+            FileMode::Directory,
+            "loop",
+            ours_target,
+        )]);
+        let theirs_self = GitTree::new(vec![GitTreeEntry::new(
+            FileMode::Directory,
+            "loop",
+            theirs_target,
+        )]);
+
+        let mut lookup = |oid: &Oid| -> Option<GitTree> {
+            if *oid == ours_target {
+                Some(ours_self.clone())
+            } else if *oid == theirs_target {
+                Some(theirs_self.clone())
+            } else {
+                None
+            }
+        };
+
+        let result = ThreeWayMerge::merge_canonical_trees(
+            None,
+            Some(&ours_self),
+            Some(&theirs_self),
+            &mut lookup,
+        );
+        assert!(matches!(result, CanonicalMergeResult::Conflicted { .. }));
+    }
+
+    #[test]
+    fn test_canonical_tree_merge_file_vs_dir_across_hyphen_entry_conflicts() {
+        let oid = |b| Oid::from_bytes([b; 20]);
+        let f = |n, b| GitTreeEntry::new(FileMode::RegularFile, n, oid(b));
+        let sub = GitTree::new(vec![f("inner.txt", 0x33)]);
+        let d = |n, t: &GitTree| GitTreeEntry::new(FileMode::Directory, n, *t.oid());
+
+        let base = GitTree::new(vec![f("foo-bar", 0x11)]);
+        let ours = GitTree::new(vec![f("foo-bar", 0x11), d("foo", &sub)]);
+        let theirs = GitTree::new(vec![f("foo", 0x22), f("foo-bar", 0x11)]);
+        let mut lookup = |x: &Oid| (*x == *sub.oid()).then(|| sub.clone());
+
+        match ThreeWayMerge::merge_canonical_trees(
+            Some(&base),
+            Some(&ours),
+            Some(&theirs),
+            &mut lookup,
+        ) {
+            CanonicalMergeResult::Conflicted {
+                partial_tree,
+                conflicts,
+            } => {
+                assert_eq!(conflicts.len(), 1);
+                assert_eq!(conflicts[0].path, "foo");
+                assert_eq!(conflicts[0].mode_base, None);
+                assert_eq!(conflicts[0].mode_ours, Some(FileMode::Directory));
+                assert_eq!(conflicts[0].mode_theirs, Some(FileMode::RegularFile));
+                let partial = partial_tree.expect("foo-bar should survive in partial tree");
+                let names: Vec<&str> = partial.entries().iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names, vec!["foo-bar"]);
+            }
+            other => panic!("Expected file-vs-directory conflict on 'foo', got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_canonical_tree_merge_omits_emptied_subdirectory() {
+        let f = |n, b| GitTreeEntry::new(FileMode::RegularFile, n, Oid::from_bytes([b; 20]));
+        let d = |n, t: &GitTree| GitTreeEntry::new(FileMode::Directory, n, *t.oid());
+        let sub_base = GitTree::new(vec![f("a.txt", 0x0a), f("b.txt", 0x0b)]);
+        let sub_ours = GitTree::new(vec![f("b.txt", 0x0b)]);
+        let sub_theirs = GitTree::new(vec![f("a.txt", 0x0a)]);
+
+        let base = GitTree::new(vec![f("keep.txt", 1), d("sub", &sub_base)]);
+        let ours = GitTree::new(vec![f("keep.txt", 1), d("sub", &sub_ours)]);
+        let theirs = GitTree::new(vec![f("keep.txt", 1), d("sub", &sub_theirs)]);
+        let subs = [&sub_base, &sub_ours, &sub_theirs];
+        let mut lookup = |x: &Oid| subs.iter().find(|t| *t.oid() == *x).map(|&t| t.clone());
+
+        match ThreeWayMerge::merge_canonical_trees(
+            Some(&base),
+            Some(&ours),
+            Some(&theirs),
+            &mut lookup,
+        ) {
+            CanonicalMergeResult::Clean(merged) => {
+                let names: Vec<&str> = merged.entries().iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names, vec!["keep.txt"]);
+            }
+            other => panic!("Expected clean merge omitting empty subdir, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_zero_copy_tree_ref_merge_matches_owned_canonical_merge() {
+        let f = |n, b| GitTreeEntry::new(FileMode::RegularFile, n, Oid::from_bytes([b; 20]));
+        let d = |n, t: &GitTree| GitTreeEntry::new(FileMode::Directory, n, *t.oid());
+        let subs = [
+            GitTree::new(vec![f("a.txt", 1), f("k.txt", 2)]),
+            GitTree::new(vec![f("a.txt", 3), f("k.txt", 2)]),
+            GitTree::new(vec![f("a.txt", 1), f("k.txt", 2), f("x.txt", 4)]),
+        ];
+        let base = GitTree::new(vec![f("foo-bar", 9), d("foo", &subs[0])]);
+        let ours = GitTree::new(vec![f("foo-bar", 9), d("foo", &subs[1])]);
+        let theirs = GitTree::new(vec![f("foo-bar", 9), d("foo", &subs[2])]);
+        let raws: Vec<_> = subs.iter().map(GitTree::to_payload).collect();
+        let mut ol = |id: &Oid| subs.iter().find(|t| t.oid() == id).cloned();
+        let owned = match ThreeWayMerge::merge_canonical_trees(
+            Some(&base),
+            Some(&ours),
+            Some(&theirs),
+            &mut ol,
+        ) {
+            CanonicalMergeResult::Clean(t) => t,
+            other => panic!("owned {other:?}"),
+        };
+        let (bp, op, tp) = (base.to_payload(), ours.to_payload(), theirs.to_payload());
+        let mut rl = |id: &Oid| {
+            subs.iter()
+                .position(|t| t.oid() == id)
+                .map(|i| raws[i].as_slice())
+        };
+        let mut wt = |b: &[u8]| Ok(compute_object_oid(ObjectKind::Tree, b));
+        let got = ThreeWayMerge::merge_canonical_tree_refs(
+            Some((base.oid(), GitTreeRef::from_bytes(&bp))),
+            Some((ours.oid(), GitTreeRef::from_bytes(&op))),
+            Some((theirs.oid(), GitTreeRef::from_bytes(&tp))),
+            &mut rl,
+            &mut wt,
+        )
+        .expect("ref");
+        assert_eq!(got, BorrowedMergeResult::Clean(*owned.oid()));
     }
 }

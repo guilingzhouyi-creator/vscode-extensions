@@ -54,38 +54,54 @@ Write-Host "✔ rustfmt clean." -ForegroundColor Green
 
 # 静态检查 (clippy -D warnings)
 Write-Host "`n=== [gate:rust 2/4] Linter & Static Audit (clippy -D warnings) ===" -ForegroundColor Gray
-$procClippy = Start-Process -FilePath $cargoCmd -ArgumentList @("clippy", "--workspace", "--all-targets", "--manifest-path", $manifestPath, "--", "-D", "warnings") -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+$procClippy = Start-Process -FilePath $cargoCmd -ArgumentList @("clippy", "--workspace", "--all-targets", "--features", "dev-ops,testing", "--manifest-path", $manifestPath, "--", "-D", "warnings") -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
 if ($procClippy.ExitCode -ne 0) {
     Write-Error "✖ BLOCK cargo clippy reported warnings or errors."
     exit 1
 }
 Write-Host "✔ clippy clean with zero warnings." -ForegroundColor Green
 
-# 零分配与并发边界扫描
-Write-Host "`n=== [gate:rust 3/4] Zero-Allocation & Safety Proof Scanner ===" -ForegroundColor Gray
-$nodeCmd = if (Get-Command node.exe -ErrorAction SilentlyContinue) { "node.exe" } elseif (Get-Command node -ErrorAction SilentlyContinue) { "node" } else { $null }
-$zeroAllocScript = Join-Path $ProjectRoot "scripts\common\check-zero-alloc-boundary.js"
-if (-not $nodeCmd) {
-    Write-Host "↷ SKIP  node runtime unavailable; zero-allocation boundary scanner skipped." -ForegroundColor Yellow
-} elseif (Test-Path $zeroAllocScript) {
-    $procAlloc = Start-Process -FilePath $nodeCmd -ArgumentList $zeroAllocScript -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
-    if ($procAlloc.ExitCode -ne 0) {
-        Write-Error "✖ BLOCK Zero-allocation or safety proof audit failed."
-        exit 1
-    }
+# 零分配与并发边界扫描（纯 Rust 原生内核自审）
+Write-Host "`n=== [gate:rust 3/4] Native Topology & Zero-Allocation Boundary Scanner ===" -ForegroundColor Gray
+$procAlloc = Start-Process -FilePath $cargoCmd -ArgumentList @("run", "--quiet", "--manifest-path", $manifestPath, "--features", "dev-ops", "--bin", "taxis-dev", "--", "audit", "kernel", "--topology", "--boundary", "--project-root", $ProjectRoot) -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+if ($procAlloc.ExitCode -ne 0) {
+    Write-Error "✖ BLOCK Native kernel topology or zero-allocation boundary audit failed."
+    exit 1
 }
 
-# 单元与集成测试
-Write-Host "`n=== [gate:rust 4/4] Multi-Crate Regression Tests (cargo test) ===" -ForegroundColor Gray
-$testArgs = if ($Fast) {
-    @("test", "--workspace", "--manifest-path", $manifestPath, "--", "--test-threads=4")
-} else {
-    @("test", "--workspace", "--manifest-path", $manifestPath)
+# 单元与集成测试 (优先使用 cargo-nextest 并发加速 + doctest 补齐)
+Write-Host "`n=== [gate:rust 4/4] Multi-Crate Regression Tests ===" -ForegroundColor Gray
+if ($env:CI -and -not $env:CARGO_INCREMENTAL) {
+    $env:CARGO_INCREMENTAL = "0"
 }
-$procTest = Start-Process -FilePath $cargoCmd -ArgumentList $testArgs -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
-if ($procTest.ExitCode -ne 0) {
-    Write-Error "✖ BLOCK Cargo test suite regression detected."
-    exit 1
+$testThreads = [Math]::Max(1, [Environment]::ProcessorCount - 1)
+$cargoBinDir = Split-Path -Parent $cargoCmd
+$nextestBin = if ($cargoBinDir) { Join-Path $cargoBinDir "cargo-nextest.exe" } else { $null }
+$hasNextest = ($null -ne (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) -or ($nextestBin -and (Test-Path -LiteralPath $nextestBin -PathType Leaf))
+if ($hasNextest) {
+    Write-Host "  -> Using cargo-nextest (--test-threads=$testThreads) + cargo test --doc" -ForegroundColor DarkCyan
+    $nextestArgs = @("nextest", "run", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $manifestPath, "--test-threads", [string]$testThreads, "--status-level", "fail")
+    $procTest = Start-Process -FilePath $cargoCmd -ArgumentList $nextestArgs -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+    if ($procTest.ExitCode -ne 0) {
+        Write-Error "✖ BLOCK Cargo nextest suite regression detected."
+        exit 1
+    }
+    $procDoc = Start-Process -FilePath $cargoCmd -ArgumentList @("test", "--doc", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $manifestPath) -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+    if ($procDoc.ExitCode -ne 0) {
+        Write-Error "✖ BLOCK Cargo doctest regression detected."
+        exit 1
+    }
+} else {
+    $testArgs = if ($Fast) {
+        @("test", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $manifestPath, "--", "--test-threads=$testThreads")
+    } else {
+        @("test", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $manifestPath)
+    }
+    $procTest = Start-Process -FilePath $cargoCmd -ArgumentList $testArgs -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+    if ($procTest.ExitCode -ne 0) {
+        Write-Error "✖ BLOCK Cargo test suite regression detected."
+        exit 1
+    }
 }
 Write-Host "✔ All kernel subsystem unit and integration tests passed." -ForegroundColor Green
 

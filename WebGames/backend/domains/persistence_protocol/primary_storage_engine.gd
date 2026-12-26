@@ -5,7 +5,7 @@
 # 依赖与触发: 上游: WorldGateway, AuthService | 下游: SaveManager, GameConfig, EventBusCore
 # 职责说明: 主要数据储存引擎：负责影响游戏世界状态、用户身份与长期一致性的核心数据持久化，
 #           提供基于毫秒级时限的“最小可运行世界状态”快速恢复（TTFI 优化），
-#           严格落实三段式原子写、SHA-256 签名完整性与损坏自动回滚自愈。
+#           严格落实三段式原子写、SHA-256 签名完整性与损坏自动回滚恢复。
 # 退出语义与设计依据: 双域储存架构主要数据域规范
 # ==============================================================================
 
@@ -36,7 +36,7 @@ static func get_instance() -> RefCounted:
 		_instance = PrimaryStorageEngine.new()
 	return _instance
 
-## 快速恢复最小可运行世界状态（极速达成 TTFI）
+## 在预算时限内快速恢复最小可运行世界状态（优化首次可交互时间 TTFI）
 func quick_restore_minimal_state(slot_id: String) -> Dictionary:
 	var clean_slot := slot_id.strip_edges()
 	if clean_slot.is_empty():
@@ -46,6 +46,7 @@ func quick_restore_minimal_state(slot_id: String) -> Dictionary:
 			"duration_ms": 0.0,
 			"state": null
 		}
+	# 记录起始微秒并从主存档管理器读取指定槽位
 	var start_ticks := Time.get_ticks_usec()
 	var load_result: Dictionary = SaveManager.load_game(clean_slot)
 	
@@ -58,6 +59,7 @@ func quick_restore_minimal_state(slot_id: String) -> Dictionary:
 			"state": null
 		}
 
+	# 提取最小世界状态并对超时恢复发出告警日志
 	var save_domains_payload: Dictionary = load_result.get("data", {})
 	var save_metadata: Dictionary = load_result.get("meta", {})
 	var minimal_state := _extract_minimal_state(clean_slot, save_domains_payload, save_metadata)
@@ -77,6 +79,7 @@ func quick_restore_minimal_state(slot_id: String) -> Dictionary:
 
 ## 从完整或部分载荷提取最小状态 DTO
 func _extract_minimal_state(slot_id: String, save_domains_payload: Dictionary, save_metadata: Dictionary) -> MinimumWorldStateDTO:
+	# 拆分核心账户、角色、生命体征与经济段载荷
 	var account_payload: Dictionary = save_domains_payload.get("account", {})
 	var character_payload: Dictionary = save_domains_payload.get("character", {})
 	var lifecycle_payload: Dictionary = save_domains_payload.get("lifecycle", {})
@@ -86,6 +89,7 @@ func _extract_minimal_state(slot_id: String, save_domains_payload: Dictionary, s
 	var character_name: String = String(character_payload.get("name", slot_id))
 	var world_mode: String = String(save_domains_payload.get("world_mode", DEFAULT_WORLD_MODE))
 
+	# 组装最小可运行状态 DTO 及其货币与签名摘要
 	var world_state := MinimumWorldStateDTO.new(account_id, slot_id, character_name, world_mode)
 	world_state.level = int(character_payload.get("level", 1))
 	world_state.current_hp = float(lifecycle_payload.get("hp", DEFAULT_MAX_HP))
@@ -145,6 +149,6 @@ func verify_integrity(slot_id: String) -> bool:
 	var verify_result: Dictionary = SaveManager.load_game(clean_slot)
 	return bool(verify_result.get("success", false)) and bool(verify_result.get("verified", false))
 
-## 测试重置
+## 重置主储存引擎单例实例，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_instance = null

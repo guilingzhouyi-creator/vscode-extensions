@@ -18,7 +18,7 @@ import {
     ANALYZER_COMPLEXITY,
     RULE_CPX_BUD_001,
     RULE_CPX_JST_001,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 import type { SystemTopologyRole } from '../architecture/types';
 
 /**

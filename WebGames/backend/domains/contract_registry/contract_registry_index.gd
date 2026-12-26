@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/contract_registry/contract_registry_index.gd
 # 架构定位: Domain Registry / Specification Catalog
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/contract_registry.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/contract_registry.json | 信号: EventBus 领域广播
 # 职责说明: 集中加载、持有并提供全域 46 域 ↔ 17 视图契约条目的只读检索与审计接口
 # 退出语义与设计依据: 业务域第一性原理 / 契约注册表架构规范
 # ==============================================================================
@@ -80,6 +81,7 @@ func _parse_json_dict(text: String) -> Dictionary:
 
 ## 解包契约各分段结构并重建预建索引
 func _unpack_registry_sections(registry_dictionary: Dictionary) -> bool:
+	# 1. 校验 Schema 版本号与读取 INFRA 豁免域清单
 	_schema_version = int(registry_dictionary.get("$schema_version", 0))
 	if _schema_version != SUPPORTED_SCHEMA_VERSION:
 		ErrorReporter.emit_error(DOMAIN_NAME, "CONFIG_SCHEMA_UNSUPPORTED", SystemBaseMessages.format(SystemBaseMessages.MSG_CONTRACT_SCHEMA_UNSUPPORTED, {"version": _schema_version, "expected": SUPPORTED_SCHEMA_VERSION}))
@@ -90,12 +92,14 @@ func _unpack_registry_sections(registry_dictionary: Dictionary) -> bool:
 		for raw_domain in raw_infra:
 			_infra_domains.append(String(raw_domain))
 
+	# 2. 执行全表结构校验（重复 ID / 必填字段 / INFRA 豁免一致性）
 	var validation_result := validate_config(registry_dictionary)
 	if not bool(validation_result.get("valid", false)):
 		var validation_errors: Array = validation_result.get("errors", [])
 		ErrorReporter.emit_error(DOMAIN_NAME, "CONFIG_VALIDATION_FAILED", SystemBaseMessages.format(SystemBaseMessages.MSG_CONTRACT_VALIDATION_FAILED, {"errors": "; ".join(validation_errors)}))
 		return false
 
+	# 3. 反序列化契约条目与反向孤儿记录，并构建 O(1) 多键索引
 	var raw_entries: Variant = registry_dictionary.get("entries", [])
 	if raw_entries is Array:
 		for raw_entry in raw_entries:
@@ -148,6 +152,7 @@ func _load_from_config() -> void:
 ## 配置字典结构校验（B2 门禁阻断）：schema 版本/必填字段/重复 ID/INFRA 豁免一致性逐项检查，
 ## 返回 {valid, errors}；损坏配置由 _load_from_config 拒绝装载
 static func validate_config(config_payload: Dictionary) -> Dictionary:
+	# 1. 校验顶层 Schema 版本与提取基准清单
 	var errors: Array[String] = []
 	if int(config_payload.get("$schema_version", -1)) != SUPPORTED_SCHEMA_VERSION:
 		errors.append("SCHEMA_VERSION_MISMATCH")
@@ -155,6 +160,7 @@ static func validate_config(config_payload: Dictionary) -> Dictionary:
 	var infra_list: Array = config_payload.get("infra_domains", []) if config_payload.get("infra_domains", []) is Array else []
 	var raw_entries: Array = config_payload.get("entries", []) if config_payload.get("entries", []) is Array else []
 	var seen_ids: Dictionary = {}
+	# 2. 逐条检查字典类型、必填三元字段、ID 唯一性与 INFRA 豁免一致
 	for raw_entry in raw_entries:
 		if not raw_entry is Dictionary:
 			errors.append("ENTRY_NOT_DICTIONARY")
@@ -176,6 +182,7 @@ static func validate_config(config_payload: Dictionary) -> Dictionary:
 	return {"valid": errors.is_empty(), "errors": errors}
 
 
+## 向多键索引桶追加契约条目（桶不存在时自动初始化数组）
 static func _append_index_bucket(index_map: Dictionary, bucket_key: Variant, entry: Variant) -> void:
 	if not index_map.has(bucket_key):
 		index_map[bucket_key] = []
@@ -271,7 +278,7 @@ static func has_contract(contract_id: String) -> bool:
 
 
 ## 完整性审计：对 coverage_marker=MISSING 的未覆盖域返回缺失 DTO/事件/命令 三清单
-## （数据驱动推导，不再硬编码目标域列表）
+## （由数据驱动推导目标域列表）
 static func audit_completeness() -> Dictionary:
 	ensure_loaded()
 	var missing_dto: Array[String] = []

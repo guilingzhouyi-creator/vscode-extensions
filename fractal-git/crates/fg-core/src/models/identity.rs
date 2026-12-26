@@ -6,11 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::constants::cli::CliTag;
 use crate::error::{FractalError, FractalResult};
 use crate::models::authority::{AuthorityClaims, AuthoritySecret, AUTHORITY_REMEDIATION};
 
 /// Registered CLI tag reused for every authority rejection.
-const BREACH_TAG: &str = "[AUTHORITY_BREACH]";
+const BREACH_TAG: &str = CliTag::AUTHORITY_BREACH;
 
 /// Contextual identity credentials accompanying an agent push or materialization request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

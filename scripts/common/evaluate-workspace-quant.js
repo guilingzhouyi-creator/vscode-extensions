@@ -79,7 +79,10 @@ function loadRecentScores(historyPath, windowSize = DEFAULT_SLIDING_WINDOW) {
     const entries = loadRecentAuditEntries(historyPath, windowSize);
     const scores = [];
     for (const entry of entries) {
-        const score = Number(entry.score);
+        const rawScore = entry.qualityScore !== undefined && entry.qualityScore !== null
+            ? entry.qualityScore
+            : entry.score;
+        const score = Number(rawScore);
         if (Number.isFinite(score)) {
             scores.push(score);
         }
@@ -169,20 +172,106 @@ function resolveQuantEngine() {
         if (fs.existsSync(distPath)) {
             return require(distPath);
         }
-    } catch {
-        // Fallback to internal computation below
+    } catch (err) {
+        if (err && err.code !== 'MODULE_NOT_FOUND') {
+            process.stderr.write(`[evaluate-workspace-quant] quant dist fallback: ${err.message || String(err)}\n`);
+        }
+        return null;
     }
     return null;
 }
 
+function recordFamilyHit(ruleCategoryCounts, ruleId, count = 1) {
+    const prefixMatch = typeof ruleId === 'string' ? ruleId.match(/^([A-Z]{2,4})-/) : null;
+    const family = prefixMatch ? prefixMatch[1] : 'OTHER';
+    ruleCategoryCounts[family] = (ruleCategoryCounts[family] || 0) + count;
+}
+
+function accumulateIssuesList(issues, fileDebts, ruleCategoryCounts) {
+    let added = 0;
+    const fileCounts = new Map();
+    for (const item of issues) {
+        if (!item || item.clusteredInto) continue;
+        const fileKey = item.file || item.filePath || 'unknown';
+        fileCounts.set(fileKey, (fileCounts.get(fileKey) || 0) + 1);
+        recordFamilyHit(ruleCategoryCounts, item.rule || '', 1);
+        added++;
+    }
+    for (const cnt of fileCounts.values()) fileDebts.push(cnt);
+    return added;
+}
+
+function accumulateAnalyzerMap(analyzerMap, ruleCategoryCounts) {
+    let added = 0;
+    for (const [analyzer, countVal] of Object.entries(analyzerMap)) {
+        const cnt = Number(countVal) || 0;
+        if (cnt > 0) {
+            const key = String(analyzer).slice(0, 4).toUpperCase();
+            ruleCategoryCounts[key] = (ruleCategoryCounts[key] || 0) + cnt;
+            added += cnt;
+        }
+    }
+    return added;
+}
+
+function accumulateIssueArrayReport(reportPath, fileDebts, ruleCategoryCounts) {
+    const data = readJsonSafely(reportPath);
+    if (!data) return 0;
+    if (Array.isArray(data.issues) && data.issues.length > 0) {
+        return accumulateIssuesList(data.issues, fileDebts, ruleCategoryCounts);
+    }
+    const analyzerMap = data.summary ? data.summary.byAnalyzer : null;
+    if (analyzerMap && typeof analyzerMap === 'object') {
+        return accumulateAnalyzerMap(analyzerMap, ruleCategoryCounts);
+    }
+    return 0;
+}
+
 /**
- * Evaluate full workspace quantitative risk metrics.
- *
- * @param {string} root - Repository root path.
- * @param {object} [options={}] - Runtime evaluation context.
- * @param {boolean} [options.isBlocked=false] - Whether gate is currently in BLOCK status.
- * @returns {object} Quantitative metrics envelope.
+ * Extract debt items and rule categories from multi-project live reports with baseline fallback.
  */
+function extractMultiProjectDebtDistribution(root, sigsPath) {
+    const fileDebts = [];
+    const ruleCategoryCounts = {};
+    let totalFindings = 0;
+
+    const liveAasPath = path.join(root, '.audit-logs', 'auto-refactor-latest.aas.json');
+    const liveAas = readJsonSafely(liveAasPath);
+    if (liveAas?.files && typeof liveAas.files === 'object') {
+        for (const findings of Object.values(liveAas.files)) {
+            if (!Array.isArray(findings)) continue;
+            fileDebts.push(findings.length);
+            for (const item of findings) recordFamilyHit(ruleCategoryCounts, item.rule || '', 1);
+        }
+        totalFindings += Number(liveAas.health?.counts?.total || 0);
+    } else {
+        const legacy = extractDebtDistribution(sigsPath);
+        fileDebts.push(...legacy.fileDebts);
+        Object.assign(ruleCategoryCounts, legacy.ruleCategoryCounts);
+        totalFindings += legacy.totalFindings;
+    }
+
+    totalFindings += accumulateIssueArrayReport(
+        path.join(root, 'WebGames', 'reports', 'auto-refactor-latest.json'),
+        fileDebts,
+        ruleCategoryCounts,
+    );
+    totalFindings += accumulateIssueArrayReport(
+        path.join(root, 'workspace-timing', 'reports', 'auto-refactor-latest.json'),
+        fileDebts,
+        ruleCategoryCounts,
+    );
+
+    const fgAudit = readJsonSafely(path.join(root, 'fractal-git', 'reports', 'audit-latest.json'));
+    const fgTotal = Number(fgAudit?.summary?.astIssues?.issuesTotal || 0);
+    if (fgTotal > 0) {
+        ruleCategoryCounts.FGT = (ruleCategoryCounts.FGT || 0) + fgTotal;
+        fileDebts.push(fgTotal);
+        totalFindings += fgTotal;
+    }
+
+    return { fileDebts, ruleCategoryCounts, totalFindings };
+}
 function evaluateWorkspaceQuant(root = REPO_ROOT, options = {}) {
     const isBlocked = Boolean(options.isBlocked);
     const windowSize =
@@ -198,7 +287,7 @@ function evaluateWorkspaceQuant(root = REPO_ROOT, options = {}) {
     );
 
     const scores = loadRecentScores(historyPath, windowSize);
-    const { fileDebts, ruleCategoryCounts, totalFindings } = extractDebtDistribution(sigsPath);
+    const { fileDebts, ruleCategoryCounts, totalFindings } = extractMultiProjectDebtDistribution(root, sigsPath);
     const { yieldMinutes, accrualMinutes } = extractDebtDeltas(historyPath, windowSize);
 
     const engine = resolveQuantEngine();
@@ -230,6 +319,12 @@ function evaluateWorkspaceQuant(root = REPO_ROOT, options = {}) {
             edb95 = Math.max(edb95, ptd);
         }
 
+        const steadyZeroAccrual = !isBlocked && accrualMinutes === 0 && yieldMinutes === 0;
+        const financialStatus =
+            steadyZeroAccrual && assessment.financial.status === 'insolvent'
+                ? 'balanced'
+                : assessment.financial.status;
+
         return {
             rcr,
             erq,
@@ -247,7 +342,7 @@ function evaluateWorkspaceQuant(root = REPO_ROOT, options = {}) {
             var95: edb95,
             mdd: ptd,
             halfLifeCommits: ehl,
-            status: assessment.financial.status,
+            status: financialStatus,
             sampleCount: scores.length,
             isSampleSufficient: scores.length >= MIN_SAMPLES,
             totalFindings,

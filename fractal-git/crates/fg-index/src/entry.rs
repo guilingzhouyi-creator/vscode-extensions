@@ -89,6 +89,134 @@ impl StagingEntry {
     }
 }
 
+/// Full 64-bit filesystem stat snapshot for an index entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntryStat {
+    /// File size in bytes.
+    pub size: u64,
+    /// Modification time, whole seconds since the Unix epoch.
+    pub mtime_seconds: i64,
+    /// Modification time, sub-second nanoseconds.
+    pub mtime_nanos: u32,
+    /// Status-change (or creation on Windows) time, whole seconds since the Unix epoch.
+    pub ctime_seconds: i64,
+    /// Status-change (or creation on Windows) time, sub-second nanoseconds.
+    pub ctime_nanos: u32,
+    /// Device identifier of the containing filesystem.
+    pub dev: u64,
+    /// Inode number within that device.
+    pub ino: u64,
+}
+
+#[cfg(not(unix))]
+fn system_time_to_unix_parts(time: std::time::SystemTime) -> (i64, u32) {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(dur) => (
+            i64::try_from(dur.as_secs()).unwrap_or(i64::MAX),
+            dur.subsec_nanos(),
+        ),
+        Err(before_epoch) => {
+            let dur = before_epoch.duration();
+            let secs = i64::try_from(dur.as_secs()).unwrap_or(i64::MAX);
+            if dur.subsec_nanos() == 0 {
+                (-secs, 0)
+            } else {
+                (-secs - 1, 1_000_000_000 - dur.subsec_nanos())
+            }
+        }
+    }
+}
+
+/// Extracts a full 64-bit [`EntryStat`] snapshot from filesystem metadata.
+pub fn stat_from_metadata(meta: &std::fs::Metadata) -> EntryStat {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        EntryStat {
+            size: meta.len(),
+            mtime_seconds: meta.mtime(),
+            mtime_nanos: u32::try_from(meta.mtime_nsec().max(0)).unwrap_or(0),
+            ctime_seconds: meta.ctime(),
+            ctime_nanos: u32::try_from(meta.ctime_nsec().max(0)).unwrap_or(0),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let (mtime_seconds, mtime_nanos) = meta
+            .modified()
+            .ok()
+            .map_or((0, 0), system_time_to_unix_parts);
+        let (ctime_seconds, ctime_nanos) = meta
+            .created()
+            .ok()
+            .map_or((0, 0), system_time_to_unix_parts);
+        EntryStat {
+            size: meta.len(),
+            mtime_seconds,
+            mtime_nanos,
+            ctime_seconds,
+            ctime_nanos,
+            dev: 0,
+            ino: 0,
+        }
+    }
+}
+
+/// One staged entry with its cached filesystem metadata and behavioural flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// Worktree-relative path using `/` separators.
+    pub path: String,
+    /// Kind of file recorded.
+    pub mode: FileMode,
+    /// Object the entry resolves to.
+    pub oid: Oid,
+    /// Merge stage the entry belongs to.
+    pub stage: IndexStage,
+    /// Cached `st_size` from the last hash.
+    pub size: u64,
+    /// Cached modification time, seconds since the epoch.
+    pub mtime_seconds: i64,
+    /// Cached modification time nanoseconds.
+    pub mtime_nanos: u32,
+    /// Cached status-change time, seconds since the epoch.
+    pub ctime_seconds: i64,
+    /// Cached status-change time nanoseconds.
+    pub ctime_nanos: u32,
+    /// Cached device identifier.
+    pub dev: u64,
+    /// Cached inode number.
+    pub ino: u64,
+    /// Whether the entry is marked assume-valid.
+    pub assume_valid: bool,
+    /// Whether the entry is marked skip-worktree.
+    pub skip_worktree: bool,
+    /// Whether the entry records an intent-to-add path.
+    pub intent_to_add: bool,
+}
+
+impl IndexEntry {
+    /// Projects this entry onto the minimal in-memory staging record.
+    pub fn to_staging_entry(&self) -> StagingEntry {
+        StagingEntry::with_stage(self.path.clone(), self.mode, self.oid, self.stage)
+    }
+
+    /// Extracts the cached 64-bit stat snapshot carried by this entry.
+    pub const fn stat(&self) -> EntryStat {
+        EntryStat {
+            size: self.size,
+            mtime_seconds: self.mtime_seconds,
+            mtime_nanos: self.mtime_nanos,
+            ctime_seconds: self.ctime_seconds,
+            ctime_nanos: self.ctime_nanos,
+            dev: self.dev,
+            ino: self.ino,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fg_core::models::{FileMode, IndexStage, Oid};
@@ -143,5 +271,22 @@ mod tests {
     fn regular_file_with_slash_is_not_sparse() {
         let entry = StagingEntry::new("weird/", FileMode::RegularFile, oid_from(4));
         assert!(!entry.is_sparse_directory());
+    }
+
+    #[test]
+    fn stat_from_metadata_populates_size_and_timestamps() {
+        let path = std::env::temp_dir().join(format!(
+            "fg_entry_stat_{}_{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::write(&path, b"hello stat").expect("write temp file");
+        let meta = std::fs::metadata(&path).expect("metadata");
+        let stat = super::stat_from_metadata(&meta);
+        assert_eq!(stat.size, 10);
+        assert!(stat.mtime_seconds > 0);
+        let _ = std::fs::remove_file(&path);
     }
 }

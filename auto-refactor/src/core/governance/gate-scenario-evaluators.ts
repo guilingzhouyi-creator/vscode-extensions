@@ -61,6 +61,27 @@ const CATEGORY_MAINTAINABILITY = 'maintainability';
 
 const SHELL_SCRIPT_EXT = '.sh';
 const POWERSHELL_SCRIPT_EXT = '.ps1';
+const DEFAULT_COMMIT_MSG_SCRIPT_PATH = 'scripts/commit-msg-gate.sh';
+const DEFAULT_PRE_COMMIT_SCRIPT_PATH = 'scripts/pre-commit-gate.sh';
+
+/** Optional overrides for default gate script paths in scenario evaluators. */
+export interface GateScenarioEvaluatorOptions {
+    /** Fallback relative path for pre-commit gate script when no hook file is present. */
+    readonly defaultPreCommitScriptPath?: string;
+    /** Fallback relative path for commit-msg gate script when no hook file is present. */
+    readonly defaultCommitMsgScriptPath?: string;
+}
+
+function resolveDefaultGateScriptPath(
+    discoveredFiles: readonly string[],
+    pattern: RegExp,
+    explicitDefault: string | undefined,
+    fallbackPath: string,
+): string {
+    if (explicitDefault) return explicitDefault;
+    const matched = discoveredFiles.find((filePath) => pattern.test(filePath));
+    return matched ? matched.replace(/\\/g, '/') : fallbackPath;
+}
 
 /** Strongly typed parameters for creating a gate governance issue. */
 export interface GateIssueParams {
@@ -727,8 +748,13 @@ function auditForbiddenTermsBilingualParity(termsContent: string, issues: Issue[
  *
  * @param context - Repository archetype analysis context.
  * @param issues - Target array for appending findings.
+ * @param options - Optional script-path overrides for default commit-msg hook resolution.
  */
-export function auditCommitMsgStyle(context: RepoArchetypeContext, issues: Issue[]): void {
+export function auditCommitMsgStyle(
+    context: RepoArchetypeContext,
+    issues: Issue[],
+    options: GateScenarioEvaluatorOptions = {},
+): void {
     if (context.hooks.allHookFiles.length === 0) return;
 
     const gateScriptsContent = Object.values(context.gateScripts.contents).join('\n');
@@ -741,7 +767,12 @@ export function auditCommitMsgStyle(context: RepoArchetypeContext, issues: Issue
 
     const relHookPath = context.hooks.commitMsg
         ? path.relative(context.root, context.hooks.commitMsg.filePath).replace(/\\/g, '/')
-        : 'scripts/ps1/commit-msg-gate.ps1';
+        : resolveDefaultGateScriptPath(
+              context.gateScripts.files,
+              /commit-msg/i,
+              options.defaultCommitMsgScriptPath,
+              DEFAULT_COMMIT_MSG_SCRIPT_PATH,
+          );
 
     if (!wiresStyleCheck) {
         issues.push(
@@ -780,8 +811,13 @@ export function auditCommitMsgStyle(context: RepoArchetypeContext, issues: Issue
  *
  * @param context - Repository archetype analysis context.
  * @param issues - Target array for appending findings.
+ * @param options - Optional script-path overrides for default pre-commit hook resolution.
  */
-export function auditAstSliceGuard(context: RepoArchetypeContext, issues: Issue[]): void {
+export function auditAstSliceGuard(
+    context: RepoArchetypeContext,
+    issues: Issue[],
+    options: GateScenarioEvaluatorOptions = {},
+): void {
     if (context.hooks.allHookFiles.length === 0) return;
 
     const preCommitContent = [
@@ -793,7 +829,12 @@ export function auditAstSliceGuard(context: RepoArchetypeContext, issues: Issue[
 
     const relPath = context.hooks.preCommit
         ? path.relative(context.root, context.hooks.preCommit.filePath).replace(/\\/g, '/')
-        : 'scripts/ps1/pre-commit-gate.ps1';
+        : resolveDefaultGateScriptPath(
+              context.gateScripts.files,
+              /pre-commit/i,
+              options.defaultPreCommitScriptPath,
+              DEFAULT_PRE_COMMIT_SCRIPT_PATH,
+          );
 
     const hasAstSliceCheck =
         /validate-staged-slice|ast[-_]slice|complexity.*depth|CC\s*<=\s*15/i.test(preCommitContent);

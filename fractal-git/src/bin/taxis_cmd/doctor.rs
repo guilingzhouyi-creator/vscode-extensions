@@ -4,7 +4,8 @@
 //!   and reports every mismatch instead of stopping at the first one.
 //! Dependencies & Triggers: Dispatched by `taxis doctor`; reads the container and the workspace entry.
 //! Responsibilities: Classify the workspace entry, compare it with `META.layout_mode`, verify the
-//!   container decodes and every section re-encodes, and confirm the guard file and hidden attribute.
+//!   container decodes and every section re-encodes, and confirm native isolation (zero `.git`
+//!   sentinel) and hidden attribute.
 //! Exit Semantics & Design Rationale:
 //!   - Classification goes through `symlink_metadata`, not `Path::exists`. On Windows an orphaned
 //!     junction reports as an existing path while every child path reports as absent, so an existence
@@ -12,9 +13,10 @@
 //!     repairs.
 //!   - Every finding is collected before reporting. Stopping at the first mismatch would make the
 //!     operator re-run the command once per defect.
-//!   - The guard file and the hidden attribute are repaired, because both are derivable from the
-//!     format and neither carries user data. Anything that would rewrite a section is reported only:
-//!     silently repairing a section could discard the very records the operator is trying to recover.
+//!   - The hidden attribute is repaired because it is derivable from the repository directory alone;
+//!     any `.git` sentinel inside `.taxis/` is flagged as a native isolation violation. Anything that
+//!     would rewrite a section is reported only: silently repairing a section could discard the very
+//!     records the operator is trying to recover.
 //!   - The command is idempotent. A second run over a healthy repository reports no repairs.
 
 use std::path::Path;
@@ -146,14 +148,31 @@ fn inspect(workspace_root: &Path) -> Vec<Finding> {
         }
     };
 
+    let mut is_normal_mode = false;
     if let Some(ref loaded) = document {
+        is_normal_mode = loaded.meta.repo_mode.is_normal();
+        findings.push(Finding {
+            check: "repository mode",
+            status: "PASS",
+            detail: format!("{} (immutable)", loaded.meta.repo_mode.as_str()),
+        });
         check_layout_matches_metadata(loaded.meta.layout_mode, &layout, &mut findings);
         check_sections(loaded, &mut findings);
     }
 
-    check_guard_file(&repo_dir, &mut findings);
-    check_policy_vault(&repo_dir, &mut findings);
-    check_legacy_branches(&repo_dir, &mut findings);
+    check_no_git_sentinel(&repo_dir, &mut findings);
+    if !is_normal_mode {
+        let vault_spec = check_policy_vault(&repo_dir, &mut findings);
+        check_legacy_branches(
+            &repo_dir,
+            (document.as_ref(), vault_spec.as_ref()),
+            &mut findings,
+        );
+        check_materialized_cache(&repo_dir, &mut findings);
+        check_warm_slot_ring(&repo_dir, &mut findings);
+        check_ephemeral_overlays(&repo_dir, &mut findings);
+        check_env_seed_store(&repo_dir, &mut findings);
+    }
     check_hidden(&repo_dir, &mut findings);
 
     findings
@@ -245,53 +264,42 @@ fn check_sections(document: &RepoDocument, findings: &mut Vec<Finding>) {
     }
 }
 
-/// Verifies the guard file, rewriting it when it is absent or wrong.
-fn check_guard_file(repo_dir: &Path, findings: &mut Vec<Finding>) {
-    let observed = fg_native::read_guard_file(repo_dir);
-    let needs_repair = match observed {
-        Ok(Some(ref contents)) => contents != fg_native::GUARD_FILE_CONTENT,
-        Ok(None) => true,
-        Err(_) => true,
-    };
-
-    if !needs_repair {
+/// Verifies that no `.git` sentinel file or directory exists inside `.taxis/`.
+fn check_no_git_sentinel(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    if repo_dir.join(".git").exists() {
         findings.push(Finding {
-            check: "guard file",
-            status: "PASS",
-            detail: "present and correct".to_owned(),
-        });
-        return;
-    }
-
-    match fg_native::write_guard_file(repo_dir) {
-        Ok(()) => findings.push(Finding {
-            check: "guard file",
-            status: "WARN",
-            detail: "was missing or wrong; rewritten".to_owned(),
-        }),
-        Err(write_err) => findings.push(Finding {
-            check: "guard file",
+            check: "native isolation",
             status: "FAIL",
-            detail: format!("cannot rewrite: {write_err}"),
-        }),
+            detail: "prohibited .git sentinel detected inside .taxis directory".to_owned(),
+        });
+    } else {
+        findings.push(Finding {
+            check: "native isolation",
+            status: "PASS",
+            detail: "zero .git sentinel inside .taxis directory".to_owned(),
+        });
     }
 }
 
 /// Verifies presence and HMAC-SM3 integrity of hidden `.taxis-policy.txp` without auto-recreating.
-fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
+fn check_policy_vault(
+    repo_dir: &Path,
+    findings: &mut Vec<Finding>,
+) -> Option<fg_core::models::BranchPolicySpec> {
     match fg_topology::PolicyVaultStore::load_state(repo_dir) {
         fg_topology::PolicyVaultState::Sealed(loaded) => {
             findings.push(Finding {
                 check: "policy vault",
                 status: "PASS",
                 detail: format!(
-                    "verified TXPF v1 (rev={}, branch_tier={}, commit_tier={:?}, locked={})",
+                    "verified TXPF v1 (schema=4, rev={}, branch_tier={}, commit_tier={:?}, locked={})",
                     loaded.payload.revision,
                     loaded.payload.branch_floor,
                     loaded.payload.commit_floor,
                     loaded.payload.locked_by_authority
                 ),
             });
+            Some(loaded.payload.branch_spec)
         }
         fg_topology::PolicyVaultState::MissingAfterInit { expected_path, .. } => {
             findings.push(Finding {
@@ -302,6 +310,7 @@ fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
                     expected_path.display()
                 ),
             });
+            None
         }
         fg_topology::PolicyVaultState::TamperedOrCorrupt { path, reason } => {
             findings.push(Finding {
@@ -312,6 +321,7 @@ fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
                     path.display()
                 ),
             });
+            None
         }
         fg_topology::PolicyVaultState::UninitializedExternal => {
             findings.push(Finding {
@@ -320,30 +330,42 @@ fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
                 detail: "policy vault not sealed for initialized store; run 'taxis policy init'"
                     .to_owned(),
             });
+            None
         }
     }
 }
 
 /// Audits local branch refs against the repository's 5-tier taxonomy and D/F `/main` rule.
-fn check_legacy_branches(repo_dir: &Path, findings: &mut Vec<Finding>) {
-    let floor = fg_gate::BranchGovernanceFloor::resolve(repo_dir);
-    let Ok(all_refs) = fg_topology::DiskRefStore::new(repo_dir).list_all() else {
-        return;
+fn check_legacy_branches(
+    repo_dir: &Path,
+    loaded_state: (
+        Option<&RepoDocument>,
+        Option<&fg_core::models::BranchPolicySpec>,
+    ),
+    findings: &mut Vec<Finding>,
+) {
+    let (document, vault_spec) = loaded_state;
+    let fallback_floor;
+    let spec = if let Some(existing) = vault_spec {
+        existing
+    } else {
+        fallback_floor = fg_gate::BranchGovernanceFloor::resolve(repo_dir);
+        &fallback_floor.spec
     };
-    let mut legacy_cards = Vec::new();
     let mut non_canonical = Vec::new();
-    for (full_ref, _) in all_refs {
-        let Some(short) = full_ref.strip_prefix("refs/heads/") else {
-            continue;
-        };
-        if fg_topology::FractalRef::is_predecessor_card_ref(&full_ref) {
-            legacy_cards.push(short.to_owned());
+    if let Some(doc) = document {
+        for rec in doc.refs.records() {
+            collect_non_canonical_branch(&rec.name, spec, &mut non_canonical);
         }
-        if fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec, false).is_err() {
-            non_canonical.push(short.to_owned());
+    } else {
+        let Ok(all_refs) = fg_topology::DiskRefStore::new(repo_dir).list_all() else {
+            return;
+        };
+        for (full_ref, _) in all_refs {
+            collect_non_canonical_branch(&full_ref, spec, &mut non_canonical);
         }
     }
-    if legacy_cards.is_empty() && non_canonical.is_empty() {
+    if non_canonical.is_empty() {
         findings.push(Finding {
             check: "branch taxonomy",
             status: "PASS",
@@ -354,12 +376,83 @@ fn check_legacy_branches(repo_dir: &Path, findings: &mut Vec<Finding>) {
             check: "branch taxonomy",
             status: "WARN",
             detail: format!(
-                "{} non-canonical/legacy branch(es): {}; run 'taxis branch migrate' or 'taxis branch -m'",
+                "{} non-canonical branch(es): {}; rename with 'taxis branch -m'",
                 non_canonical.len(),
                 non_canonical.join(", ")
             ),
         });
     }
+}
+
+fn collect_non_canonical_branch(
+    full_ref: &str,
+    spec: &fg_core::models::BranchPolicySpec,
+    non_canonical: &mut Vec<String>,
+) {
+    let Some(short) = full_ref.strip_prefix("refs/heads/") else {
+        return;
+    };
+    if fg_topology::FractalRef::from_git_ref_checked(full_ref, spec).is_err() {
+        non_canonical.push(short.to_owned());
+    }
+}
+
+/// Verifies the L1 materialized CAS blob ring index CRC32C and checks for stale staging artifacts.
+fn check_materialized_cache(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    let summary =
+        super::worktree_projection::open_materialized_pool_for_repo(repo_dir).inspect_health();
+    findings.push(Finding {
+        check: "materialized cache",
+        status: if summary.healthy { "PASS" } else { "WARN" },
+        detail: summary.detail,
+    });
+}
+
+/// Verifies the L2 warm worktree slot ring (`slots.txm` CRC32C integrity).
+fn check_warm_slot_ring(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    let summary =
+        super::worktree_projection::open_warm_slot_ring_for_repo(repo_dir).inspect_health();
+    findings.push(Finding {
+        check: "warm slot ring",
+        status: if summary.healthy { "PASS" } else { "WARN" },
+        detail: summary.detail,
+    });
+}
+
+/// Verifies persisted `.txo` ephemeral overlay files (`TXOV` CRC32C integrity).
+fn check_ephemeral_overlays(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    let summary = fg_storage::OverlayStore::open_default(repo_dir).inspect_health();
+    findings.push(Finding {
+        check: "ephemeral overlays",
+        status: if summary.healthy { "PASS" } else { "WARN" },
+        detail: summary.detail,
+    });
+}
+
+/// Verifies `<common_dir>/cache/env-seeds/seeds.txm` (`TXES` CRC32C integrity and payload presence).
+fn check_env_seed_store(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    let summary = fg_storage::EnvSeedStore::open_for_repo(repo_dir).inspect_health();
+    let healthy = !summary.index_corrupt && summary.missing_payloads == 0;
+    let detail = if summary.index_corrupt {
+        "corrupt cache/env-seeds/seeds.txm CRC32C".to_owned()
+    } else if summary.missing_payloads > 0 {
+        format!(
+            "{} env seed payload(s) missing on disk",
+            summary.missing_payloads
+        )
+    } else if summary.seed_count == 0 {
+        "no env seeds stored yet".to_owned()
+    } else {
+        format!(
+            "{} env seed(s) verified ({} B)",
+            summary.seed_count, summary.total_bytes
+        )
+    };
+    findings.push(Finding {
+        check: "env seed store",
+        status: if healthy { "PASS" } else { "WARN" },
+        detail,
+    });
 }
 
 /// Reports the hidden attribute; a missing attribute is repaired where the platform supports it.

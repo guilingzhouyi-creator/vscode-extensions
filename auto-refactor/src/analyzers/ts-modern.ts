@@ -19,9 +19,8 @@
 import type { Issue } from '../core/types';
 import { SEVERITY_WARNING, SEVERITY_INFO } from '../core/types';
 import { REGEX } from '../core/constants';
-import { ANALYZER_TYPESCRIPT_MODERN } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_TYPESCRIPT_MODERN } from '../core/scoring/dimension-literals';
 import type { SourceMaskConfig } from '../core/policy/source-mask';
-import { sharedMemoryGovernor, CacheEvictionTier } from '../core/memory/memory-governor';
 import {
     DeclarativeModernAnalyzer,
     type DeclarativeLineRule,
@@ -37,13 +36,11 @@ const DECLARATION_SUFFIX = '.d.ts';
 /** Extensions that may carry type annotations; the type-position rules skip plain JavaScript. */
 const TYPED_EXTENSIONS = ['.ts', '.tsx'];
 
-const TS_QUOTE_CHARS = '"\'`';
-
 /** Comment/literal syntax of the TS/JS family, handed to the shared source masker. */
 const TS_MASK: SourceMaskConfig = {
     lineComment: '//',
     blockComment: { open: '/*', close: '*/' },
-    quoteChars: TS_QUOTE_CHARS,
+    quoteChars: '\'"`',
     multilineTemplates: true,
 };
 
@@ -73,11 +70,18 @@ function isTypedPath(file: string): boolean {
 }
 
 const esmSyntaxByLinesCache = new WeakMap<readonly string[], boolean>();
+const TS_ESM_LINE_RE = /^\s*(?:import|export)\b/;
 
 function hasEsmSyntaxInMaskedLines(maskedLines: readonly string[]): boolean {
     let cached = esmSyntaxByLinesCache.get(maskedLines);
     if (cached === undefined) {
-        cached = REGEX.SYNTAX.TS_ESM_SYNTAX.test(maskedLines.join('\n'));
+        cached = false;
+        for (let i = 0; i < maskedLines.length; i++) {
+            if (TS_ESM_LINE_RE.test(maskedLines[i])) {
+                cached = true;
+                break;
+            }
+        }
         esmSyntaxByLinesCache.set(maskedLines, cached);
     }
     return cached;
@@ -269,7 +273,9 @@ export class TsModernAnalyzer extends DeclarativeModernAnalyzer {
             const trimmed = line.trim();
             if (trimmed.length === 0) continue;
 
-            const isStartOfDisposable = ISOLATED_DISPOSABLE_RE.test(line);
+            const isStartOfDisposable =
+                (hasSubstr(line, 'vscode.') || hasSubstr(line, 'setInterval')) &&
+                ISOLATED_DISPOSABLE_RE.test(line);
             const notPassedAsArg = !isArgOnPreviousLine(masked, i);
             if (isStartOfDisposable && openParenDepth === 0 && notPassedAsArg) {
                 const matchResult = line.match(ISOLATED_DISPOSABLE_RE)!;
@@ -311,36 +317,59 @@ export class TsModernAnalyzer extends DeclarativeModernAnalyzer {
         }
     }
 
+    private collectImportLineIndices(masked: readonly string[]): Set<number> {
+        const importLines = new Set<number>();
+        for (let index = 0; index < masked.length; index += 1) {
+            const line = masked[index];
+            if (hasSubstr(line, 'import') && REGEX.SYNTAX.TS_NAMED_IMPORT.test(line)) {
+                importLines.add(index);
+            }
+        }
+        return importLines;
+    }
+
+    private collectTypeOnlyClauseNames(
+        names: readonly string[],
+        masked: readonly string[],
+        importLines: Set<number>,
+        isTypeByNameMap: Map<string, boolean>,
+    ): string[] {
+        const typeOnly: string[] = [];
+        for (let nameIdx = 0; nameIdx < names.length; nameIdx++) {
+            const name = names[nameIdx];
+            let isType = isTypeByNameMap.get(name);
+            if (isType === undefined) {
+                isType = this.isTypeOnlyName(name, masked, importLines);
+                isTypeByNameMap.set(name, isType);
+            }
+            if (isType) {
+                typeOnly.push(name);
+            }
+        }
+        return typeOnly;
+    }
+
     private reportTypeOnlyImports(
         masked: readonly string[],
         raw: readonly string[],
         file: string,
         out: Issue[],
     ): void {
-        const importLines = new Set<number>();
-        for (let index = 0; index < masked.length; index += 1) {
-            if (REGEX.SYNTAX.TS_NAMED_IMPORT.test(masked[index])) importLines.add(index);
-        }
+        const importLines = this.collectImportLineIndices(masked);
         if (importLines.size === 0) return;
 
         const clauses = collectImportClauses(masked, importLines);
-        const lineIndexByWord = buildCandidateLineIndex(masked, importLines, clauses);
+        if (clauses.length === 0) return;
         const isTypeByNameMap = new Map<string, boolean>();
 
         for (let clauseIdx = 0; clauseIdx < clauses.length; clauseIdx++) {
             const { lineIndex, names } = clauses[clauseIdx];
-            const typeOnly: string[] = [];
-            for (let nameIdx = 0; nameIdx < names.length; nameIdx++) {
-                const name = names[nameIdx];
-                let isType = isTypeByNameMap.get(name);
-                if (isType === undefined) {
-                    isType = this.isTypeOnlyName(name, masked, importLines, lineIndexByWord);
-                    isTypeByNameMap.set(name, isType);
-                }
-                if (isType) {
-                    typeOnly.push(name);
-                }
-            }
+            const typeOnly = this.collectTypeOnlyClauseNames(
+                names,
+                masked,
+                importLines,
+                isTypeByNameMap,
+            );
             if (typeOnly.length === 0) continue;
             const label = typeOnly.length > 1 ? LABEL_IMPORTS : LABEL_IMPORT;
             const dynamicRule: DeclarativeLineRule = {
@@ -359,68 +388,104 @@ export class TsModernAnalyzer extends DeclarativeModernAnalyzer {
         }
     }
 
-    private countLineUsage(
-        code: string,
-        patterns: CompiledTypePatterns,
-    ): { lineTotal: number; lineTyped: number } {
-        let lineTyped = 0;
-        const lineTotal = countMatches(code, patterns.word);
-        for (let patternIdx = 0; patternIdx < patterns.typePatterns.length; patternIdx++) {
-            lineTyped += countMatches(code, patterns.typePatterns[patternIdx]);
-        }
-        return { lineTotal, lineTyped: Math.min(lineTotal, lineTyped) };
-    }
-
-    private computeUsageAcrossLines(
-        candidateIndices: Iterable<number>,
-        scope: UsageScanScope,
-        mustTestFallbackWord: boolean,
-    ): { total: number; typed: number } {
-        let total = 0;
-        let typed = 0;
-        const { masked, importLines, patterns } = scope;
-        for (const index of candidateIndices) {
-            if (importLines.has(index)) continue;
-            if (mustTestFallbackWord && !patterns.fallbackWord.test(masked[index])) continue;
-            const { lineTotal, lineTyped } = this.countLineUsage(masked[index], patterns);
-            total += lineTotal;
-            typed += lineTyped;
-        }
-        return { total, typed };
-    }
-
     private isTypeOnlyName(
         name: string,
         masked: readonly string[],
         importLines: Set<number>,
-        lineIndexByWord?: Map<string, Set<number>>,
     ): boolean {
         if (!isCandidateTypeIdentifier(name)) return false;
-        const matchingLines = lineIndexByWord?.get(name);
-        if (matchingLines && matchingLines.size === 0) return false;
 
-        const patterns = getCompiledTypePatterns(name);
-        const candidateIndices = matchingLines ?? masked.keys();
-        const scope: UsageScanScope = { masked, importLines, patterns };
-        const { total, typed } = this.computeUsageAcrossLines(
-            candidateIndices,
-            scope,
-            !matchingLines,
-        );
-
-        return total > 0 && typed >= total;
+        let total = 0;
+        for (let index = 0; index < masked.length; index++) {
+            if (importLines.has(index)) continue;
+            const line = masked[index];
+            if (line.length === 0 || !hasSubstr(line, name)) continue;
+            const { lineTotal, lineTyped } = countTypeUsageOnLine(line, name);
+            if (lineTyped < lineTotal) {
+                return false;
+            }
+            total += lineTotal;
+        }
+        return total > 0;
     }
 }
 
 const VALUE_ONLY_IDENTIFIER_RE = /^(?:[a-z_$]|[A-Z0-9]+_[A-Z0-9_]+$)/;
+const AS_SPLIT_RE = /\s+as\s+/;
+
+const PRE_COLON_RE = /:\s*$/;
+const NOT_CALL_OR_MEMBER_RE = /^\s*[(.]/;
+const PRE_AS_RE = /\bas\s+$/;
+const PRE_GENERIC_OPEN_RE = /<\s*$/;
+const POST_GENERIC_CLOSE_RE = /^\s*[,>]/;
+const PRE_EXTENDS_RE = /\bextends\s+$/;
+const PRE_IMPLEMENTS_RE = /\bimplements\s+$/;
+const PRE_UNION_INTERSECT_RE = /(?<![|&])[|&]\s*$/;
+const POST_UNION_INTERSECT_RE = /^\s*[|&](?![|&])/;
+const POST_ARRAY_TYPE_RE = /^\s*\[\s*\]/;
+
+const PRE_ONLY_TYPE_CONTEXT_RES: readonly RegExp[] = [PRE_AS_RE, PRE_EXTENDS_RE, PRE_IMPLEMENTS_RE];
+const POST_ONLY_TYPE_CONTEXT_RES: readonly RegExp[] = [POST_UNION_INTERSECT_RE, POST_ARRAY_TYPE_RE];
+
+function hasSubstr(text: string, token: string): boolean {
+    return text.length >= token.length && text.indexOf(token) !== -1;
+}
+
+function countMatchingPatterns(text: string, patterns: readonly RegExp[]): number {
+    let hits = 0;
+    for (let i = 0; i < patterns.length; i++) {
+        if (patterns[i].test(text)) hits++;
+    }
+    return hits;
+}
 
 function isCandidateTypeIdentifier(name: string): boolean {
     return !VALUE_ONLY_IDENTIFIER_RE.test(name);
 }
 
-function countMatches(code: string, pattern: RegExp): number {
-    pattern.lastIndex = 0;
-    return code.match(pattern)?.length ?? 0;
+function isWordCharCode(code: number): boolean {
+    return (
+        (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        code === 95
+    );
+}
+
+function countTypeContextHits(pre: string, post: string): number {
+    const notCallOrMember = !NOT_CALL_OR_MEMBER_RE.test(post);
+    let hits = countMatchingPatterns(pre, PRE_ONLY_TYPE_CONTEXT_RES);
+    hits += countMatchingPatterns(post, POST_ONLY_TYPE_CONTEXT_RES);
+    if (PRE_COLON_RE.test(pre) && notCallOrMember) hits++;
+    if (PRE_GENERIC_OPEN_RE.test(pre) && POST_GENERIC_CLOSE_RE.test(post)) hits++;
+    if (PRE_UNION_INTERSECT_RE.test(pre) && notCallOrMember) hits++;
+    return hits;
+}
+
+function countTypeUsageOnLine(
+    code: string,
+    name: string,
+): { lineTotal: number; lineTyped: number } {
+    let lineTotal = 0;
+    let lineTyped = 0;
+    const nameLen = name.length;
+    const codeLen = code.length;
+    let pos = 0;
+
+    while ((pos = code.indexOf(name, pos)) !== -1) {
+        const endIdx = pos + nameLen;
+        const leftBoundary = pos === 0 || !isWordCharCode(code.charCodeAt(pos - 1));
+        const rightBoundary = endIdx >= codeLen || !isWordCharCode(code.charCodeAt(endIdx));
+        if (!leftBoundary || !rightBoundary) {
+            pos++;
+            continue;
+        }
+        lineTotal++;
+        lineTyped += countTypeContextHits(code.slice(0, pos), code.slice(endIdx));
+        pos = endIdx;
+    }
+
+    return { lineTotal, lineTyped: Math.min(lineTotal, lineTyped) };
 }
 
 const CHAR_CODE_SPACE = 32;
@@ -449,7 +514,7 @@ function parseClauseImportNames(clauseText: string): string[] {
     const rawTokens = clauseText.split(',');
     const names: string[] = [];
     for (let i = 0; i < rawTokens.length; i++) {
-        const parts = rawTokens[i].trim().split(/\s+as\s+/);
+        const parts = rawTokens[i].trim().split(AS_SPLIT_RE);
         const name = (parts.pop() ?? '').trim();
         if (IDENT_NAME_RE.test(name)) {
             names.push(name);
@@ -477,109 +542,6 @@ function collectImportClauses(
         }
     }
     return records;
-}
-
-interface UsageScanScope {
-    readonly masked: readonly string[];
-    readonly importLines: Set<number>;
-    readonly patterns: CompiledTypePatterns;
-}
-
-interface CompiledTypePatterns {
-    word: RegExp;
-    fallbackWord: RegExp;
-    typePatterns: RegExp[];
-}
-
-const typePatternsByNameMap = new Map<string, CompiledTypePatterns>();
-const wordPatternByWordMap = new Map<string, RegExp>();
-
-sharedMemoryGovernor.register({
-    name: 'ts-modern.typePatternsByNameMap',
-    tier: CacheEvictionTier.Intermediate,
-    clear: () => {
-        typePatternsByNameMap.clear();
-    },
-    getSize: () => typePatternsByNameMap.size,
-});
-
-sharedMemoryGovernor.register({
-    name: 'ts-modern.wordPatternByWordMap',
-    tier: CacheEvictionTier.Intermediate,
-    clear: () => {
-        wordPatternByWordMap.clear();
-    },
-    getSize: () => wordPatternByWordMap.size,
-});
-const REGEXP_GLOBAL_FLAG = 'g';
-
-function getCompiledWordPattern(word: string): RegExp {
-    let wordRegex = wordPatternByWordMap.get(word);
-    if (!wordRegex) {
-        wordRegex = new RegExp(`\\b${REGEX.escape(word)}\\b`);
-        wordPatternByWordMap.set(word, wordRegex);
-    }
-    return wordRegex;
-}
-
-function getCompiledTypePatterns(name: string): CompiledTypePatterns {
-    let cached = typePatternsByNameMap.get(name);
-    if (cached) return cached;
-
-    const escaped = REGEX.escape(name);
-    cached = {
-        word: new RegExp(`\\b${escaped}\\b`, REGEXP_GLOBAL_FLAG),
-        fallbackWord: new RegExp(`\\b${escaped}\\b`),
-        typePatterns: [
-            new RegExp(`:\\s*${escaped}\\b(?!\\s*[(.])`, REGEXP_GLOBAL_FLAG),
-            new RegExp(`\\bas\\s+${escaped}\\b`, REGEXP_GLOBAL_FLAG),
-            new RegExp(`<\\s*${escaped}\\s*[,>]`, REGEXP_GLOBAL_FLAG),
-            new RegExp(`\\bextends\\s+${escaped}\\b`, REGEXP_GLOBAL_FLAG),
-            new RegExp(`\\bimplements\\s+${escaped}\\b`, REGEXP_GLOBAL_FLAG),
-            new RegExp(`(?<![|&])[|&](?![|&])\\s*${escaped}\\b(?!\\s*[(.])`, REGEXP_GLOBAL_FLAG),
-            new RegExp(`\\b${escaped}\\s*(?<![|&])[|&](?![|&])`, REGEXP_GLOBAL_FLAG),
-            new RegExp(`\\b${escaped}\\s*\\[\\s*\\]`, REGEXP_GLOBAL_FLAG),
-        ],
-    };
-    typePatternsByNameMap.set(name, cached);
-    return cached;
-}
-
-function initializeWordSetEntry(map: Map<string, Set<number>>, word: string): void {
-    if (!map.has(word)) {
-        map.set(word, new Set<number>());
-    }
-}
-
-function buildCandidateLineIndex(
-    masked: readonly string[],
-    importLines: Set<number>,
-    records: ImportClauseRecord[],
-): Map<string, Set<number>> {
-    const lineIndexByWord = new Map<string, Set<number>>();
-    for (let recordIdx = 0; recordIdx < records.length; recordIdx++) {
-        const names = records[recordIdx].names;
-        for (let nameIdx = 0; nameIdx < names.length; nameIdx++) {
-            initializeWordSetEntry(lineIndexByWord, names[nameIdx]);
-        }
-    }
-    if (lineIndexByWord.size === 0) return lineIndexByWord;
-
-    const matcherByWordMap = new Map<string, RegExp>();
-    for (const word of lineIndexByWord.keys()) {
-        matcherByWordMap.set(word, getCompiledWordPattern(word));
-    }
-
-    for (let index = 0; index < masked.length; index += 1) {
-        if (importLines.has(index)) continue;
-        const line = masked[index];
-        for (const [word, matcher] of matcherByWordMap) {
-            if (matcher.test(line)) {
-                lineIndexByWord.get(word)!.add(index);
-            }
-        }
-    }
-    return lineIndexByWord;
 }
 
 const PREV_LINE_ARG_TERMINATOR_RE = /[(=,[]$/;

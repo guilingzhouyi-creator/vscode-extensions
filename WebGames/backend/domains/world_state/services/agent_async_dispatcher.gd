@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/agent_async_dispatcher.gd
 # 架构定位: Domain Service / Async Dispatcher & Backpressure Queue
-# 依赖与触发: 上游: AgentHudSliceBridge | 下游: WorkerThreadPool, CompanionObserverBus | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AgentHudSliceBridge | 下游: WorkerThreadPool, CompanionObserverBus | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 面向 Agent 遥测流的异步背压派发器。
 #           管理有界派发队列，实施 DROP_OLDEST / DROP_NEWEST 弹性削峰填谷，提供 WorkerThreadPool 异步派发与无头确定性测试双通道调度。
 # 退出语义与设计依据: 异步流控与背压防雪崩规范 (Inv-ASYNC-BACKPRESSURE-SAFETY-4, Inv-DETERMINISTIC-TEST-MODE-5)
@@ -51,12 +52,14 @@ func _init(capacity: int = 128, strategy: int = Strategy.DROP_OLDEST) -> void:
 	_task_id = -1
 	_is_worker_running = false
 
+## 处理 Godot 对象析构前通知，等待后台工作线程安全收尾
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
 		if _task_id != -1 and not WorkerThreadPool.is_task_completed(_task_id):
 			WorkerThreadPool.wait_for_task_completion(_task_id)
 			_task_id = -1
 
+## 在持有互斥锁前提下重建只读下沉回调快照数组
 func _rebuild_sink_callables_unlocked() -> void:
 	var updated_snapshot: Array[Callable] = []
 	for sink_callable in _sinks.values():
@@ -124,6 +127,7 @@ func dispatch_telemetry(packet: AgentHudTelemetryPacketDTO) -> bool:
 		_schedule_async_worker()
 	return true
 
+## 若尚无运行中消费任务则向 WorkerThreadPool 提交异步排空任务
 func _schedule_async_worker() -> void:
 	_mutex.lock()
 	if _is_worker_running:
@@ -136,6 +140,7 @@ func _schedule_async_worker() -> void:
 	_task_id = WorkerThreadPool.add_task(Callable(self, "_process_worker_queue"), false, "AgentTelemetryDispatch")
 	_mutex.unlock()
 
+## 后台工作线程循环：逐条出队遥测包并投递至已注册下沉端点
 func _process_worker_queue() -> void:
 	while true:
 		var packet: AgentHudTelemetryPacketDTO = null
@@ -154,6 +159,7 @@ func _process_worker_queue() -> void:
 		if packet != null:
 			_notify_all_sinks(packet)
 
+## 将单个遥测数据包广播至全部有效的下沉回调端点
 func _notify_all_sinks(packet: AgentHudTelemetryPacketDTO) -> void:
 	var sink_callables: Array[Callable]
 	if _is_deterministic_mode:

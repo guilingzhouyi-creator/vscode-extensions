@@ -2,7 +2,8 @@
 # 模块归属: 测试支撑 (Tests · Support Fixtures)
 # 文件路径: res://tests/support/world_mod_lock_test_helper.gd
 # 架构定位: Test Fixture Helper / World MOD Lock & Degrade Sandbox Helper
-# 依赖与触发: 上游: TestWorldModLockReentryAndDrift | 下游: WorldModAffinityManager, WorldCharacterCreationOrchestrator, WorldArchiveRepository | 配置: 无
+# 依赖与触发: 上游: TestWorldModLockReentryAndDrift | 下游: WorldModAffinityManager,
+# WorldCharacterCreationOrchestrator, WorldArchiveRepository | 配置: 无
 # 职责说明: 为世界存档 MOD 锁测试提供沙盒清理、绑定锁定世界并创角以及安全降级历史片段核验夹具。
 # 退出语义与设计依据: 测试夹具共享与沙盒隔离契约
 # ==============================================================================
@@ -32,17 +33,17 @@ static func seed_locked_world_and_character() -> Dictionary:
     fsm.enter_gateway()
     fsm.select_mode(WorldGatewayModel.GameMode.SINGLE_PLAYER, {}, [], LOCKED_WORLD_ID, "SLOT_01")
 
-    var req := AuthoritativeCharacterCreationRequestDTO.new()
-    req.account_id = "ACC_WLD_LOCK"
-    req.world_id = LOCKED_WORLD_ID
-    req.slot_id = 1
-    req.character_name = "LocksmithHero"
-    req.request_seed = 9001
+    var request_envelope := AuthoritativeCharacterCreationRequestDTO.new()
+    request_envelope.account_id = "ACC_WLD_LOCK"
+    request_envelope.world_id = LOCKED_WORLD_ID
+    request_envelope.slot_id = 1
+    request_envelope.character_name = "LocksmithHero"
+    request_envelope.request_seed = 9001
 
-    var char_res := WorldCharacterCreationOrchestrator.create_character_authoritative(req, fsm)
-    var char_id := str(char_res.get("character_id", ""))
+    var character_outcome := WorldCharacterCreationOrchestrator.create_character_authoritative(request_envelope, fsm)
+    var character_identifier := str(character_outcome.get("character_id", ""))
     fsm.logout()
-    return {"created": bool(char_res.get("success", false)), "character_id": char_id}
+    return {"created": bool(character_outcome.get("success", false)), "character_id": character_identifier}
 
 
 ## 判断指定世界存档是否写入了 MOD_DETACHED 安全降级历史片段

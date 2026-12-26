@@ -5,6 +5,11 @@ edition = "2021"
 description = "Pure algorithmic operators (FastCDC, Tree Diff, DAG traversal) for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
+
+[features]
+bench = []
+wasm = []
 
 [dependencies]
 fg-core = { path = "../fg-core" }
@@ -13,3 +18,7 @@ sha1 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 imara-diff = "0.2"
 roaring = "0.10"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[lints]
+workspace = true

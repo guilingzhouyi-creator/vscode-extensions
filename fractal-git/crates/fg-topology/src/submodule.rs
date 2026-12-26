@@ -69,8 +69,12 @@ impl SubmoduleController {
         Ok(candidate)
     }
 
-    /// Resolves the submodule's repository directory (`.git` dir, `.git` file, or `.taxis`).
+    /// Resolves the submodule's repository directory (`.taxis`, `.git` dir, or `.git` file).
     pub fn resolve_submodule_git_dir(sub_worktree: &Path) -> Option<PathBuf> {
+        let dot_taxis = sub_worktree.join(".taxis");
+        if dot_taxis.exists() {
+            return Some(dot_taxis);
+        }
         let dot_git = sub_worktree.join(".git");
         if dot_git.is_dir() {
             return Some(dot_git);
@@ -86,15 +90,17 @@ impl SubmoduleController {
                 }
             }
         }
-        let dot_taxis = sub_worktree.join(".taxis");
-        if dot_taxis.exists() {
-            return Some(dot_taxis);
-        }
         None
     }
 
     /// Reads checked out HEAD commit OID from a nested submodule directory if present.
     pub fn read_submodule_head_commit(sub_git_dir: &Path) -> Option<Oid> {
+        if let Ok(Some(oid)) = <crate::DiskRefStore as fg_core::traits::RefStore>::get_ref(
+            &crate::DiskRefStore::new(sub_git_dir),
+            "HEAD",
+        ) {
+            return Some(oid);
+        }
         let head_path = sub_git_dir.join("HEAD");
         let head_text = std::fs::read_to_string(head_path).ok()?;
         let trimmed = head_text.trim();

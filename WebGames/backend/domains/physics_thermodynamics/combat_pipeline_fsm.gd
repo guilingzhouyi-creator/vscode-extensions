@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/combat_pipeline_fsm.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 正负 AP 动态势能博弈、防反架招打断/僵直状态机与战报文字流生成。 参与者默认属性、打断惩罚、减伤系数与叙事文案由 config/domains/combat.json、 config/narratives/combat.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
+# 职责说明: 正负 AP 动态势能博弈、防反架招打断/僵直状态机与战报文字流生成。 参与者默认属性、打断惩罚、减伤系数与叙事文案由 config/domains/combat.json、
+# config/narratives/combat.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -12,16 +14,26 @@ class_name CombatPipelineFSM extends RefCounted
 
 const POOL_COMBAT_EVENTS: String = "combat_events"
 const MAX_LOCAL_COMBAT_EVENT_POOL: int = 256
+const DEFAULT_HEALTH_POINTS: float = 100.0
+const DEFAULT_ACTION_POINTS: int = 0
+const DEFAULT_WEAPON_MASS_KG: float = 2.5
+const DEFAULT_WEAPON_VELOCITY: float = 6.0
+const DEFAULT_EDGE_SHARPNESS: float = 1.2
+const DEFAULT_ARMOR_RATING: float = 5.0
+const DEFAULT_INTERRUPT_PENALTY: int = 2
+const DEFAULT_BLOCK_MULTIPLIER: float = 0.35
+const DEFAULT_PARRY_MULTIPLIER: float = 0.50
 
+## CombatParticipantDefaults：战斗参与者初始战斗参数只读缓存结构
 class CombatParticipantDefaults extends RefCounted:
-	var name: String = "战士"
-	var health_points: float = 100.0
-	var max_health_points: float = 100.0
-	var action_points: int = 0
-	var weapon_mass_kg: float = 2.5
-	var weapon_velocity: float = 6.0
-	var edge_sharpness: float = 1.2
-	var armor_rating: float = 5.0
+	var name: String = "Warrior"
+	var health_points: float = CombatPipelineFSM.DEFAULT_HEALTH_POINTS
+	var max_health_points: float = CombatPipelineFSM.DEFAULT_HEALTH_POINTS
+	var action_points: int = CombatPipelineFSM.DEFAULT_ACTION_POINTS
+	var weapon_mass_kg: float = CombatPipelineFSM.DEFAULT_WEAPON_MASS_KG
+	var weapon_velocity: float = CombatPipelineFSM.DEFAULT_WEAPON_VELOCITY
+	var edge_sharpness: float = CombatPipelineFSM.DEFAULT_EDGE_SHARPNESS
+	var armor_rating: float = CombatPipelineFSM.DEFAULT_ARMOR_RATING
 	var is_staggered: bool = false
 	var is_monster: bool = false
 
@@ -33,21 +45,22 @@ static var _event_acquire_callback: Callable = Callable()
 static var _event_release_callback: Callable = Callable()
 static var _local_event_pool: Array[PhysicalVerbRegistry.CombatNarrativeEventPacket] = []
 
+## 按配置热重载版本构建并缓存战斗参与者默认属性模板
 static func _ensure_participant_defaults() -> CombatParticipantDefaults:
 	var config_version: int = GameConfig.config_reload_version()
 	if _defaults_cache != null and _defaults_config_version == config_version:
 		return _defaults_cache
 	var defaults := CombatParticipantDefaults.new()
-	defaults.name = GameConfig.get_string("domains.combat", "participant_defaults/name", "战士")
-	defaults.health_points = GameConfig.get_float("domains.combat", "participant_defaults/hp", 100.0)
-	defaults.max_health_points = GameConfig.get_float("domains.combat", "participant_defaults/max_hp", 100.0)
-	defaults.action_points = GameConfig.get_int("domains.combat", "participant_defaults/ap", 0)
-	defaults.weapon_mass_kg = GameConfig.get_float("domains.combat", "participant_defaults/weapon_mass_kg", 2.5)
-	defaults.weapon_velocity = GameConfig.get_float("domains.combat", "participant_defaults/weapon_velocity", 6.0)
-	defaults.edge_sharpness = GameConfig.get_float("domains.combat", "participant_defaults/edge_sharpness", 1.2)
-	defaults.armor_rating = GameConfig.get_float("domains.combat", "participant_defaults/armor_rating", 5.0)
-	defaults.is_staggered = GameConfig.get_bool("domains.combat", "participant_defaults/is_staggered", false)
-	defaults.is_monster = GameConfig.get_bool("domains.combat", "participant_defaults/is_monster", false)
+	defaults.name = GameConfig.get_string(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/name", GameConfig.resolve_i18n_text("defaults.combat.participant_name"))
+	defaults.health_points = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/hp", DEFAULT_HEALTH_POINTS)
+	defaults.max_health_points = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/max_hp", DEFAULT_HEALTH_POINTS)
+	defaults.action_points = GameConfig.get_int(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/ap", DEFAULT_ACTION_POINTS)
+	defaults.weapon_mass_kg = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/weapon_mass_kg", DEFAULT_WEAPON_MASS_KG)
+	defaults.weapon_velocity = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/weapon_velocity", DEFAULT_WEAPON_VELOCITY)
+	defaults.edge_sharpness = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/edge_sharpness", DEFAULT_EDGE_SHARPNESS)
+	defaults.armor_rating = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/armor_rating", DEFAULT_ARMOR_RATING)
+	defaults.is_staggered = GameConfig.get_bool(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/is_staggered", false)
+	defaults.is_monster = GameConfig.get_bool(GameConfigTables.DOMAINS_COMBAT, "participant_defaults/is_monster", false)
 	_defaults_cache = defaults
 	_defaults_config_version = config_version
 	return defaults
@@ -59,6 +72,7 @@ static func bind_event_pool_backend(ensure_callback: Callable, acquire_callback:
 	_event_release_callback = release_callback
 	_is_event_pools_bound = false
 
+## 确保底层战斗叙事事件对象池已完成注册初始化
 static func _ensure_event_pool() -> void:
 	if _is_event_pools_bound:
 		return
@@ -104,14 +118,14 @@ static func reset_pool_for_tests() -> void:
 ## CombatParticipant：战斗参战单位实体模型
 class CombatParticipant extends RefCounted:
 	var participant_id: String = ""
-	var name: String = "战士"
-	var current_hp: float = 100.0
-	var max_hp: float = 100.0
-	var current_ap: int = 0 # 正负 AP 动态势能轴
-	var weapon_mass_kg: float = 2.5
-	var weapon_velocity: float = 6.0
-	var edge_sharpness: float = 1.2
-	var armor_rating: float = 5.0
+	var name: String = "Warrior"
+	var current_hp: float = CombatPipelineFSM.DEFAULT_HEALTH_POINTS
+	var max_hp: float = CombatPipelineFSM.DEFAULT_HEALTH_POINTS
+	var current_ap: int = CombatPipelineFSM.DEFAULT_ACTION_POINTS # 正负 AP 动态势能轴
+	var weapon_mass_kg: float = CombatPipelineFSM.DEFAULT_WEAPON_MASS_KG
+	var weapon_velocity: float = CombatPipelineFSM.DEFAULT_WEAPON_VELOCITY
+	var edge_sharpness: float = CombatPipelineFSM.DEFAULT_EDGE_SHARPNESS
+	var armor_rating: float = CombatPipelineFSM.DEFAULT_ARMOR_RATING
 	var is_staggered: bool = false
 	var is_monster: bool = false # 怪物标记（击杀掉落发射判据，配置默认回退）
 
@@ -128,14 +142,13 @@ class CombatParticipant extends RefCounted:
 		is_staggered = defaults.is_staggered
 		is_monster = defaults.is_monster
 
-## 结算参数静态缓存（模式：配置热重载版本推进自动失效重建）。
-## execute_action_round 每击原本 4 次 GameConfig 路径查找（interrupt_verbs/ap_penalty/
-## defense_multipliers）——缓存后每次动作仅一次版本比对 + 字段复制。
+## 结算参数静态缓存（随配置热重载版本递增自动失效重建）。
+## 缓存后每次动作结算仅执行一次版本号比对与字段读取，避免重复路径查找。
 class CombatSettlementParams extends RefCounted:
 	var interrupt_verbs: Array = ["PARRY", "INTER"]
-	var action_points_penalty: int = 2
-	var block_multiplier: float = 0.35
-	var parry_multiplier: float = 0.50
+	var action_points_penalty: int = CombatPipelineFSM.DEFAULT_INTERRUPT_PENALTY
+	var block_multiplier: float = CombatPipelineFSM.DEFAULT_BLOCK_MULTIPLIER
+	var parry_multiplier: float = CombatPipelineFSM.DEFAULT_PARRY_MULTIPLIER
 	var monster_drop_ids: Array = []
 
 static var _settlement_cache: CombatSettlementParams = null
@@ -146,11 +159,11 @@ static func _ensure_settlement_cache() -> void:
 	if _settlement_cache != null and _settlement_config_version == GameConfig.config_reload_version():
 		return
 	var settlement_parameters := CombatSettlementParams.new()
-	settlement_parameters.interrupt_verbs = GameConfig.get_array("domains.combat", "interrupt_verbs", ["PARRY", "INTER"])
-	settlement_parameters.action_points_penalty = GameConfig.get_int("domains.combat", "interrupt/ap_penalty", 2)
-	settlement_parameters.block_multiplier = GameConfig.get_float("domains.combat", "defense_multipliers/block", 0.35)
-	settlement_parameters.parry_multiplier = GameConfig.get_float("domains.combat", "defense_multipliers/parry", 0.50)
-	settlement_parameters.monster_drop_ids = GameConfig.get_array("domains.monster", "loot/default_drop_canonical_ids", [])
+	settlement_parameters.interrupt_verbs = GameConfig.get_array(GameConfigTables.DOMAINS_COMBAT, "interrupt_verbs", ["PARRY", "INTER"])
+	settlement_parameters.action_points_penalty = GameConfig.get_int(GameConfigTables.DOMAINS_COMBAT, "interrupt/ap_penalty", DEFAULT_INTERRUPT_PENALTY)
+	settlement_parameters.block_multiplier = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "defense_multipliers/block", DEFAULT_BLOCK_MULTIPLIER)
+	settlement_parameters.parry_multiplier = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "defense_multipliers/parry", DEFAULT_PARRY_MULTIPLIER)
+	settlement_parameters.monster_drop_ids = GameConfig.get_array(GameConfigTables.DOMAINS_MONSTER, "loot/default_drop_canonical_ids", [])
 	_settlement_cache = settlement_parameters
 	_settlement_config_version = GameConfig.config_reload_version()
 

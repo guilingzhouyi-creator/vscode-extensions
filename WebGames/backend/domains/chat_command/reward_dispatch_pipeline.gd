@@ -2,8 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/chat_command/reward_dispatch_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/chat_command.json | 信号: EventBus 领域广播
-# 职责说明: CDKey 兑换码格式校验、防重放核销与全服/个人邮件道具发放 兑换表由 config/domains/chat_command.json 的 cdkeys 驱动，文案由 config/narratives/chat_command.json 驱动，礼包默认名取自本域表。 发放走物品注册表三元组（item_id 必填为已登记 canonical_id，原型属性为 单一事实源，无效配置严格拒绝，无兼容临时物件路径）。 契约: 表内键值与下方各取值器的安全回退默认值逐字一致——改表即改行为， TC-CMD-03（KALAR666 -> gold 500）守此契约，改表后该断言立即变红。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/chat_command.json | 信号: EventBus 领域广播
+# 职责说明: CDKey 兑换码格式校验、防重放核销与全服/个人邮件道具发放 兑换表由 config/domains/chat_command.json 的 cdkeys 驱动，文案由
+# config/narratives/chat_command.json 驱动，礼包默认名取自本域表。 发放走物品注册表三元组（item_id 必填为已登记 canonical_id，
+# 原型属性为 单一事实源，无效配置严格拒绝，无兼容临时物件路径）。 契约: 表内键值与下方各取值器的安全回退默认值逐字一致——改表即改行为， TC-CMD-03（KALAR666 ->
+# gold 500）守此契约，改表后该断言立即变红。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -12,6 +16,7 @@ class_name RewardDispatchPipeline extends RefCounted
 
 static var redeemed_keys: Dictionary = {}
 
+## 读取有效 CDKey 配置字典（domains.chat_command/cdkeys）
 static func _valid_cdkeys() -> Dictionary:
 	return GameConfig.get_dict("domains.chat_command", "cdkeys", {})
 
@@ -28,7 +33,7 @@ static func redeem_cdkey(
 	var clean_key: String = cdkey_code.strip_edges().to_upper()
 	var valid_cdkeys := _valid_cdkeys()
 	if not valid_cdkeys.has(clean_key):
-		var invalid_message := GameConfig.get_string("narratives.chat_command", "cdkey_invalid", "Invalid or expired CDKey: %s") % clean_key
+		var invalid_message := GameConfig.msg_fmt("chat_command", "cdkey_invalid", {"cdkey": clean_key})
 		return {"success": false, "reason": invalid_message}
 
 	var user_redeemed: Variant = redeemed_keys.get(account_id, [])
@@ -40,11 +45,11 @@ static func redeem_cdkey(
 	# 注册表三元组发放：item_id 必填且须为已登记 canonical_id
 	var item_id := str(reward.get("item_id", ""))
 	if item_id.is_empty():
-		var missing_item_message := GameConfig.get_string("narratives.chat_command", "cdkey_item_id_missing", "Reward item_id missing for CDKey: %s") % clean_key
+		var missing_item_message := GameConfig.msg_fmt("chat_command", "cdkey_item_id_missing", {"cdkey": clean_key})
 		return {"success": false, "reason": missing_item_message}
 	var prototype: Variant = catalog.get_prototype(item_id)
 	if prototype == null:
-		var not_found_message := GameConfig.get_string("narratives.chat_command", "cdkey_item_not_found", "Reward item not registered: %s") % item_id
+		var not_found_message := GameConfig.msg_fmt("chat_command", "cdkey_item_not_found", {"item_id": item_id})
 		return {"success": false, "reason": not_found_message}
 
 	var fallback := GameConfig.get_string("domains.chat_command", "item_defaults/custom_name", "神秘礼包")
@@ -53,7 +58,7 @@ static func redeem_cdkey(
 	# 原子性：先落物品，成功后才入账货币并核销兑换码——任一步失败整体回滚（货币未动、码未消耗），
 	# 杜绝「背包满 → 反复重试刷取金币」漏洞
 	if not inventory.add_item(reward_item):
-		var inventory_full_message := GameConfig.get_string("narratives.chat_command", "cdkey_inventory_full", "Inventory full, reward not granted: %s") % clean_key
+		var inventory_full_message := GameConfig.msg_fmt("chat_command", "cdkey_inventory_full", {"cdkey": clean_key})
 		return {"success": false, "reason": inventory_full_message}
 
 	if library != null:
@@ -66,7 +71,7 @@ static func redeem_cdkey(
 			}
 		})
 
-	wallet.apply_delta({
+	wallet.apply_transaction({
 		"gold": int(reward.get("gold", 0)),
 		"mana_monocrystals": int(reward.get("crystals", 0))
 	})

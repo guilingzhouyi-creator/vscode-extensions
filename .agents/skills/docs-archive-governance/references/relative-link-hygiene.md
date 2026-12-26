@@ -1,6 +1,6 @@
 # Markdown Relative Link Hygiene & Reachability Guide (`DOC-LNK-001` / `HC-ABS-PATH`)
 
-Rules for portable workspace Markdown links and section anchors enforced by `audit_docs.py` and `validate-docs.js`.
+Rules for portable workspace Markdown links and section anchors enforced by `audit_docs.py` and `npm --prefix auto-refactor run validate-docs`.
 
 ---
 
@@ -36,5 +36,5 @@ Verify target headings exist verbatim. GitHub slugification lowercases ASCII, co
 
 ```powershell
 python WebGames/scripts/py/audit_docs.py
-node auto-refactor/scripts/validate-docs.js
+npm --prefix auto-refactor run validate-docs
 ```

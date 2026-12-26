@@ -316,6 +316,45 @@ function readCommitNumstatBatch(commitRange) {
  * @param {string} commitRange - Raw commit range string.
  * @returns {object} Formatted ChangeEntropyMetrics result.
  */
+/**
+ * Reads numstat text and optional cached subject for one commit hash.
+ */
+function readCommitNumstatEntry(sha, batchMap) {
+    const cached = batchMap ? batchMap.get(sha) : null;
+    if (cached) {
+        return { numstat: cached.numstat, subject: cached.subject || '' };
+    }
+    try {
+        // Argument array: a SHA can never be parsed as shell syntax.
+        const numstat = execFileSync('git', ['diff-tree', '--no-commit-id', '-r', '--numstat', sha], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+            maxBuffer: 10 * 1024 * 1024,
+        });
+        return { numstat, subject: '' };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolves a human-readable subject line for a diffused commit.
+ */
+function resolveDiffusedCommitSubject(sha, batchSubject) {
+    const shortSha = sha.slice(0, 8);
+    if (batchSubject && batchSubject !== shortSha) {
+        return batchSubject;
+    }
+    try {
+        return execFileSync('git', ['log', '-1', '--format=%s', sha], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim() || shortSha;
+    } catch {
+        return shortSha;
+    }
+}
+
 function evaluateMultiCommitRange(commits, commitRange) {
     let maxEntropy = 0.0;
     let maxNormalizedEntropy = 0.0;
@@ -326,62 +365,28 @@ function evaluateMultiCommitRange(commits, commitRange) {
 
     for (let i = 0; i < commits.length; i++) {
         const sha = commits[i];
-        let numstat;
-        let batchSubject = '';
-        const cached = batchMap ? batchMap.get(sha) : null;
-        if (cached) {
-            numstat = cached.numstat;
-            batchSubject = cached.subject;
-        } else {
-            try {
-                // Argument array: a SHA can never be parsed as shell syntax.
-                numstat = execFileSync('git', ['diff-tree', '--no-commit-id', '-r', '--numstat', sha], {
-                    encoding: 'utf8',
-                    stdio: ['ignore', 'pipe', 'ignore'],
-                    maxBuffer: 10 * 1024 * 1024,
-                });
-            } catch {
-                // A commit whose diff cannot be read contributes no measurable entropy. Recording it
-                // keeps the run honest: silently scoring it as zero would understate diffusion and let
-                // a genuinely dispersed push pass the GUARD-ENT-001 threshold.
-                unreadableCommits.push(sha.slice(0, 8));
-                continue;
-            }
+        const entry = readCommitNumstatEntry(sha, batchMap);
+        if (!entry) {
+            // Recording unreadable commits keeps diffusion reporting honest instead of scoring zero.
+            unreadableCommits.push(sha.slice(0, 8));
+            continue;
         }
 
-        const commitResult = evaluateChangeEntropy(numstat);
-        if (commitResult.entropy > maxEntropy) {
-            maxEntropy = commitResult.entropy;
-        }
-        if (commitResult.normalizedEntropy > maxNormalizedEntropy) {
-            maxNormalizedEntropy = commitResult.normalizedEntropy;
-        }
+        const commitResult = evaluateChangeEntropy(entry.numstat);
+        if (commitResult.entropy > maxEntropy) maxEntropy = commitResult.entropy;
+        if (commitResult.normalizedEntropy > maxNormalizedEntropy) maxNormalizedEntropy = commitResult.normalizedEntropy;
+        if (!commitResult.isDiffused) continue;
 
-        if (commitResult.isDiffused) {
-            const frozenRules = historyBaseline.get(sha);
-            if (frozenRules && frozenRules.has(ENTROPY_RULE_ID)) {
-                // Grandfathered commit: exempt from diffusion blocking
-                continue;
-            }
-            let subject = batchSubject || sha.slice(0, 8);
-            if (!subject || subject === sha.slice(0, 8)) {
-                try {
-                    subject = execFileSync('git', ['log', '-1', '--format=%s', sha], {
-                        encoding: 'utf8',
-                        stdio: ['ignore', 'pipe', 'ignore'],
-                    }).trim();
-                } catch {
-                    // Subject is cosmetic: the SHA already identifies the commit in the report.
-                }
-            }
-            diffusedCommits.push({
-                sha: sha.slice(0, 8),
-                subject,
-                normalizedEntropy: commitResult.normalizedEntropy,
-                subsystems: commitResult.subsystems,
-                fileCount: commitResult.fileCount,
-            });
-        }
+        const frozenRules = historyBaseline.get(sha);
+        if (frozenRules && frozenRules.has(ENTROPY_RULE_ID)) continue;
+
+        diffusedCommits.push({
+            sha: sha.slice(0, 8),
+            subject: resolveDiffusedCommitSubject(sha, entry.subject),
+            normalizedEntropy: commitResult.normalizedEntropy,
+            subsystems: commitResult.subsystems,
+            fileCount: commitResult.fileCount,
+        });
     }
 
     const isDiffused = diffusedCommits.length > 0;
@@ -416,24 +421,51 @@ function evaluateMultiCommitRange(commits, commitRange) {
     };
 }
 
+function parseEntropyCliArgs(args) {
+    const rangeIdx = args.indexOf('--range');
+    return {
+        isStaged: args.includes('--staged'),
+        isJson: args.includes('--json') || args.includes('--agent'),
+        failOnDiffusion: args.includes('--fail-on-diffusion'),
+        commitRange: rangeIdx !== -1 && rangeIdx + 1 < args.length ? args[rangeIdx + 1] : undefined,
+    };
+}
+
+function printEntropyConsoleReport(result) {
+    console.log('=== [Hassan ICSE 2009] Change Shannon Entropy & Diffusion Evaluation ===');
+    console.log(`Files Touched (NF)    : ${result.fileCount}`);
+    console.log(`Directories (ND)      : ${result.directoriesCount}`);
+    console.log(`Subsystems (NS)       : ${result.subsystemsCount} [${result.subsystems.join(', ')}]`);
+    console.log(`Total Changed LOC     : ${result.totalChangedLoc}`);
+    const isMultiCommit = Boolean(result.commitCount && result.commitCount > 1);
+    const normPct = (result.normalizedEntropy * 100).toFixed(1);
+    if (isMultiCommit) {
+        console.log(`Commits Evaluated     : ${result.commitCount} (Diffused: ${result.diffusedCommitCount})`);
+        console.log(`Peak Shannon Entropy  : ${result.entropy}`);
+        console.log(`Peak Norm. Entropy    : ${normPct}%`);
+        console.log(`Diffusion Status      : ${result.isDiffused ? '⚠️ HIGH DISPERSION' : '✔ COHESIVE (All atomic commits verified)'}`);
+    } else {
+        console.log(`Shannon Entropy H(C)  : ${result.entropy}`);
+        console.log(`Normalized Entropy    : ${normPct}%`);
+        console.log(`Diffusion Status      : ${result.isDiffused ? '⚠️ HIGH DISPERSION' : '✔ COHESIVE'}`);
+    }
+    if (result.unreadableCommits?.length > 0) {
+        console.log(`Unmeasured Commits    : ${result.unreadableCommits.length} [${result.unreadableCommits.join(', ')}]`);
+        console.log('                        These commits could not be read; their diffusion is unknown.');
+    }
+    if (result.recommendation) {
+        console.log(`Guidance              : ${result.recommendation}`);
+    }
+}
+
 /**
  * CLI execution entry point.
  */
 function main() {
-    const args = process.argv.slice(2);
-    const isStaged = args.includes('--staged');
-    const isJson = args.includes('--json') || args.includes('--agent');
-    const failOnDiffusion = args.includes('--fail-on-diffusion');
-
-    let commitRange;
-    const rangeIdx = args.indexOf('--range');
-    if (rangeIdx !== -1 && rangeIdx + 1 < args.length) {
-        commitRange = args[rangeIdx + 1];
-    }
-
+    const cli = parseEntropyCliArgs(process.argv.slice(2));
     let commits;
     try {
-        commits = (!isStaged && commitRange) ? getCommitListInRange(commitRange) : [];
+        commits = (!cli.isStaged && cli.commitRange) ? getCommitListInRange(cli.commitRange) : [];
     } catch (err) {
         // Fail closed: an unresolvable range means nothing was examined, so reporting PASS would
         // claim a clean push that never happened.
@@ -442,38 +474,17 @@ function main() {
     }
 
     const result = commits.length > 1
-        ? evaluateMultiCommitRange(commits, commitRange)
-        : evaluateChangeEntropy(getGitNumstat(isStaged, commitRange));
+        ? evaluateMultiCommitRange(commits, cli.commitRange)
+        : evaluateChangeEntropy(getGitNumstat(cli.isStaged, cli.commitRange));
 
-    if (isJson) {
+    if (cli.isJson) {
         console.log(JSON.stringify(result, null, 2));
     } else {
-        console.log('=== [Hassan ICSE 2009] Change Shannon Entropy & Diffusion Evaluation ===');
-        console.log(`Files Touched (NF)    : ${result.fileCount}`);
-        console.log(`Directories (ND)      : ${result.directoriesCount}`);
-        console.log(`Subsystems (NS)       : ${result.subsystemsCount} [${result.subsystems.join(', ')}]`);
-        console.log(`Total Changed LOC     : ${result.totalChangedLoc}`);
-        if (result.commitCount && result.commitCount > 1) {
-            console.log(`Commits Evaluated     : ${result.commitCount} (Diffused: ${result.diffusedCommitCount})`);
-            console.log(`Peak Shannon Entropy  : ${result.entropy}`);
-            console.log(`Peak Norm. Entropy    : ${(result.normalizedEntropy * 100).toFixed(1)}%`);
-            console.log(`Diffusion Status      : ${result.isDiffused ? '⚠️ HIGH DISPERSION' : '✔ COHESIVE (All atomic commits verified)'}`);
-        } else {
-            console.log(`Shannon Entropy H(C)  : ${result.entropy}`);
-            console.log(`Normalized Entropy    : ${(result.normalizedEntropy * 100).toFixed(1)}%`);
-            console.log(`Diffusion Status      : ${result.isDiffused ? '⚠️ HIGH DISPERSION' : '✔ COHESIVE'}`);
-        }
-        if (result.unreadableCommits && result.unreadableCommits.length > 0) {
-            console.log(`Unmeasured Commits    : ${result.unreadableCommits.length} [${result.unreadableCommits.join(', ')}]`);
-            console.log('                        These commits could not be read; their diffusion is unknown.');
-        }
-        if (result.recommendation) {
-            console.log(`Guidance              : ${result.recommendation}`);
-        }
+        printEntropyConsoleReport(result);
     }
 
-    if (failOnDiffusion && (result.isDiffused
-        || (result.unreadableCommits && result.unreadableCommits.length > 0))) {
+    const hasUnreadable = Boolean(result.unreadableCommits && result.unreadableCommits.length > 0);
+    if (cli.failOnDiffusion && (result.isDiffused || hasUnreadable)) {
         process.exit(1);
     }
     process.exit(0);

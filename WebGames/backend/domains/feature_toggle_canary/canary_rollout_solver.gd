@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/feature_toggle_canary/canary_rollout_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/feature_toggle_canary.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/feature_toggle_canary.json | 信号: EventBus 领域广播
 # 职责说明: 确定性哈希散列分流计算 (0~99 Bucket)、白名单优先判定与崩溃自动熔断
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -53,7 +54,10 @@ static func report_feature_failure(
 		return {
 			"circuit_broken": true,
 			"feature_key": feature_flag.feature_key,
-			"message": _msg("circuit_breaker_tripped") % [feature_flag.feature_key, feature_flag.failure_count]
+			"message": GameConfig.msg_fmt("feature_toggle_canary", "circuit_breaker_tripped", {
+				"feature_key": feature_flag.feature_key,
+				"failure_count": feature_flag.failure_count
+			})
 		}
 	return { "circuit_broken": false, "current_failures": feature_flag.failure_count }
 
@@ -61,6 +65,7 @@ static func report_feature_failure(
 # 配置读取
 # ==============================================================================
 
+## 文案查表（narratives feature_toggle_canary 域，未登记时回传 key）
 static func _msg(key: String) -> String:
 	return GameConfig.msg("feature_toggle_canary", key)
 

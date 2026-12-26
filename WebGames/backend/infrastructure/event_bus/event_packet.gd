@@ -1,13 +1,14 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · EventBus)
 # 文件路径: res://backend/infrastructure/event_bus/event_packet.gd
-# 架构定位: Event Broker / Decoupling Foundation
-# 依赖与触发: 上游: 全域 47 业务域服务、GM追缴、网络层 | 下游: EventChannel, EventSubscriberToken | 配置: config/infrastructure/event_bus_config.json | 信号: 全域领域事件中心分发
-# 职责说明: 紧凑型强类型事件数据载体。原生承载 2D/3D 空间标头、多态业务载荷与池化生命周期 （遵循 ADV-POOL-001 规范，零循环内堆分配），彻底告别裸 Dictionary 历史包袱。
+# 架构定位: Pooled Typed Event Envelope
+# 依赖与触发: 上游: EventBusCore, EventPool, 全域事件发布方 | 下游: 无 | 配置: 无 | 信号: 无
+# 职责说明: 紧凑型强类型事件数据载体。原生承载 2D/3D 空间标头、多态业务载荷与
+#           池化生命周期（遵循 ADV-POOL-001 规范），以类型化字段替代非结构化 Dictionary。
 # 退出语义与设计依据: 事件总线解耦规范 / 前后端通信隔离契约
 # ==============================================================================
 
-## EventPacket：Event Broker / Decoupling Foundation
+## EventPacket：强类型池化事件数据载体
 class_name EventPacket
 extends RefCounted
 

@@ -212,6 +212,7 @@ fn run_git_output(
     envs: &[(&str, &str)],
 ) -> Output {
     let mut command = Command::new("git");
+    command.current_dir(git_dir);
     command.arg("--git-dir").arg(git_dir);
     command.args(args);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());

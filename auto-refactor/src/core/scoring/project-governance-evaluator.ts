@@ -24,7 +24,7 @@ import {
     DEDUCTION_UNPOOLED_RESOURCE,
     DEDUCTION_UNSOUND_POOLING,
     DEDUCTION_NEGATIVE_ROI_POOLING,
-} from './dimensionLiterals';
+} from './dimension-literals';
 
 /**
  * 3 Canonical Project Lifecycle Maturity Stages.

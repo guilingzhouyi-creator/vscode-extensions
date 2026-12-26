@@ -36,36 +36,11 @@ const OBJ_TAG: u8 = 4;
 /// Opcode for offset-based delta objects.
 const OBJ_OFS_DELTA: u8 = 6;
 
-/// Precomputed IEEE 802.3 CRC32 lookup table (polynomial 0xEDB88320).
-const fn make_crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut j = 0;
-        while j < 8 {
-            if c & 1 != 0 {
-                c = 0xEDB8_8320 ^ (c >> 1);
-            } else {
-                c >>= 1;
-            }
-            j += 1;
-        }
-        table[i] = c;
-        i += 1;
-    }
-    table
-}
-
-static CRC_TABLE: [u32; 256] = make_crc_table();
-
-/// Computes the standard IEEE 802.3 CRC32 checksum of a byte slice.
+/// Computes the standard IEEE 802.3 CRC32 checksum of a byte slice using `flate2::Crc`.
 pub fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc = CRC_TABLE[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    !crc
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
 }
 
 /// Metadata recorded for each object written into a packfile.

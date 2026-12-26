@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/contract_registry/domain_view_mapping_snapshot.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/contract_registry.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/contract_registry.json | 信号: EventBus 领域广播
 # 职责说明: 46 后端域 × 17 前端视图映射的只读快照 DTO，承接审计报告四分类，供 CI 门禁与自检消费
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -29,6 +30,7 @@ enum CoverageStatus {
 
 ## 序列化快照为字典（覆盖状态枚举转字符串 + 三数组副本）
 func to_dto() -> Dictionary:
+	# 1. 将 CoverageStatus 枚举转换为大写状态字符串
 	var status_label := "MISSING"
 	match coverage_status:
 		CoverageStatus.FULL: status_label = "FULL"
@@ -36,6 +38,7 @@ func to_dto() -> Dictionary:
 		CoverageStatus.MISSING: status_label = "MISSING"
 		CoverageStatus.INFRA: status_label = "INFRA"
 
+	# 2. 复制视图名、页签名与契约 ID 数组，防止外部直接修改快照内部切片
 	var views_copy: Array[String] = []
 	for view_name in frontend_view_names:
 		views_copy.append(view_name)
@@ -59,13 +62,13 @@ func to_dto() -> Dictionary:
 	}
 
 
-## 从字典重建快照（覆盖状态单形态 String 契约，数组逐元素转型）
-## 单形态契约：int 形态已退役——生产端恒产 String；非 String 一律 DtoShapeViolation 审计拒绝
+## 从字典重建快照（coverage_status 恒取 String 单形态；非 String 一律触发 DtoShapeViolation 审计拒绝）
 static func from_dto(snapshot_dictionary: Dictionary) -> Resource:
 	var snapshot := new()
 	if snapshot_dictionary == null or snapshot_dictionary.is_empty():
 		return snapshot
 
+	# 1. 解析覆盖状态字符串（非 String 形态触发 DtoShapeViolation 日志并置 MISSING）
 	snapshot.domain_name = String(snapshot_dictionary.get("domain_name", ""))
 	var raw_status: Variant = snapshot_dictionary.get("coverage_status", "MISSING")
 	if raw_status is String:
@@ -79,6 +82,7 @@ static func from_dto(snapshot_dictionary: Dictionary) -> Resource:
 		EventBusCore.get_instance().emit_log("warn", TemplateFormatter.format("DtoShapeViolation: coverage_status is not String ({type}), rejected as MISSING", {"type": str(raw_status)}))
 		snapshot.coverage_status = CoverageStatus.MISSING
 
+	# 2. 恢复数量统计与视图名/页签名/契约 ID 强类型数组
 	snapshot.backend_file_count = int(snapshot_dictionary.get("backend_file_count", 0))
 	snapshot.backend_static_method_count = int(snapshot_dictionary.get("backend_static_method_count", 0))
 

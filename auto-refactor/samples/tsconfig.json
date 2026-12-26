@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist",
+    "declaration": false,
+    "sourceMap": false,
+    "incremental": false
+  },
+  "files": ["analyzers/no-console.ts", "run-from-script.ts"],
+  "include": [],
+  "exclude": []
+}

@@ -132,18 +132,12 @@ pub fn handle_unpack_objects(ctx: &CliContext) {
         match pack.read_at(entry.offset, &router) {
             Ok(packed) => {
                 if let Err(e) = loose_odb.write_object(packed.kind.as_str(), &packed.payload) {
-                    reject(
-                        CliTag::ERROR,
-                        format!("write unpacked object {}: {e}", entry.oid.to_hex()),
-                    );
+                    reject_write_unpacked(&entry.oid, &e);
                 }
                 unpacked_count += 1;
             }
             Err(e) => {
-                reject(
-                    CliTag::ERROR,
-                    format!("read packed object at {}: {e}", entry.offset),
-                );
+                reject_read_packed(entry.offset, &e);
             }
         }
     }
@@ -156,6 +150,22 @@ pub fn handle_unpack_objects(ctx: &CliContext) {
     } else {
         println!("Unpacked {unpacked_count} object(s)");
     }
+}
+
+#[cold]
+fn reject_write_unpacked(oid: &Oid, err: &dyn std::fmt::Display) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("write unpacked object {}: {err}", oid.to_hex()),
+    )
+}
+
+#[cold]
+fn reject_read_packed(offset: u64, err: &dyn std::fmt::Display) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("read packed object at {offset}: {err}"),
+    )
 }
 
 /// Dispatches `taxis multi-pack-index`.

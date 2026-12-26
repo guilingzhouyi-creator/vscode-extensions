@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/item_namespace_registry/item_description_resolver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
-# 职责说明: 基于已注册物品（ItemRegistryCatalog）及其状态生成/组织描述——只读消费 注册系统，不反向定义物品核心属性、不绕过注册系统建立独立物品身份。文本生成收敛至统一文案核心 CopywritingResolver（模板/条件段/{param} 填充/未填充拦截/键登记一处实现）；本类保留域红线（UNREGISTERED_ITEM 身份校验 + 已注册字段参数注入白名单）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
+# 职责说明: 基于已注册物品（ItemRegistryCatalog）及其状态生成描述——只读消费注册系统，不反向定义物品核心属性，不绕过注册系统建立独立物品身份。文本生成统一委托给
+# CopywritingResolver；本类负责 UNREGISTERED_ITEM 身份校验与已注册字段参数注入白名单。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -35,6 +37,13 @@ static func resolve(
 	# 拦截 + 描述键登记（跨域唯一）均在共享核心一处实现。
 	return CopywritingResolver.resolve(
 		"item." + prototype.english_name + ".desc", template_parameters, "", locale_override)
+
+## 校验指定物品英文名是否在 copywriting.item 配置表中登记了基础模板
+static func has_item_template(english_name: String) -> bool:
+	if english_name.is_empty():
+		return false
+	var template_entry: Dictionary = GameConfig.get_dict(GameConfigTables.COPYWRITING_ITEM, english_name, {})
+	return not template_entry.is_empty()
 
 # ==============================================================================
 # 二、参数注入（白名单）

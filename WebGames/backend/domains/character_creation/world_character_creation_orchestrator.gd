@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 角色创建领域)
 # 文件路径: res://backend/domains/character_creation/world_character_creation_orchestrator.gd
 # 架构定位: Domain Orchestrator / Service Facade
-# 依赖与触发: 上游: WorldGatewayFSM, UI/API | 下游: WorldArchiveRepository, SaveDataAccessLayer, AccountRepository, EventBusCore | 配置: config/domains/character_creation.json | 信号: character_creation.authoritative_completed
-# 职责说明: 世界内角色权威创建与时空装配事务门面。执行零信任输入权威校验、后端权威命途解算、角色实体装配、初始装备实体入包装配、世界时钟因果锚定与历史片段只增追加、存储物理落盘与账号封面同步、网关状态自动回挂跃迁以及全景只读呈现信封组装。
+# 依赖与触发: 上游: WorldGatewayFSM, UI/API | 下游: WorldArchiveRepository, SaveDataAccessLayer,
+# AccountRepository, EventBusCore | 配置: config/domains/character_creation.json | 信号:
+# character_creation.authoritative_completed
+# 职责说明: 世界内角色权威创建与时空装配事务门面。执行零信任输入权威校验、后端权威命途解算、角色实体装配、初始装备实体入包装配、世界时钟因果锚定与历史片段只增追加、
+# 存储物理落盘与账号封面同步、网关状态自动回挂跃迁以及全景只读呈现信封组装。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -51,8 +54,8 @@ static func create_character_authoritative(
     if effective_manifest.is_empty() or not bool(effective_manifest.get("has_base_content_mod", false)):
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "No active base or total-conversion content MOD mounted; character creation is blocked."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("errors.no_base_content_mod")
         }
     var solver_result: Dictionary = AuthoritativeReincarnationSolver.resolve_reincarnation_package(
         creation_request,
@@ -65,7 +68,7 @@ static func create_character_authoritative(
     # 4. 角色三维实体组装
     var race_id := str(solver_result.get("race_id", ""))
     var origin_id := str(solver_result.get("origin_id", ""))
-    var character_id := "CHAR_%s_%s_%d" % [creation_request.account_id, creation_request.world_id, creation_request.slot_id]
+    var character_id := "CHAR_" + creation_request.account_id + "_" + creation_request.world_id + "_" + str(creation_request.slot_id)
     var profile := _assemble_character_profile(character_id, character_name, solver_result)
     var _physiology := _assemble_physiology(race_id, solver_result.get("attributes", {}))
     var _wallet := _assemble_wallet(profile, solver_result.get("wallet", {}))
@@ -190,27 +193,31 @@ static func execute_creation_and_boot_prologue(
 ## 请求入参防篡改卫语句校验
 static func _validate_request(creation_request: AuthoritativeCharacterCreationRequestDTO) -> Dictionary:
     if creation_request == null:
-        return {"valid": false, "error_code": "INVALID_REQUEST", "message": "请求契约对象不可为空"}
+        return {"valid": false, "error_code": "INVALID_REQUEST", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_request")}
 
     var character_name := creation_request.character_name.strip_edges()
     if character_name.is_empty():
-        return {"valid": false, "error_code": "EMPTY_NAME", "message": "角色名称不可为空"}
+        return {"valid": false, "error_code": "EMPTY_NAME", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_name")}
 
     if character_name.length() < 2 or character_name.length() > 16:
-        return {"valid": false, "error_code": "INVALID_NAME_LENGTH", "message": "角色名称长度必须在 2 到 16 之间"}
+        return {"valid": false, "error_code": "INVALID_NAME_LENGTH", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_name_length")}
 
+    var has_forbidden_character := false
     for character_index in FORBIDDEN_CHARS.size():
         if character_name.contains(FORBIDDEN_CHARS[character_index]):
-            return {"valid": false, "error_code": "FORBIDDEN_CHARACTERS", "message": "角色名称包含非法特殊字符"}
+            has_forbidden_character = true
+            break
+    if has_forbidden_character:
+        return {"valid": false, "error_code": "FORBIDDEN_CHARACTERS", "message": GameConfig.resolve_i18n_text("protocol.character_creation.forbidden_chars")}
 
     if creation_request.account_id.strip_edges().is_empty():
-        return {"valid": false, "error_code": "EMPTY_ACCOUNT_ID", "message": "账号标识不可为空"}
+        return {"valid": false, "error_code": "EMPTY_ACCOUNT_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_account_id")}
 
     if creation_request.world_id.strip_edges().is_empty():
-        return {"valid": false, "error_code": "EMPTY_WORLD_ID", "message": "世界标识不可为空"}
+        return {"valid": false, "error_code": "EMPTY_WORLD_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_world_id")}
 
     if creation_request.slot_id <= 0:
-        return {"valid": false, "error_code": "EMPTY_SLOT_ID", "message": "槽位编号不可为空或小于等于0"}
+        return {"valid": false, "error_code": "EMPTY_SLOT_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_slot_id")}
 
     return {"valid": true, "character_name": character_name}
 
@@ -300,7 +307,7 @@ static func _anchor_world_continuity(
     world_instance.append_history_fragment(birth_fragment)
     var save_world_result: Dictionary = world_repository.save_world(world_instance)
     if not bool(save_world_result.get("success", false)):
-        return {"success": false, "error_code": "WORLD_SAVE_FAILED", "message": "保存世界时空连续性失败"}
+        return {"success": false, "error_code": "WORLD_SAVE_FAILED", "message": GameConfig.resolve_i18n_text("protocol.character_creation.world_save_failed")}
 
     var lock_packs: Array = lock_source_packs if not lock_source_packs.is_empty() else effective_manifest.get("enabled_pack_ids", [])
     if lock_packs.is_empty() and effective_manifest.get("applied_packs") is Array:
@@ -318,11 +325,16 @@ static func _persist_slot_and_cover(
     origin_id: String,
     solver_result: Dictionary
 ) -> Dictionary:
-    var slot_name := "SLOT_%02d" % creation_request.slot_id
+    # 1. 构造存档载荷并写入槽位物理存盘
+    var slot_name := creation_request.logical_slot_id
+    if slot_name.is_empty():
+        slot_name = "SLOT_%02d" % creation_request.slot_id
     var save_payload: Dictionary = {
         "version": 1,
         "data": {
             "character_info": {
+                "account_id": creation_request.account_id,
+                "slot_id": slot_name,
                 "id": profile.character_id,
                 "name": profile.character_name,
                 "race": race_id,
@@ -335,7 +347,10 @@ static func _persist_slot_and_cover(
             "wallet": (profile.personal_resources.get("wallet", {}) as Dictionary).duplicate(true)
         }
     }
-    var save_data_access_result: Dictionary = SaveDataAccessLayer.save_game(slot_name, save_payload)
+    var physical_slot := SaveDataAccessLayer.scoped_slot_name(creation_request.account_id, WorldGatewayModel.GameMode.SINGLE_PLAYER, creation_request.world_id, slot_name)
+    var save_data_access_result: Dictionary = SaveDataAccessLayer.save_game(physical_slot, save_payload)
+    if not bool(save_data_access_result.get("success", false)):
+        return save_data_access_result
 
     var account_repository := AccountRepository.get_instance()
     if account_repository != null and not account_repository.is_loaded():
@@ -351,9 +366,15 @@ static func _persist_slot_and_cover(
         slot_summary.last_saved_time_utc = int(Time.get_unix_time_from_system())
         slot_summary.save_file_sha256 = str(save_data_access_result.get("sha256", ""))
         slot_summary.character_profile = profile
+        var candidate := AccountProfile.deserialize(account.serialize())
+        candidate.save_slot_summaries[slot_name] = slot_summary
+        candidate.active_slot_id = slot_name
+        candidate.bind_world_slot(creation_request.world_id, slot_name)
+        var index_write := account_repository.save_account(candidate)
+        if not bool(index_write.get("success", false)):
+            return index_write
         account.bind_character_to_slot(slot_name, slot_summary)
         account.bind_world_slot(creation_request.world_id, slot_name)
-        account_repository.save_account(account)
 
     return {"success": true, "slot_name": slot_name, "save_res": save_data_access_result}
 

@@ -4,7 +4,6 @@
 //!   Auto quality scoring integration, 1-hour lease expiry, score ratchet delta replacements,
 //!   and IPC wire codec roundtrips.
 
-use fractal_git::server::{IpcCodec, IpcMessage};
 use fractal_git::{
     AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation, LooseOdb, OdbStore, Oid,
     PromotionStagingLedger, RefStore, StagedPromotionRequest, StagedPromotionStatus,
@@ -300,9 +299,14 @@ fn test_scenario_5_cryptographic_nonce_verification_and_atomic_cas_merge() {
     let git_dir = tmp.path().to_path_buf();
     let mut ledger = PromotionStagingLedger::load_or_init(&git_dir).unwrap();
     let ref_store = DiskRefStore::new(&git_dir);
-    let authorizer = StandardNonceAuthorizer::new();
+    let secret = fg_core::models::AuthoritySecret::from_bytes(&[0x66; 32]).unwrap();
+    let unbound_authorizer = StandardNonceAuthorizer::new();
+    let authorizer = StandardNonceAuthorizer::new().with_authority_secret(secret.clone());
     let policy = TaxisPolicy::default();
-    let t0 = 1_700_000_000_000;
+    let t0 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
 
     let candidate_oid = publish_candidate(&git_dir, 0x42);
     let req_id = ledger
@@ -318,40 +322,53 @@ fn test_scenario_5_cryptographic_nonce_verification_and_atomic_cas_merge() {
 
     let active = ledger.get_active_candidate(t0 + 1000).unwrap().clone();
 
-    // A. Forged / Tampered Nonce -> REJECTED
+    // A. Unbound authorizer and raw/forged nonces must ALWAYS fail closed
     let bad_proof = ElevationAttestation {
         request_id: req_id.clone(),
-        signed_nonce: [0xff; 32], // incorrect nonce!
+        signed_nonce: active.challenge_nonce, // raw unauthenticated nonce!
         operator_name: "Human Architect (GUI Click)".into(),
         operator_email: "architect@deepmind.internal".into(),
         approval_session_token: "GUI_SESSION_VERIFIED".into(),
         timestamp_ms: t0 + 2000,
     };
     let odb = LooseOdb::without_cache(&git_dir);
+    let err_unbound = ledger
+        .apply_elevation_approval(&req_id, &bad_proof, &unbound_authorizer, &ref_store, &odb)
+        .unwrap_err();
+    assert!(
+        err_unbound.to_string().contains("AuthoritySecret"),
+        "Unbound authorizer must reject raw nonce without AuthoritySecret: {err_unbound}"
+    );
     let err_tamper = ledger
         .apply_elevation_approval(&req_id, &bad_proof, &authorizer, &ref_store, &odb)
         .unwrap_err();
     assert!(
-        err_tamper
-            .to_string()
-            .contains("invalid cryptographic nonce"),
-        "Tampered nonce must fail elevation verification"
+        err_tamper.to_string().contains("HMAC-SM3 proof mismatch"),
+        "Raw unsigned nonce must fail HMAC-SM3 elevation verification: {err_tamper}"
     );
     assert!(ref_store.get_ref("refs/heads/main").unwrap().is_none());
 
-    // B. Valid Human GUI Elevation Proof -> ATOMIC PROMOTION!
+    // B. Valid HMAC-SM3 Human GUI Elevation Proof -> ATOMIC PROMOTION!
+    let approval_ts = t0 + 3000;
+    let mac = StandardNonceAuthorizer::sign_elevation_proof(
+        &secret,
+        &active,
+        "Human Architect (GUI Click)",
+        "GUI_SESSION_VERIFIED",
+        approval_ts,
+    );
     let valid_proof = ElevationAttestation {
         request_id: req_id.clone(),
-        signed_nonce: active.challenge_nonce, // correct cryptographic challenge nonce
+        signed_nonce: mac,
         operator_name: "Human Architect (GUI Click)".into(),
         operator_email: "architect@deepmind.internal".into(),
         approval_session_token: "GUI_SESSION_VERIFIED".into(),
-        timestamp_ms: t0 + 3000,
+        timestamp_ms: approval_ts,
     };
 
     ledger
         .apply_elevation_approval(&req_id, &valid_proof, &authorizer, &ref_store, &odb)
-        .expect("Valid elevation approval must succeed");
+        .expect("Valid HMAC-SM3 elevation approval must succeed");
 
     // System Trunk now points at a single acceptance commit, not at the candidate itself: the
     // acceptance records the approved tree as one entry, so trunk history counts acceptances
@@ -432,15 +449,14 @@ fn test_scenario_7_ipc_message_roundtrip_codec() {
         agent_uid: "agent-opt-99".into(),
     };
 
-    let msg = IpcMessage::RequestSystemPromotion {
-        request: candidate.clone(),
-    };
-
-    let frame = IpcCodec::encode(&msg).expect("IPC encode should succeed");
-    let (decoded, consumed) = IpcCodec::decode(&frame)
-        .expect("IPC decode should succeed")
-        .expect("Complete frame expected");
-
-    assert_eq!(consumed, frame.len());
-    assert_eq!(decoded, msg);
+    let json = serde_json::to_string(&candidate).expect("serialize StagedPromotionRequest");
+    assert!(
+        !json.contains("challenge_nonce"),
+        "serialized JSON must redact challenge_nonce"
+    );
+    let decoded: StagedPromotionRequest =
+        serde_json::from_str(&json).expect("deserialize StagedPromotionRequest");
+    let mut expected = candidate;
+    expected.challenge_nonce = [0u8; 32];
+    assert_eq!(decoded, expected);
 }

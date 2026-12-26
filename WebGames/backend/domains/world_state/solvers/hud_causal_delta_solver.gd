@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/solvers/hud_causal_delta_solver.gd
 # 架构定位: Domain Solver / Causal Delta Comparator
-# 依赖与触发: 上游: AgentHudContextSliceDTO | 下游: HudCausalDeltaDTO, AgentTelemetryPoolRegistry | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AgentHudContextSliceDTO | 下游: HudCausalDeltaDTO, AgentTelemetryPoolRegistry | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 主页 HUD 上下文因果差分计算器。
 #           执行前后切片的生理、资产与环境历法差分提取，支持原位注入与对象池借还复用。
 # 退出语义与设计依据: 因果差分与深度对象池守恒规范 (Inv-DELTA-INITIATOR-PROPAGATION-8, Inv-INPLACE-INJECTION-1)
@@ -51,6 +52,7 @@ static func compute_deltas_into(
 
 	_trim_and_recycle(target_deltas, write_index)
 
+## 按需借用或复用差分槽位并写入单条因果突变记录
 static func _populate_delta(
 	deltas: Array[HudCausalDeltaDTO],
 	index: int,
@@ -62,6 +64,7 @@ static func _populate_delta(
 	initiator: String,
 	reason: String
 ) -> void:
+	# 1. 按需从对象池扩容并复位目标因果差分槽位
 	while deltas.size() <= index:
 		deltas.append(AgentTelemetryPoolRegistry.borrow_delta())
 	var delta := deltas[index]
@@ -71,6 +74,7 @@ static func _populate_delta(
 	delta.previous_value = previous_value
 	delta.current_value = current_value
 
+	# 2. 数值类型自动计算增量，非数值类型置 0 并写入归因上下文
 	if (previous_value is float or previous_value is int) and (current_value is float or current_value is int):
 		delta.delta_amount = float(current_value) - float(previous_value)
 	else:
@@ -80,6 +84,7 @@ static func _populate_delta(
 	delta.initiator = initiator
 	delta.reason = reason
 
+## 裁剪多余因果差分条目并归还至对象池
 static func _trim_and_recycle(deltas: Array[HudCausalDeltaDTO], target_size: int) -> void:
 	while deltas.size() > target_size:
 		var extra: HudCausalDeltaDTO = deltas.pop_back()

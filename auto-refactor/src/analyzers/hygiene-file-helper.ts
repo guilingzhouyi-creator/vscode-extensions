@@ -322,7 +322,7 @@ export function auditFileBasics(
                 issues,
             });
         }
-    } else if (/\.(?:ts|js|json|md|sh|rs|py|gd)$/.test(file)) {
+    } else if (/\.(?:ts|js|json|md|sh|bash|zsh|rs|py|gd|go)$/.test(file)) {
         if (content.includes('\r\n')) {
             reportEolMismatch({
                 file,

@@ -8,7 +8,7 @@
  */
 
 import { I18nStrings, Locale } from './types';
-import zhCN from './zh-CN';
+import zhCN from './zh-cn';
 import en from './en';
 
 const locales: Record<Locale, I18nStrings> = {

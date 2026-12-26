@@ -15,7 +15,7 @@
 //! - `FGT-OBJ-001`: Git object SHA-1 digest and framing verification guard
 //! - `FGT-COR-001`: Core data model and error contract guard
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -24,7 +24,6 @@ use fg_index::IgnoreMatcher;
 use fg_native::RepoDocument;
 use fg_object::borrowed::{GitCommitRef, GitTreeRef};
 use fg_storage::{scan_loose_objects, OdbRouter, RepackEngine, RepackOptions};
-use fractal_git::DiskRefStore;
 
 use super::checkout::{load_index_entries, plan_worktree_path};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext, EXIT_REJECTED};
@@ -84,6 +83,11 @@ pub fn handle_clean(ctx: &CliContext) {
     };
     collect_clean_targets(&walk_ctx, "", &mut targets);
 
+    if !options.dry_run {
+        let clean_refs: Vec<&str> = targets.iter().map(|t| t.rel_path.as_str()).collect();
+        super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &clean_refs);
+    }
+
     for target in &targets {
         execute_clean_target(view.work_root(), target, &options);
     }
@@ -119,7 +123,7 @@ fn parse_clean_options(args: &[String]) -> CleanOptions {
                         'd' => directories = true,
                         'x' => include_ignored = true,
                         'q' => quiet = true,
-                        _ => fail_usage(format!("clean: unknown switch '{ch}'")),
+                        _ => fail_clean_unknown_switch(ch),
                     }
                 }
             }
@@ -138,6 +142,11 @@ fn parse_clean_options(args: &[String]) -> CleanOptions {
         quiet,
         pathspecs,
     }
+}
+
+#[cold]
+fn fail_clean_unknown_switch(ch: char) -> ! {
+    fail_usage(format!("clean: unknown switch '{ch}'"))
 }
 
 /// Recursively collects untracked files and directories eligible for removal.
@@ -269,12 +278,12 @@ pub fn handle_fsck(ctx: &CliContext) {
     let mut errors: Vec<String> = Vec::new();
     let mut verified_objects = 0usize;
 
-    verify_odb_objects(&view, &mut verified_objects, &mut errors);
+    let known_oids = verify_odb_objects(&view, &mut verified_objects, &mut errors);
 
-    let decoded_loose = scan_loose_objects(view.git_dir()).map_or(0, |list| list.len());
-    check_corrupt_loose_files(view.git_dir(), decoded_loose, &mut errors);
-    verify_references(&view, &mut errors, &mut verified_objects);
-    verify_native_container(view.git_dir(), &mut errors);
+    let decoded_loose = scan_loose_objects(view.common_dir()).map_or(0, |list| list.len());
+    check_corrupt_loose_files(view.common_dir(), decoded_loose, &mut errors);
+    verify_references(&view, &known_oids, (&mut errors, &mut verified_objects));
+    verify_native_container(view.common_dir(), &mut errors);
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -295,107 +304,212 @@ pub fn handle_fsck(ctx: &CliContext) {
     }
 }
 
-/// Enumerates and verifies every object in the repository object store.
-fn verify_odb_objects(view: &RepoView, verified_objects: &mut usize, errors: &mut Vec<String>) {
-    let router = match OdbRouter::open(view.git_dir().join("objects")) {
+/// Enumerates and verifies every object in the repository object store across bounded worker threads.
+fn verify_odb_objects(
+    view: &RepoView,
+    verified_objects: &mut usize,
+    errors: &mut Vec<String>,
+) -> HashSet<Oid> {
+    let objects_dir = view.common_dir().join("objects");
+    let router = match OdbRouter::open(&objects_dir) {
         Ok(opened) => opened,
         Err(err) => {
-            errors.push(format!("open object router: {err}"));
-            return;
+            push_fsck_msg(errors, format!("open object router: {err}"));
+            return HashSet::new();
         }
     };
     let oids = match router.all_oids() {
         Ok(list) => list,
         Err(err) => {
-            errors.push(format!("enumerate object store: {err}"));
-            return;
+            push_fsck_msg(errors, format!("enumerate object store: {err}"));
+            return HashSet::new();
         }
     };
-    for oid in oids {
-        match router.read(&oid) {
-            Ok(Some(packed)) => {
-                *verified_objects += 1;
-                verify_single_object(view, (oid, packed.kind, &packed.payload), errors);
-            }
-            Ok(None) => errors.push(format!("missing object {}", oid.to_hex())),
-            Err(err) => errors.push(format!("corrupt object {}: {err}", oid.to_hex())),
-        }
+    if oids.is_empty() {
+        return HashSet::new();
     }
+
+    let known_oids: HashSet<Oid> = oids.iter().copied().collect();
+    let workers = fsck_worker_count(oids.len());
+    if workers <= 1 {
+        let (count, mut local_errors) = verify_odb_chunk(&objects_dir, &known_oids, &oids);
+        *verified_objects += count;
+        errors.append(&mut local_errors);
+        return known_oids;
+    }
+
+    let chunk_results = match fg_pools::try_run_morsel_parallel(&oids, 64, workers, |_, chunk| {
+        vec![verify_odb_chunk(&objects_dir, &known_oids, chunk)]
+    }) {
+        Ok(results) => results,
+        Err(_) => {
+            push_fsck_msg(
+                errors,
+                "fsck worker panicked while verifying objects".to_owned(),
+            );
+            Vec::new()
+        }
+    };
+
+    for (count, mut chunk_errors) in chunk_results {
+        *verified_objects += count;
+        errors.append(&mut chunk_errors);
+    }
+    known_oids
 }
 
-/// Verifies one object's SHA-1 digest and outgoing references.
+fn fsck_worker_count(object_count: usize) -> usize {
+    const PARALLEL_FSCK_THRESHOLD: usize = 256;
+    if object_count < PARALLEL_FSCK_THRESHOLD {
+        return 1;
+    }
+    fg_core::constants::DaemonRuntimeLimits::from_env().fsck_workers
+}
+
+fn verify_odb_chunk(
+    objects_dir: &Path,
+    known_oids: &HashSet<Oid>,
+    oids: &[Oid],
+) -> (usize, Vec<String>) {
+    const WORKER_CACHE_BYTES: usize = 8 * 1024 * 1024;
+    let router = match OdbRouter::with_cache_budget(objects_dir, WORKER_CACHE_BYTES) {
+        Ok(opened) => opened,
+        Err(err) => return (0, vec![format!("open worker object router: {err}")]),
+    };
+    let mut verified = 0usize;
+    let mut errors = Vec::new();
+    for &oid in oids {
+        match router.read_shared(&oid) {
+            Ok(Some((kind, payload))) => {
+                verified += 1;
+                verify_single_object(known_oids, (oid, kind, payload.as_ref()), &mut errors);
+            }
+            Ok(None) => push_missing_object(&mut errors, &oid),
+            Err(err) => push_corrupt_object(&mut errors, &oid, &err),
+        }
+    }
+    (verified, errors)
+}
+
+/// Verifies one object's SHA-1 digest and outgoing references against the pre-indexed OID set.
 fn verify_single_object(
-    view: &RepoView,
+    known_oids: &HashSet<Oid>,
     object_data: (Oid, ObjectKind, &[u8]),
     errors: &mut Vec<String>,
 ) {
     let (oid, kind, payload) = object_data;
     let actual = compute_object_oid(kind, payload);
     if actual != oid {
-        errors.push(format!(
-            "hash mismatch for object {}: computed {}",
-            oid.to_hex(),
-            actual.to_hex()
-        ));
+        push_hash_mismatch(errors, &oid, &actual);
         return;
     }
     match kind {
-        ObjectKind::Commit => verify_commit_links(view, (oid, payload), errors),
-        ObjectKind::Tree => verify_tree_links(view, (oid, payload), errors),
+        ObjectKind::Commit => verify_commit_links(known_oids, (oid, payload), errors),
+        ObjectKind::Tree => verify_tree_links(known_oids, (oid, payload), errors),
         ObjectKind::Blob | ObjectKind::Tag => {}
     }
 }
 
-/// Verifies that a commit payload parses cleanly and its tree and parents exist.
-fn verify_commit_links(view: &RepoView, commit_data: (Oid, &[u8]), errors: &mut Vec<String>) {
+/// Verifies that a commit payload parses cleanly and its tree and parents exist in `known_oids`.
+fn verify_commit_links(
+    known_oids: &HashSet<Oid>,
+    commit_data: (Oid, &[u8]),
+    errors: &mut Vec<String>,
+) {
     let (commit_oid, payload) = commit_data;
     let Ok(commit_ref) = GitCommitRef::parse(payload) else {
-        errors.push(format!(
-            "commit {}: malformed commit payload",
-            commit_oid.to_hex()
-        ));
+        push_malformed_commit(errors, &commit_oid);
         return;
     };
     let tree_oid = commit_ref.tree_oid();
-    if view.object(tree_oid).is_err() {
-        errors.push(format!(
-            "commit {}: missing tree {}",
-            commit_oid.to_hex(),
-            tree_oid.to_hex()
-        ));
+    if !known_oids.contains(tree_oid) {
+        push_missing_commit_link(errors, "tree", &commit_oid, tree_oid);
     }
     for parent in commit_ref.parents() {
-        if view.object(&parent).is_err() {
-            errors.push(format!(
-                "commit {}: missing parent {}",
-                commit_oid.to_hex(),
-                parent.to_hex()
-            ));
+        if !known_oids.contains(&parent) {
+            push_missing_commit_link(errors, "parent", &commit_oid, &parent);
         }
     }
 }
 
-/// Verifies that a tree payload parses cleanly and all non-gitlink children exist.
-fn verify_tree_links(view: &RepoView, tree_data: (Oid, &[u8]), errors: &mut Vec<String>) {
+/// Verifies that a tree payload parses cleanly and all non-gitlink children exist in `known_oids`.
+fn verify_tree_links(known_oids: &HashSet<Oid>, tree_data: (Oid, &[u8]), errors: &mut Vec<String>) {
     let (tree_oid, payload) = tree_data;
     let tree_ref = GitTreeRef::from_bytes(payload);
     for entry_result in tree_ref.iter() {
         match entry_result {
             Ok(entry) => {
-                if entry.mode != FileMode::Gitlink && view.object(&entry.oid).is_err() {
-                    errors.push(format!(
-                        "tree {}: missing entry '{}' ({})",
-                        tree_oid.to_hex(),
-                        entry.name,
-                        entry.oid.to_hex()
-                    ));
+                if entry.mode != FileMode::Gitlink && !known_oids.contains(&entry.oid) {
+                    push_missing_tree_entry(errors, &tree_oid, (entry.name, &entry.oid));
                 }
             }
             Err(err) => {
-                errors.push(format!("tree {}: corrupt entry ({err})", tree_oid.to_hex()));
+                push_corrupt_tree_entry(errors, &tree_oid, &err);
             }
         }
     }
+}
+
+#[cold]
+fn push_fsck_msg(errors: &mut Vec<String>, message: String) {
+    errors.push(message);
+}
+
+#[cold]
+fn push_missing_object(errors: &mut Vec<String>, oid: &Oid) {
+    errors.push(format!("missing object {}", oid.to_hex()));
+}
+
+#[cold]
+fn push_corrupt_object(errors: &mut Vec<String>, oid: &Oid, err: &dyn std::fmt::Display) {
+    errors.push(format!("corrupt object {}: {err}", oid.to_hex()));
+}
+
+#[cold]
+fn push_hash_mismatch(errors: &mut Vec<String>, oid: &Oid, actual: &Oid) {
+    errors.push(format!(
+        "hash mismatch for object {}: computed {}",
+        oid.to_hex(),
+        actual.to_hex()
+    ));
+}
+
+#[cold]
+fn push_malformed_commit(errors: &mut Vec<String>, commit_oid: &Oid) {
+    errors.push(format!(
+        "commit {}: malformed commit payload",
+        commit_oid.to_hex()
+    ));
+}
+
+#[cold]
+fn push_missing_commit_link(
+    errors: &mut Vec<String>,
+    kind: &str,
+    commit_oid: &Oid,
+    target_oid: &Oid,
+) {
+    errors.push(format!(
+        "commit {}: missing {kind} {}",
+        commit_oid.to_hex(),
+        target_oid.to_hex()
+    ));
+}
+
+#[cold]
+fn push_missing_tree_entry(errors: &mut Vec<String>, tree_oid: &Oid, missing: (&str, &Oid)) {
+    let (name, entry_oid) = missing;
+    errors.push(format!(
+        "tree {}: missing entry '{}' ({})",
+        tree_oid.to_hex(),
+        name,
+        entry_oid.to_hex()
+    ));
+}
+
+#[cold]
+fn push_corrupt_tree_entry(errors: &mut Vec<String>, tree_oid: &Oid, err: &dyn std::fmt::Display) {
+    errors.push(format!("tree {}: corrupt entry ({err})", tree_oid.to_hex()));
 }
 
 /// Detects loose object files under `objects/??/*` that failed zlib/header decoding.
@@ -436,26 +550,37 @@ fn check_corrupt_loose_files(git_dir: &Path, decoded_count: usize, errors: &mut 
     }
 }
 
-/// Verifies that every reference in the repository resolves to a readable object.
-fn verify_references(view: &RepoView, errors: &mut Vec<String>, verified: &mut usize) {
-    let ref_store = DiskRefStore::new(view.git_dir());
-    let Ok(all_refs) = ref_store.list_all() else {
+/// Verifies that every reference in the repository resolves to a readable, already-verified object.
+fn verify_references(
+    view: &RepoView,
+    known_oids: &HashSet<Oid>,
+    state: (&mut Vec<String>, &mut usize),
+) {
+    let (errors, verified) = state;
+    let Ok(all_refs) = view.list_all_refs() else {
         return;
     };
     for (ref_name, oid) in all_refs {
+        if known_oids.contains(&oid) {
+            *verified += 1;
+            continue;
+        }
         match view.object(&oid) {
             Ok(loaded) => {
                 *verified += 1;
-                verify_single_object(view, (oid, loaded.kind, &loaded.payload), errors);
+                verify_single_object(known_oids, (oid, loaded.kind, &loaded.payload), errors);
             }
-            Err(_) => {
-                errors.push(format!(
-                    "broken ref {ref_name}: points to missing object {}",
-                    oid.to_hex()
-                ));
-            }
+            Err(_) => push_broken_ref(errors, &ref_name, &oid),
         }
     }
+}
+
+#[cold]
+fn push_broken_ref(errors: &mut Vec<String>, ref_name: &str, oid: &Oid) {
+    errors.push(format!(
+        "broken ref {ref_name}: points to missing object {}",
+        oid.to_hex()
+    ));
 }
 
 /// Verifies native `repo.txc` container section integrity when present.
@@ -467,7 +592,7 @@ fn verify_native_container(git_dir: &Path, errors: &mut Vec<String>) {
     match RepoDocument::load(&container_path) {
         Ok(doc) => {
             for diagnosis in doc.diagnose() {
-                errors.push(format!("container section integrity: {diagnosis}"));
+                push_container_diagnosis(errors, &diagnosis);
             }
         }
         Err(err) => {
@@ -479,14 +604,21 @@ fn verify_native_container(git_dir: &Path, errors: &mut Vec<String>) {
     }
 }
 
+#[cold]
+fn push_container_diagnosis(errors: &mut Vec<String>, diagnosis: &dyn std::fmt::Display) {
+    errors.push(format!("container section integrity: {diagnosis}"));
+}
+
 /// Dispatches `taxis gc`.
 pub fn handle_gc(ctx: &CliContext) {
     let mut quiet = false;
     let mut auto_only = false;
+    let mut prune_cache = false;
     for arg in &ctx.args {
         match arg.as_str() {
             "-q" | "--quiet" => quiet = true,
             "--auto" => auto_only = true,
+            "--prune-cache" => prune_cache = true,
             "--prune" | "--aggressive" => {}
             other if other.starts_with("--prune=") => {}
             other if other.starts_with('-') => {
@@ -498,7 +630,8 @@ pub fn handle_gc(ctx: &CliContext) {
 
     let view = RepoView::open_or_exit(ctx);
     let options = RepackOptions::default();
-    if auto_only && !RepackEngine::should_auto_repack(view.git_dir(), options.auto_repack_threshold)
+    if auto_only
+        && !RepackEngine::should_auto_repack(view.common_dir(), options.auto_repack_threshold)
     {
         if ctx.json_mode {
             print_json(&serde_json::json!({
@@ -510,24 +643,80 @@ pub fn handle_gc(ctx: &CliContext) {
         return;
     }
 
-    let repack_report = match RepackEngine::repack_repository(view.git_dir(), &options) {
+    let repack_report = match RepackEngine::repack_repository(view.common_dir(), &options) {
         Ok(report) => report,
         Err(err) => fail_io("gc repack repository", err),
     };
 
-    if fg_native::container_path(view.git_dir()).is_file() {
+    if fg_native::container_path(view.common_dir()).is_file() {
+        let log_gc = run_best_effort_log_gc(view.common_dir());
         super::reclaim::handle_reclaim(ctx);
+        if !ctx.json_mode && !quiet {
+            if let Some(ref report) = log_gc {
+                print_log_gc_summary(report);
+            }
+        }
         return;
     }
 
+    let (cache_prune, warm_prune, overlay_prune, seed_prune) = if prune_cache {
+        let cas = match super::worktree_projection::open_materialized_pool_for_repo(view.git_dir())
+            .prune_all()
+        {
+            Ok(report) => report,
+            Err(err) => fail_io("prune materialized blob cache", err),
+        };
+        let warm = match super::worktree_projection::open_warm_slot_ring_for_repo(view.git_dir())
+            .prune_all()
+        {
+            Ok(report) => report,
+            Err(err) => fail_io("prune warm worktree slots", err),
+        };
+        let overlays = match fg_storage::OverlayStore::open_default(view.git_dir()).prune_all() {
+            Ok(report) => report,
+            Err(err) => fail_io("prune ephemeral overlays", err),
+        };
+        let seeds = match fg_storage::EnvSeedStore::open_for_repo(view.git_dir()).prune_all() {
+            Ok(report) => report,
+            Err(err) => fail_io("prune env seeds", err),
+        };
+        (Some(cas), Some(warm), Some(overlays), Some(seeds))
+    } else {
+        (None, None, None, None)
+    };
+    let log_gc = run_best_effort_log_gc(view.git_dir());
+
     if ctx.json_mode {
-        print_json(&serde_json::json!({
+        let mut payload = serde_json::json!({
             "engine": "taxis",
             "operation": "gc",
             "status": "ok",
             "objects_packed": repack_report.as_ref().map_or(0, |r| r.objects_packed),
             "loose_pruned": repack_report.as_ref().map_or(0, |r| r.loose_pruned),
-        }));
+        });
+        if let Some(cache) = cache_prune {
+            payload["cache_pruned_entries"] = serde_json::json!(cache.entries_removed);
+            payload["cache_reclaimed_bytes"] = serde_json::json!(cache.bytes_reclaimed);
+        }
+        if let Some(warm) = warm_prune {
+            payload["warm_slots_pruned"] = serde_json::json!(warm.slots_removed);
+        }
+        if let Some(ov) = overlay_prune {
+            payload["overlays_pruned"] = serde_json::json!(ov.sessions_removed);
+        }
+        if let Some(seeds) = seed_prune {
+            payload["env_seeds_pruned"] = serde_json::json!(seeds.removed_seeds);
+        }
+        if let Some(ref report) = log_gc {
+            payload["log_gc_reclaimed_bytes"] = serde_json::json!(report.reclaimed_bytes);
+            payload["log_gc_lossy_compressed"] =
+                serde_json::json!(report.lossy_compressed_segments);
+            payload["log_gc_expired_deleted"] = serde_json::json!(report.expired_segments_deleted);
+            payload["log_gc_anomaly_files_preserved"] =
+                serde_json::json!(report.anomaly_files_preserved);
+            payload["log_gc_skipped_disabled"] = serde_json::json!(report.skipped_disabled);
+        }
+        print_json(&payload);
     } else if !quiet {
         if let Some(report) = repack_report {
             println!(
@@ -535,7 +724,57 @@ pub fn handle_gc(ctx: &CliContext) {
                 report.objects_packed, report.loose_pruned
             );
         }
+        if let Some(cache) = cache_prune {
+            println!(
+                "Pruned {} materialized cache blob(s) ({} B).",
+                cache.entries_removed, cache.bytes_reclaimed
+            );
+        }
+        if let Some(warm) = warm_prune {
+            println!("Pruned {} warm worktree slot(s).", warm.slots_removed);
+        }
+        if let Some(ov) = overlay_prune {
+            println!(
+                "Pruned {} ephemeral overlay session(s).",
+                ov.sessions_removed
+            );
+        }
+        if let Some(seeds) = seed_prune {
+            println!(
+                "Pruned {} env seed(s) ({} B).",
+                seeds.removed_seeds, seeds.freed_bytes
+            );
+        }
+        if let Some(ref report) = log_gc {
+            print_log_gc_summary(report);
+        }
     }
+}
+
+fn run_best_effort_log_gc(git_dir: &Path) -> Option<fg_storage::LogGcReport> {
+    let bundle = super::pipeline_hooks::load_vault_hook_bundle(git_dir);
+    fg_storage::run_tiered_disk_gc(
+        git_dir,
+        &bundle.log_retention,
+        fg_core::models::current_unix_seconds(),
+        false,
+        false,
+    )
+    .ok()
+}
+
+fn print_log_gc_summary(report: &fg_storage::LogGcReport) {
+    if report.skipped_disabled {
+        println!("Tiered log GC skipped (auto_gc_enabled=false).");
+        return;
+    }
+    println!(
+        "Tiered log GC: reclaimed {} B ({} lossy compressed, {} expired deleted, {} anomaly file(s) preserved).",
+        report.reclaimed_bytes,
+        report.lossy_compressed_segments,
+        report.expired_segments_deleted,
+        report.anomaly_files_preserved
+    );
 }
 
 /// Traverses all objects reachable from `root_oids` and inserts their OIDs into `reachable`.
@@ -594,8 +833,7 @@ pub fn handle_prune(ctx: &CliContext) {
     let mut reachable = BTreeSet::new();
 
     // 1. Collect from references
-    let ref_store = DiskRefStore::new(view.git_dir());
-    let all_refs = ref_store.list_all().unwrap_or_default();
+    let all_refs = view.list_all_refs().unwrap_or_default();
     let mut root_oids: Vec<Oid> = all_refs.into_iter().map(|(_, oid)| oid).collect();
 
     // 2. Collect from HEAD if present
@@ -613,7 +851,7 @@ pub fn handle_prune(ctx: &CliContext) {
     }
 
     // 4. Scan loose objects
-    let loose = scan_loose_objects(view.git_dir()).unwrap_or_default();
+    let loose = scan_loose_objects(view.common_dir()).unwrap_or_default();
     let mut pruned_count = 0usize;
 
     for (oid, _kind, _payload) in loose {
@@ -624,7 +862,7 @@ pub fn handle_prune(ctx: &CliContext) {
             }
             if !dry_run {
                 let hex = oid.to_hex();
-                let parent_dir = view.git_dir().join("objects").join(&hex[..2]);
+                let parent_dir = view.common_dir().join("objects").join(&hex[..2]);
                 let obj_path = parent_dir.join(&hex[2..]);
                 let _ = fs::remove_file(&obj_path);
                 if let Ok(mut entries) = fs::read_dir(&parent_dir) {

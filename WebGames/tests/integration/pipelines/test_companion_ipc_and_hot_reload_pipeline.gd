@@ -109,9 +109,9 @@ static func _test_hot_reload_watch_and_rollback() -> Dictionary:
 	reload_solver.clear_watches()
 	_cleanup_directory(root_directory)
 
-	var apply_ok: bool = bool(watch_report.get("success", false)) and not bool(idle_report.get("changed", true)) and bool(apply_report.get("success", false))
-	var rollback_ok: bool = not bool(rollback_report.get("success", true)) and bool(rollback_report.get("rolled_back", false)) and int(status_snapshot.get("revision", 0)) == 1
-	return {"test": "TC-HOTRELOAD-01: JSON 增量扫描生效与畸形文件原子回滚", "passed": apply_ok and rollback_ok}
+	var apply_passed: bool = bool(watch_report.get("success", false)) and not bool(idle_report.get("changed", true)) and bool(apply_report.get("success", false))
+	var rollback_passed: bool = not bool(rollback_report.get("success", true)) and bool(rollback_report.get("rolled_back", false)) and int(status_snapshot.get("revision", 0)) == 1
+	return {"test": "TC-HOTRELOAD-01: JSON 增量扫描生效与畸形文件原子回滚", "passed": apply_passed and rollback_passed}
 
 
 static func _test_mod_lifecycle_update_and_delete() -> Dictionary:
@@ -148,9 +148,9 @@ static func _test_mod_lifecycle_update_and_delete() -> Dictionary:
 	var still_exists: bool = DirAccess.dir_exists_absolute(pack_directory)
 	_cleanup_directory(sandbox_root)
 
-	var update_ok: bool = bool(update_reply.get("success", false)) and str(updated_manifest.get("version", "")) == "1.2.0" and bool(update_reply.get("precheck_valid", false))
-	var delete_ok: bool = bool(delete_reply.get("success", false)) and not still_exists
-	return {"test": "TC-LIFECYCLE-01: 核心包保护拦截、清单编辑校验重算与安全删除", "passed": protected_blocked and update_ok and delete_ok}
+	var update_passed: bool = bool(update_reply.get("success", false)) and str(updated_manifest.get("version", "")) == "1.2.0" and bool(update_reply.get("precheck_valid", false))
+	var delete_passed: bool = bool(delete_reply.get("success", false)) and not still_exists
+	return {"test": "TC-LIFECYCLE-01: 核心包保护拦截、清单编辑校验重算与安全删除", "passed": protected_blocked and update_passed and delete_passed}
 
 
 static func _wait_tcp_connected(client_socket: StreamPeerTCP, server_instance: CompanionIPCServer) -> bool:

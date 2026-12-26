@@ -35,7 +35,7 @@ export {
     type FractalRefTier,
     type ParsedFractalCoordinate,
 } from './branch-parser';
-export { deriveChildBranch } from './branch-derivation';
+export { deriveChildBranch, type BranchDerivationPolicy } from './branch-derivation';
 
 const REFS_DIR = 'refs';
 const FRACTAL_DIR = 'fractal';

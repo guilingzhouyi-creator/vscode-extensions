@@ -12,20 +12,70 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
-use fg_core::models::SymbolClaim;
+use fg_core::models::{current_unix_millis, BlackboardCollision, SymbolClaim};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskBlackboardStore;
 
 use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
 
-/// Returns the current host time in milliseconds since UNIX epoch.
-fn current_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+/// Formats an intent conflict diagnostic for collision rejection paths.
+fn format_conflict_msg(collision: &BlackboardCollision) -> String {
+    format!(
+        "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
+        collision.scope_id,
+        collision.file_path,
+        collision.conflicting_agent,
+        collision.conflicting_lease_id,
+        collision.remaining_ttl_seconds
+    )
+}
+
+/// Asserts in one batch that mutating `rel_paths` is permitted under active blackboard leases.
+pub(crate) fn assert_blackboard_paths_permitted(git_dir: &Path, rel_paths: &[&str]) {
+    if rel_paths.is_empty() {
+        return;
+    }
+    assert_blackboard_scope_permitted(git_dir, Some(rel_paths), None, None);
+}
+
+/// Asserts that a full-repository mutation is not blocked by any active blackboard lease held by
+/// another agent.
+pub(crate) fn assert_blackboard_full_permitted(git_dir: &Path) {
+    assert_blackboard_scope_permitted(git_dir, None, None, None);
+}
+
+/// Evaluates explicit paths (`Some(paths)`) or full-repository (`None`) lease permissions.
+pub(crate) fn assert_blackboard_scope_permitted(
+    git_dir: &Path,
+    rel_paths: Option<&[&str]>,
+    explicit_agent: Option<&str>,
+    explicit_cell: Option<&str>,
+) {
+    if rel_paths.is_some_and(<[&str]>::is_empty) {
+        return;
+    }
+    let store = DiskBlackboardStore::new(git_dir);
+    let now_ms = current_unix_millis();
+    let env_agent = std::env::var(fg_core::constants::env::ENV_AGENT_ID)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let env_cell = std::env::var(fg_core::constants::env::ENV_CELL_ID)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let agent = explicit_agent.or(env_agent.as_deref());
+    let cell = explicit_cell.or(env_cell.as_deref());
+    match store.check_paths_or_full(rel_paths, now_ms, agent, cell) {
+        Ok(Some(collision)) => reject(CliTag::VERIFY_FAIL, format_conflict_msg(&collision)),
+        Ok(None) => {}
+        Err(bb_err) => reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {bb_err}"),
+        ),
+    }
 }
 
 /// Dispatches intent blackboard subcommands (claim, check, release, list).
@@ -46,13 +96,15 @@ pub fn handle_blackboard(ctx: &CliContext) {
         .unwrap_or_else(|| fg_core::constants::policy::DEFAULT_CARD_ID.to_owned());
     let card_id = card_id_owned.as_str();
     let cell_id = coords.cell_id.as_str();
+    let (_, _, head_agent) =
+        super::fractal_context::extract_ref_coordinates(coords.head_ref.as_ref());
     let store = DiskBlackboardStore::new(&ctx.git_dir);
-    let now_ms = current_now_ms();
+    let now_ms = current_unix_millis();
 
     match action {
         "claim" => handle_claim(ctx, &store, card_id, cell_id, now_ms),
         "check" => handle_check(ctx, &store, card_id, cell_id, now_ms),
-        "release" => handle_release(ctx, &store, card_id, cell_id, now_ms),
+        "release" => handle_release(ctx, &store, card_id, cell_id, head_agent.as_deref()),
         "list" | "show" => handle_list(ctx, &store, card_id, cell_id, now_ms),
         other => reject(
             CliTag::ERROR,
@@ -85,21 +137,35 @@ fn handle_claim(
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
 
-    let mut board = match store.load_or_create(card_id, cell_id) {
-        Ok(b) => b,
-        Err(err) => fail_io("load blackboard", err),
+    let all_boards = match store.load_all() {
+        Ok(boards) => boards,
+        Err(err) => reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {err}"),
+        ),
     };
+    for board in &all_boards {
+        if let Some(collision) = board.check_collision_symbol(file, scope, symbol, now_ms) {
+            reject_claim_collision(ctx, &collision);
+        }
+    }
 
     let mut claim = SymbolClaim::new(agent, file, scope, ttl_sec, now_ms);
     if let Some(name) = symbol {
         claim = claim.with_symbol(name, symbol_kind);
     }
 
-    match board.claim_symbol(claim) {
+    let claim_result = match store.update_card(card_id, cell_id, |board| {
+        let outcome = board.claim_symbol(claim);
+        let dirty = outcome.is_ok();
+        Ok((dirty, outcome))
+    }) {
+        Ok(res_val) => res_val,
+        Err(err) => fail_io("update blackboard", err),
+    };
+
+    match claim_result {
         Ok(lease) => {
-            if let Err(err) = store.save(&board) {
-                fail_io("save blackboard", err);
-            }
             if ctx.json_mode {
                 print_json(&serde_json::json!({
                     "status": "claimed",
@@ -117,26 +183,18 @@ fn handle_claim(
                 );
             }
         }
-        Err(collision) => {
-            if ctx.json_mode {
-                print_json(&serde_json::json!({
-                    "status": "conflict",
-                    "collision": collision,
-                }));
-            }
-            reject(
-                CliTag::VERIFY_FAIL,
-                format!(
-                    "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                    collision.scope_id,
-                    collision.file_path,
-                    collision.conflicting_agent,
-                    collision.conflicting_lease_id,
-                    collision.remaining_ttl_seconds
-                ),
-            );
-        }
+        Err(collision) => reject_claim_collision(ctx, &collision),
     }
+}
+
+fn reject_claim_collision(ctx: &CliContext, collision: &BlackboardCollision) -> ! {
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "status": "conflict",
+            "collision": collision,
+        }));
+    }
+    reject(CliTag::VERIFY_FAIL, format_conflict_msg(collision));
 }
 
 fn handle_check(
@@ -198,33 +256,70 @@ fn handle_release(
     store: &DiskBlackboardStore,
     card_id: &str,
     cell_id: &str,
-    _now_ms: i64,
+    head_agent: Option<&str>,
 ) {
-    let mut board = match store.load_or_create(card_id, cell_id) {
-        Ok(b) => b,
-        Err(err) => fail_io("load blackboard", err),
-    };
-
     let maybe_lease = find_arg_value(&ctx.args, &["--lease"]);
     let maybe_agent = find_arg_value(&ctx.args, &["--agent"]);
-
-    let mut released_count = 0;
-    if let Some(lease_id) = maybe_lease {
-        if board.release(lease_id) {
-            released_count += 1;
-        }
-    } else if let Some(agent) = maybe_agent {
-        released_count += board.release_agent(agent);
-    } else {
+    if maybe_lease.is_none() && maybe_agent.is_none() {
         reject(
             CliTag::ERROR,
             "must specify either --lease <id> or --agent <uid> to release",
         );
     }
 
-    if let Err(err) = store.save(&board) {
-        fail_io("save blackboard", err);
+    let force = ctx.args.iter().any(|a| a == "--force" || a == "-f");
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    let has_authority = fg_gate::authority::verify_human_authority(&ctx.git_dir, token_arg).is_ok();
+    if force && !has_authority {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            "blackboard release --force requires verified human authority",
+        );
     }
+    let allow_override = has_authority;
+    let env_agent = std::env::var(fg_core::constants::env::ENV_AGENT_ID)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let caller_identity = env_agent.as_deref().or(head_agent);
+
+    if !allow_override {
+        if let Some(target_agent) = maybe_agent {
+            if caller_identity != Some(target_agent) {
+                reject(
+                    CliTag::AUTHORITY_BREACH,
+                    format!(
+                        "cannot release leases owned by '{target_agent}' without matching TAXIS_AGENT_ID or verified human authority"
+                    ),
+                );
+            }
+        }
+    }
+
+    let released_count = match store.update_card(card_id, cell_id, |board| {
+        let count = if let Some(lease_id) = maybe_lease {
+            if let Some(target_lease) = board.active_leases.iter().find(|l| l.lease_id == lease_id) {
+                if !allow_override && caller_identity != Some(target_lease.agent_uid.as_str()) {
+                    return Err(fg_core::error::FractalError::PolicyViolation(format!(
+                        "cannot release lease '{}' owned by '{}' without matching TAXIS_AGENT_ID or verified human authority",
+                        lease_id, target_lease.agent_uid
+                    )));
+                }
+            }
+            usize::from(board.release(lease_id))
+        } else if let Some(agent) = maybe_agent {
+            board.release_agent(agent)
+        } else {
+            0
+        };
+        Ok((count > 0, count))
+    }) {
+        Ok(count) => count,
+        Err(fg_core::error::FractalError::PolicyViolation(msg)) => {
+            reject(CliTag::AUTHORITY_BREACH, msg);
+        }
+        Err(err) => fail_io("update blackboard", err),
+    };
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -247,15 +342,13 @@ fn handle_list(
     cell_id: &str,
     now_ms: i64,
 ) {
-    let mut board = match store.load_or_create(card_id, cell_id) {
+    let board = match store.update_card(card_id, cell_id, |board| {
+        let pruned = board.prune_expired(now_ms);
+        Ok((pruned > 0, board.clone()))
+    }) {
         Ok(b) => b,
         Err(err) => fail_io("load blackboard", err),
     };
-
-    let pruned = board.prune_expired(now_ms);
-    if pruned > 0 {
-        let _ = store.save(&board);
-    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -272,8 +365,7 @@ fn handle_list(
             println!("  (no active leases held)");
         } else {
             for lease in &board.active_leases {
-                let expiry_ms = lease.acquired_at_ms + (lease.ttl_seconds as i64 * 1000);
-                let remaining = ((expiry_ms - now_ms).max(0) / 1000) as u64;
+                let remaining = lease.remaining_ttl_seconds(now_ms);
                 println!(
                     "  - [{}] Agent: '{}' -> '{}' | scope: '{}' (remaining: {}s)",
                     lease.lease_id, lease.agent_uid, lease.file_path, lease.scope_id, remaining

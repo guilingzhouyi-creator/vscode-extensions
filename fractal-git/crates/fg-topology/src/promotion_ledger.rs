@@ -23,6 +23,7 @@ use fg_core::models::{
 use fg_core::traits::{OdbStore, RefStore};
 use fg_native::document::RepoDocument;
 use fg_native::sections::prom::{PromSection, PromotionRecord, PromotionStatus};
+use fg_native::MutationOutcome;
 use std::path::{Path, PathBuf};
 
 use crate::authorizer::ElevationAuthorizer;
@@ -59,7 +60,8 @@ impl PromotionStagingLedger {
     /// Returns [`FractalError::CorruptStore`] when the container exists but cannot be decoded, and
     /// [`FractalError::Io`] for a filesystem failure other than absence.
     pub fn load_or_init(git_dir: &Path) -> FractalResult<Self> {
-        let disk_path = fg_native::container_path(git_dir);
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir);
+        let disk_path = fg_native::container_path(&common_dir);
         if !disk_path.exists() {
             return Ok(Self {
                 disk_path: Some(disk_path),
@@ -67,10 +69,10 @@ impl PromotionStagingLedger {
             });
         }
 
-        let document = RepoDocument::load(&disk_path).map_err(native_to_domain)?;
+        let prom = RepoDocument::load_prom_section(&disk_path).map_err(native_to_domain)?;
         let ledger_data = PromotionLedgerData {
-            active_candidate: document.prom.active().map(to_request),
-            history: document.prom.history().iter().map(to_request).collect(),
+            active_candidate: prom.active().map(to_request),
+            history: prom.history().iter().map(to_request).collect(),
         };
 
         Ok(Self {
@@ -79,7 +81,7 @@ impl PromotionStagingLedger {
         })
     }
 
-    /// Flushes ledger data into the repository container.
+    /// Flushes ledger data into the repository container under `ContainerFileLock`.
     ///
     /// # Errors
     ///
@@ -88,10 +90,18 @@ impl PromotionStagingLedger {
         let Some(ref path) = self.disk_path else {
             return Ok(());
         };
-
-        let mut document = RepoDocument::load(path).map_err(native_to_domain)?;
-        document.prom = self.to_prom_section()?;
-        document.save_atomic(path).map_err(native_to_domain)
+        if !path.exists() {
+            return Err(FractalError::CorruptStore(format!(
+                "promotion ledger has no repository container at '{}'",
+                path.display()
+            )));
+        }
+        let section = self.to_prom_section()?;
+        RepoDocument::mutate_sections_atomic(path, |txn| {
+            *txn.prom_mut()? = section;
+            Ok(MutationOutcome::Commit(()))
+        })
+        .map_err(native_to_domain)
     }
 
     /// Projects the in-memory ledger onto the container's `PROM` section.
@@ -169,7 +179,7 @@ impl PromotionStagingLedger {
         if !auto_score.anti_gaming_passed {
             return Err(FractalError::PolicyViolation(
                 concat!(
-                    "Promotion rejected: Auto-Refactor anti-gaming guard triggered ",
+                    "Promotion rejected: Taxis anti-gaming guard triggered ",
                     "(BLOCK_GAMING_DETECTED)"
                 )
                 .into(),

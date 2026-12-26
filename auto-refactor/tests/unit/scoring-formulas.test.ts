@@ -26,7 +26,7 @@ import {
     DIMENSION_SCALE_MODE,
     DEFAULT_QUALITY_WEIGHTS,
 } from '../../src/core/scoring/scoringTypes';
-import { familyDimensionOf } from '../../src/core/scoring/dimensionDeductions';
+import { familyDimensionOf } from '../../src/core/scoring/dimension-deductions';
 import type { QualityDimension, QualityWeights } from '../../src/core/scoring/scoringTypes';
 
 /** Build a deduction record where only the named dimension carries points. */
@@ -430,7 +430,7 @@ describe('rule family routing', () => {
 
     it('routes a family to the same axis the deduction table charges it to', () => {
         // These three disagreed with DIMENSION_RULES and double-charged one finding
-        // across two axes; scripts/validate-dimension-consistency.js now guards all 243.
+        // across two axes; tests/unit/scoring/dimension-consistency.test.ts now guards all 243.
         expect(familyDimensionOf('GOV-TYP-001')).toBe('semanticPurity');
         expect(familyDimensionOf('TST-TOP-001')).toBe('maintainability');
         expect(familyDimensionOf('CPX-STM-001')).toBe('maintainability');

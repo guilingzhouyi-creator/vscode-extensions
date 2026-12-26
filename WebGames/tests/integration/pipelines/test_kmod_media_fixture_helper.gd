@@ -3,7 +3,8 @@
 # 文件路径: res://tests/integration/pipelines/test_kmod_media_fixture_helper.gd
 # 架构定位: Integration Test Fixture Helper / KMOD Media & WAV Sample Builder
 # 依赖与触发: 上游: TestKmodAudioMediaAndTier3Pipeline | 下游: UIAudioBridge, CutsceneAsyncLoader,
-#           CutsceneHookRegistry, AssetPathResolver, Tier3ContentOverrideLoader, LocalizationRegistryCatalog
+# CutsceneHookRegistry, AssetPathResolver, Tier3ContentOverrideLoader,
+# LocalizationRegistryCatalog
 # 职责说明: 为 KMOD 归档打包、合成 PCM WAV 字节流以及沙盒单例复位提供离线夹具辅助。
 # 退出语义与设计依据: 离线测试沙盒隔离与零泄漏复位契约
 # ==============================================================================
@@ -18,13 +19,13 @@ const SANDBOX_ROOT: String = "user://test_kmod_media_sandbox/"
 ## 构建并写入纯二进制 .kmod 归档测试夹具（manifest.kdat + mod_data.kdat + 流式媒体，零明文 JSON）
 static func write_binary_kmod_package(
 	kmod_path: String,
-	manifest_dict: Dictionary,
+	manifest_mapping: Dictionary,
 	source_entries: Dictionary = {},
 	media_entries: Dictionary = {}
 ) -> void:
 	DirAccess.make_dir_recursive_absolute(kmod_path.get_base_dir())
 	var mod_data: Dictionary = {
-		"pack_metadata": manifest_dict.duplicate(true),
+		"pack_metadata": manifest_mapping.duplicate(true),
 		"dag_graphs": {},
 		"custom_i18n": {},
 		"custom_i18n_by_locale": {},
@@ -37,9 +38,9 @@ static func write_binary_kmod_package(
 		sorted_sources.append(String(key_var))
 	sorted_sources.sort()
 	for rel_path in sorted_sources:
-		var entry_val: Variant = source_entries[rel_path]
-		if entry_val is Dictionary:
-			ModPackageArchiveReader.merge_source_entry(rel_path, entry_val as Dictionary, mod_data)
+		var entry_value: Variant = source_entries[rel_path]
+		if entry_value is Dictionary:
+			ModPackageArchiveReader.merge_source_entry(rel_path, entry_value as Dictionary, mod_data)
 
 	var mod_data_kdat := BinaryConfigWriter.encode_kdat_buffer(mod_data, true, KDataHeaderDTO.PAYLOAD_MOD_PACKAGE)
 	var binary_entries: Dictionary = {ModPackageArchiveReader.KMOD_DATA_FILENAME: mod_data_kdat}
@@ -66,11 +67,11 @@ static func write_binary_kmod_package(
 			"size_bytes": raw_bytes.size(),
 		}
 
-	var full_manifest := manifest_dict.duplicate(true)
-	var p_id := str(full_manifest.get("pack_id", "test_mod"))
+	var full_manifest := manifest_mapping.duplicate(true)
+	var path_identifier := str(full_manifest.get("pack_id", "test_mod"))
 	full_manifest["archive_format_version"] = 2
-	full_manifest["pack_id"] = p_id
-	full_manifest["pack_name"] = str(full_manifest.get("pack_name", p_id))
+	full_manifest["pack_id"] = path_identifier
+	full_manifest["pack_name"] = str(full_manifest.get("pack_name", path_identifier))
 	full_manifest["content_sha256"] = sha_hasher.finish().hex_encode()
 	full_manifest["files_manifest"] = files_manifest
 	var manifest_kdat := BinaryConfigWriter.encode_kdat_buffer(full_manifest, true, KDataHeaderDTO.PAYLOAD_MOD_PACKAGE)
@@ -137,11 +138,11 @@ static func write_media_pack_kmod(kmod_path: String, wav_bytes: PackedByteArray)
 
 
 ## 写入原始二进制测试文件到沙盒路径
-static func write_raw_file(file_path: String, data: PackedByteArray) -> void:
+static func write_raw_file(file_path: String, payload_map: PackedByteArray) -> void:
 	DirAccess.make_dir_recursive_absolute(file_path.get_base_dir())
 	var file_handle := FileAccess.open(file_path, FileAccess.WRITE)
 	if file_handle != null:
-		file_handle.store_buffer(data)
+		file_handle.store_buffer(payload_map)
 		file_handle.close()
 
 

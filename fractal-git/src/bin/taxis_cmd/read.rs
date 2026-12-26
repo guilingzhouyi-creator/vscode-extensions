@@ -56,8 +56,8 @@ fn parse_ls_tree_options(args: &[String]) -> LsTreeOptions {
     let mut include_trees = false;
     let mut name_only = false;
     let mut nul_terminated = false;
-    let mut revision: Option<String> = None;
-    let mut paths: Vec<String> = Vec::new();
+    let mut rev_slice: Option<&str> = None;
+    let mut raw_paths: Vec<&str> = Vec::new();
 
     for argument in args {
         match argument.as_str() {
@@ -67,19 +67,19 @@ fn parse_ls_tree_options(args: &[String]) -> LsTreeOptions {
             "-z" => nul_terminated = true,
             "--full-tree" => {}
             "--name-only" | "--name-status" => name_only = true,
-            other if other.starts_with('-') => reject(
-                CliTag::ERROR,
-                format!("ls-tree does not support the flag '{other}'"),
-            ),
+            other if other.starts_with('-') => reject_ls_tree_flag(other),
             other => {
-                if revision.is_none() {
-                    revision = Some(other.to_string());
+                if rev_slice.is_none() {
+                    rev_slice = Some(other);
                 } else {
-                    paths.push(other.to_string());
+                    raw_paths.push(other);
                 }
             }
         }
     }
+
+    let revision = rev_slice.map(str::to_owned);
+    let paths: Vec<String> = raw_paths.into_iter().map(str::to_owned).collect();
 
     LsTreeOptions {
         visibility: TreeVisibility {
@@ -155,20 +155,34 @@ pub fn handle_ls_tree(ctx: &CliContext) {
     }
 
     let mut sink = std::io::stdout();
+    let mut line_buf = String::with_capacity(128);
     for row in &rows {
-        let line = if opts.name_only {
-            row.path.clone()
+        let record_slice: &str = if opts.name_only {
+            &row.path
         } else {
-            format!(
-                "{:06o} {} {}\t{}",
-                row.mode,
-                row.kind.as_str(),
-                row.oid.to_hex(),
-                row.path
-            )
+            line_buf.clear();
+            let _ = std::fmt::Write::write_fmt(
+                &mut line_buf,
+                format_args!(
+                    "{:06o} {} {}\t{}",
+                    row.mode,
+                    row.kind.as_str(),
+                    row.oid.to_hex(),
+                    row.path
+                ),
+            );
+            &line_buf
         };
-        let _ = write_record(&mut sink, &line, opts.nul_terminated);
+        let _ = write_record(&mut sink, record_slice, opts.nul_terminated);
     }
+}
+
+#[cold]
+fn reject_ls_tree_flag(other: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("ls-tree does not support the flag '{other}'"),
+    )
 }
 
 /// Terminates the way Git does when an `ls-tree` tree-ish does not produce a tree.
@@ -228,13 +242,15 @@ fn collect_tree_rows(
 ) -> FractalResult<()> {
     let (tree_oid, prefix, visibility) = tree_prefix_vis;
     let object = view.object(tree_oid)?;
+    let mut child_path = String::with_capacity(prefix.len() + 64);
     for entry in GitTreeRef::from_bytes(&object.payload).iter() {
         let entry = entry?;
-        let path = if prefix.is_empty() {
-            entry.name.to_string()
-        } else {
-            format!("{prefix}/{}", entry.name)
-        };
+        child_path.clear();
+        if !prefix.is_empty() {
+            child_path.push_str(prefix);
+            child_path.push('/');
+        }
+        child_path.push_str(entry.name);
         let kind = object_kind_of(entry.mode);
         if kind == ObjectKind::Tree {
             if visibility.shows(kind) {
@@ -242,11 +258,11 @@ fn collect_tree_rows(
                     mode: entry.mode.to_u32(),
                     kind,
                     oid: entry.oid,
-                    path: path.clone(),
+                    path: child_path.clone(),
                 });
             }
             if visibility.recursive {
-                collect_tree_rows(view, (&entry.oid, &path, visibility), rows)?;
+                collect_tree_rows(view, (&entry.oid, &child_path, visibility), rows)?;
             }
             continue;
         }
@@ -257,7 +273,7 @@ fn collect_tree_rows(
             mode: entry.mode.to_u32(),
             kind,
             oid: entry.oid,
-            path,
+            path: child_path.clone(),
         });
     }
     Ok(())
@@ -288,7 +304,7 @@ fn collect_path_rows(
             return Ok(());
         };
         if index == 0 {
-            path = entry.name.to_string();
+            path.push_str(entry.name);
         } else {
             path.push('/');
             path.push_str(entry.name);
@@ -369,15 +385,15 @@ struct ShowRefOptions<'a> {
 
 /// Parses command-line options for `show-ref` / `for-each-ref`.
 fn parse_show_ref_options(args: &[String], is_for_each_ref: bool) -> ShowRefOptions<'static> {
-    let mut format: Option<String> = None;
-    let mut patterns: Vec<String> = Vec::new();
+    let mut raw_format: Option<&str> = None;
+    let mut raw_patterns: Vec<&str> = Vec::new();
     let mut verify_only = false;
     let mut include_head = false;
     let mut namespace: Option<&'static str> = None;
 
     for argument in args {
         if let Some(value) = argument.strip_prefix("--format=") {
-            format = Some(value.to_string());
+            raw_format = Some(value);
             continue;
         }
         match argument.as_str() {
@@ -388,17 +404,18 @@ fn parse_show_ref_options(args: &[String], is_for_each_ref: bool) -> ShowRefOpti
             "--" => {}
             other if other.starts_with('-') => reject_unknown_ref_option(other, is_for_each_ref),
             other => {
-                if format.is_none() && other.starts_with("%(") {
-                    format = Some(other.to_string());
+                if raw_format.is_none() && other.starts_with("%(") {
+                    raw_format = Some(other);
                 } else {
-                    patterns.push(other.to_string());
+                    raw_patterns.push(other);
                 }
             }
         }
     }
-    if is_for_each_ref && format.is_none() {
-        format = Some(DEFAULT_FOR_EACH_REF_FORMAT.to_string());
-    }
+    let format = raw_format
+        .map(str::to_owned)
+        .or_else(|| is_for_each_ref.then(|| DEFAULT_FOR_EACH_REF_FORMAT.to_owned()));
+    let patterns: Vec<String> = raw_patterns.into_iter().map(str::to_owned).collect();
     ShowRefOptions {
         format,
         patterns,
@@ -463,11 +480,11 @@ fn run_show_ref(ctx: &CliContext, is_for_each_ref: bool) {
     for (name, oid) in &refs {
         match opts.format.as_deref() {
             Some(template) => {
-                let object_type = view
-                    .object(oid)
-                    .map(|object| object.kind.as_str().to_string())
-                    .unwrap_or_else(|_| "missing".to_string());
-                match render_ref_format(template, (name, oid, &object_type)) {
+                let object_type = match view.object(oid) {
+                    Ok(object) => object.kind.as_str(),
+                    Err(_) => "missing",
+                };
+                match render_ref_format(template, (name, oid, object_type)) {
                     Ok(rendered) => println!("{rendered}"),
                     Err(render_err) => reject(CliTag::ERROR, render_err),
                 }
@@ -483,8 +500,7 @@ fn run_show_ref(ctx: &CliContext, is_for_each_ref: bool) {
 /// `show-ref main` finds `refs/heads/main`. Several patterns are a union, not an intersection; a
 /// caller that passes both `main` and a tag name expects both rows.
 fn view_references(view: &RepoView, patterns: &[String]) -> FractalResult<Vec<(String, Oid)>> {
-    let store = fg_topology::DiskRefStore::new(view.git_dir());
-    let mut listed = store.list_all()?;
+    let mut listed = view.list_all_refs()?;
     if !patterns.is_empty() {
         listed.retain(|(name, _)| {
             patterns
@@ -497,7 +513,11 @@ fn view_references(view: &RepoView, patterns: &[String]) -> FractalResult<Vec<(S
 
 /// Reports whether `name` matches one `show-ref` pattern.
 fn reference_matches(name: &str, pattern: &str) -> bool {
-    pattern.is_empty() || name == pattern || name.ends_with(&format!("/{pattern}"))
+    pattern.is_empty()
+        || name == pattern
+        || name
+            .strip_suffix(pattern)
+            .is_some_and(|prefix| prefix.ends_with('/'))
 }
 
 /// Restricts a listing to the references named exactly.
@@ -518,20 +538,29 @@ fn verify_exact_refs(
     }
     let mut verified = Vec::with_capacity(patterns.len());
     for pattern in patterns {
-        if pattern == "HEAD" {
-            match view.head_commit() {
-                Ok(Some(head_oid)) => verified.push(("HEAD".to_string(), head_oid)),
-                Ok(None) => fail_fatal("'HEAD' - not a valid ref"),
-                Err(head_err) => fail_fatal(head_err),
-            }
-            continue;
-        }
-        match refs.iter().find(|(name, _)| name == pattern) {
-            Some(found) => verified.push(found.clone()),
-            None => fail_fatal(format!("'{pattern}' - not a valid ref")),
-        }
+        push_verified_ref((view, refs), pattern, &mut verified);
     }
     verified
+}
+
+fn push_verified_ref(
+    ctx: (&RepoView, &[(String, Oid)]),
+    pattern: &str,
+    verified: &mut Vec<(String, Oid)>,
+) {
+    let (view, refs) = ctx;
+    if pattern == "HEAD" {
+        match view.head_commit() {
+            Ok(Some(head_oid)) => verified.push(("HEAD".to_owned(), head_oid)),
+            Ok(None) => fail_fatal("'HEAD' - not a valid ref"),
+            Err(head_err) => fail_fatal(head_err),
+        }
+        return;
+    }
+    match refs.iter().find(|(name, _)| name == pattern) {
+        Some(found) => verified.push(found.clone()),
+        None => fail_fatal(format!("'{pattern}' - not a valid ref")),
+    }
 }
 
 /// Rejects an option the reference listing does not implement.
@@ -641,7 +670,7 @@ fn parse_check_ignore_args(args: &[String]) -> CheckIgnoreOptions {
     let mut verbose = false;
     let mut stdin_mode = false;
     let mut no_index = false;
-    let mut paths: Vec<String> = Vec::new();
+    let mut raw_paths: Vec<&str> = Vec::new();
 
     for argument in args {
         match argument.as_str() {
@@ -649,25 +678,24 @@ fn parse_check_ignore_args(args: &[String]) -> CheckIgnoreOptions {
             "--stdin" => stdin_mode = true,
             "--no-index" => no_index = true,
             "-q" | "--quiet" | "-n" | "--non-matching" => {}
-            other if other.starts_with('-') => reject(
-                CliTag::ERROR,
-                format!("check-ignore does not support the flag '{other}'"),
-            ),
-            other => paths.push(other.to_string()),
+            other if other.starts_with('-') => reject_check_ignore_flag(other),
+            other => raw_paths.push(other),
         }
     }
+    let mut paths: Vec<String> = raw_paths.into_iter().map(str::to_owned).collect();
 
     if stdin_mode {
         let mut buffer = String::new();
         if let Err(read_err) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut buffer) {
             reject(CliTag::ERROR, format!("read paths from stdin: {read_err}"));
         }
-        for line in buffer.lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                paths.push(trimmed.to_string());
-            }
-        }
+        paths.extend(
+            buffer
+                .lines()
+                .map(str::trim)
+                .filter(|trimmed| !trimmed.is_empty())
+                .map(str::to_owned),
+        );
     }
 
     if paths.is_empty() {
@@ -679,6 +707,14 @@ fn parse_check_ignore_args(args: &[String]) -> CheckIgnoreOptions {
         no_index,
         paths,
     }
+}
+
+#[cold]
+fn reject_check_ignore_flag(other: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("check-ignore does not support the flag '{other}'"),
+    )
 }
 
 /// Evaluates ignore rules for each candidate path.

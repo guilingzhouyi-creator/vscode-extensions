@@ -32,10 +32,12 @@ static func reset_for_tests() -> void:
 	_last_dispatch_receipt.clear()
 	_last_hook_receipt.clear()
 
+# facade: 依赖倒置端口查询私有静态 Callable 注入状态
 ## 校验是否已装配过场执行器
 static func has_runner() -> bool:
 	return _runner.is_valid()
 
+# facade: 依赖倒置端口查询私有静态 Callable 注入状态
 ## 校验是否已装配剧情节点 Hook 拦截器
 static func has_hook_interceptor() -> bool:
 	return _hook_interceptor.is_valid()
@@ -53,7 +55,7 @@ static func intercept_narrative_hook(dag_id: String, node_id: String, is_pre: bo
 		_last_hook_receipt = receipt.duplicate(true)
 	return receipt
 
-## 通过抽象端口调度指定 ID 过场动画（未注入执行器时安全无副作用降级）
+## 通过抽象端口调度指定 ID 过场动画（未注入执行器时安全无副作用跳过）
 static func dispatch_cutscene(cutscene_id: String, is_skip_requested: bool = false) -> Dictionary:
 	if cutscene_id.strip_edges().is_empty():
 		return {"success": false, "skipped": false, "cutscene_id": "", "executed": false}

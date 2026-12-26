@@ -224,3 +224,18 @@ $$\text{Confidence} = \max\left(0.6, \text{BaseConfidence} \times \text{Coverage
 1. **客观统计零注水**：所有指标必须从 0 开始纯客观累加，严禁保底伪造；
 2. **语义改动比重门槛（Semantic ELOC Ratio）**：重构提交中若语义有效代码行 $\text{ELOC}_{\text{semantic}} \le 15\%$，且未产生真实技术债净消除，系统判定为无效注水，强制触发 `BLOCK_GAMING_DETECTED` 熔断；
 3. **1:3 动态包络密度守卫**：有效代码与物理行必须符合 1:3 动态包络，严禁通过注入冗余机械空行来稀释圈复杂度。
+
+---
+
+## 七、 全工作区跨项目统一聚合模型（v2.0）
+
+为消除单项目基线滞后、双重断崖惩罚与维度权重硬编码失真，全工作区统一审查中枢采用 **v2.0 跨项目融合模型**（实现位于 `scripts/common/lib/audit-scoring-engine.js` 与 `scripts/common/lib/audit-subproject-collectors.js`）：
+
+1. **质量与门禁正交双轨**：
+   - **`codeQualityScore`（纯代码质量分）**：对 6 大支柱的无惩罚实测得分做加权几何平均，客观反映全域代码与物理卫生水平；
+   - **`workspaceHealthScore`（门禁综合健康分）**：先对非 `PASS` 支柱施加单次受控门禁阻尼（`min(69.9, rawScore * 0.75)`），再取加权几何平均，杜绝 `-60` 扣分后再乘 `minCorner / 70` 的双重断崖；
+   - **唯一评级阶梯**：全工作区统一对齐本规范核心门限（`A+ >= 90`、`A >= 80`、`B >= 70`、`C >= 60`、`D >= 50`、`F < 50`）。
+2. **真·跨项目 ELOC 加权十维聚合**：
+   每个规范维度 $d$ 由四大实测子项目（`auto-refactor`、`fractal-git`、`WebGames`、`workspace-timing`）的有效 10D 分量按 $\sqrt{\text{ELOC}_p}$ 权重做加权几何平均，同时在 JSON / AAS / Markdown 矩阵中保留各子项目原始分项与报告新鲜度（`ageMinutes` / `isStale`）。
+3. **同源多语言与跨项目 ADR-Q 风控**：
+   多语言探测将每种语言严格路由至对应领域报告与量级指纹缓存（不再跨语言借壳），`evaluate-workspace-quant.js` 优先消费全区四大子项目实测债务与纯代码质量时序 `qualityScore`，使稳态均衡期准确呈现 `balanced` 而非误报 `insolvent`。

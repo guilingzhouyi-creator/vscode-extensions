@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 /// Ordered from widest to narrowest. The ordering is used for containment checks, so it must not
 /// be rearranged for cosmetic reasons: a Card above a Cell would let a leaf authorize more than the
 /// line it was cut from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ProjectionTier {
     /// The system trunk. Holds the only complete view of the history and the only complete diff.
     SystemTrunk,

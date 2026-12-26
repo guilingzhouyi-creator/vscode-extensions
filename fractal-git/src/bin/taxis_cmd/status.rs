@@ -14,7 +14,9 @@ use super::common::{fail_fatal, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 use super::status_render::{branch_header, render_long};
 
-pub use super::status_collect::collect_status;
+pub use super::status_collect::{
+    collect_status, collect_status_entries_with_options, collect_status_with_untracked,
+};
 use super::tree_view::write_record;
 
 /// Status code for an unmodified side.
@@ -132,6 +134,27 @@ impl StatusEntry {
     }
 }
 
+/// Controls how `taxis status` discovers and formats untracked worktree files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UntrackedMode {
+    /// Omit untracked files completely (`-uno` / `--untracked-files=no`).
+    No,
+    /// Collapse purely untracked directories to `<dir>/` (`-unormal`, default).
+    #[default]
+    Normal,
+    /// Expand untracked directories to list every non-ignored file individually (`-u` / `-uall`).
+    All,
+}
+
+/// Structured options governing `taxis status` collection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusOptions {
+    /// Untracked file discovery and collapsing mode.
+    pub untracked: UntrackedMode,
+    /// Normalized repository-relative pathspecs; empty inspects the entire worktree.
+    pub pathspecs: Vec<String>,
+}
+
 /// Output flavour for `taxis status`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatusFormat {
@@ -149,6 +172,25 @@ struct ParsedStatusFlags {
     nul_terminated: bool,
     format: StatusFormat,
     show_branch: bool,
+    options: StatusOptions,
+}
+
+fn normalize_status_pathspec(raw: &str) -> String {
+    let mut normalized = if raw.contains('\\') {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_owned()
+    };
+    while let Some(stripped) = normalized.strip_prefix("./") {
+        normalized = stripped.to_owned();
+    }
+    while normalized.ends_with('/') {
+        normalized.pop();
+    }
+    if normalized == "." {
+        normalized.clear();
+    }
+    normalized
 }
 
 fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
@@ -156,21 +198,56 @@ fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
         nul_terminated: false,
         format: StatusFormat::Long,
         show_branch: false,
+        options: StatusOptions::default(),
     };
+    let mut after_dashdash = false;
+    let mut match_all_paths = false;
 
     for argument in args {
+        if after_dashdash {
+            let spec = normalize_status_pathspec(argument);
+            if spec.is_empty() {
+                match_all_paths = true;
+            } else {
+                flags.options.pathspecs.push(spec);
+            }
+            continue;
+        }
         match argument.as_str() {
+            "--" => after_dashdash = true,
             OPT_NUL => flags.nul_terminated = true,
             OPT_LONG | OPT_VERBOSE_SHORT | OPT_VERBOSE_LONG => flags.format = StatusFormat::Long,
             OPT_SHORT | OPT_SHORT_FLAG => flags.format = StatusFormat::Short,
             OPT_PORCELAIN | OPT_PORCELAIN_V1 => flags.format = StatusFormat::Porcelain,
             OPT_PORCELAIN_V2 => flags.format = StatusFormat::PorcelainV2,
             OPT_BRANCH_SHORT | OPT_BRANCH => flags.show_branch = true,
-            other if other.starts_with('-') => return Err(other.to_string()),
-            _ => {}
+            "-uno" | "--untracked-files=no" => flags.options.untracked = UntrackedMode::No,
+            "-unormal" | "--untracked-files=normal" => {
+                flags.options.untracked = UntrackedMode::Normal;
+            }
+            "-u" | "-uall" | "--untracked-files" | "--untracked-files=all" => {
+                flags.options.untracked = UntrackedMode::All;
+            }
+            other if other.starts_with('-') => return Err(unknown_status_flag_msg(other)),
+            positional => {
+                let spec = normalize_status_pathspec(positional);
+                if spec.is_empty() {
+                    match_all_paths = true;
+                } else {
+                    flags.options.pathspecs.push(spec);
+                }
+            }
         }
     }
+    if match_all_paths {
+        flags.options.pathspecs.clear();
+    }
     Ok(flags)
+}
+
+#[cold]
+fn unknown_status_flag_msg(flag: &str) -> String {
+    flag.to_string()
 }
 
 fn render_status_by_format(view: &RepoView, entries: &[StatusEntry], flags: &ParsedStatusFlags) {
@@ -200,7 +277,7 @@ pub fn handle_status(ctx: &CliContext) {
         ),
     };
 
-    let entries = match collect_status(&view) {
+    let entries = match collect_status_entries_with_options(&view, &flags.options) {
         Ok(collected) => collected,
         Err(status_err) => reject(CliTag::ERROR, status_err),
     };
@@ -246,25 +323,115 @@ fn render_porcelain_v2(
     show_branch: bool,
 ) {
     let mut sink = std::io::stdout();
-    let effective = view.effective_head_commit().ok().flatten();
+    let needs_entry_details = entries.iter().any(|entry| !entry.is_untracked());
+    let effective = if show_branch || needs_entry_details {
+        view.effective_head_commit().ok().flatten()
+    } else {
+        None
+    };
     if show_branch {
         render_porcelain_v2_branch_headers(view, effective.as_ref(), nul_terminated, &mut sink);
     }
-
-    let head_tree = effective
-        .as_ref()
-        .and_then(|(_, oid)| super::tree_view::flatten_commit_tree(view, oid).ok())
-        .unwrap_or_default();
-    let index_map = view
-        .index()
-        .ok()
-        .flatten()
-        .map(|idx| super::status_collect::stage_zero_map(&idx))
-        .unwrap_or_default();
-
-    for entry in entries {
-        render_porcelain_v2_entry(entry, &head_tree, &index_map, nul_terminated, &mut sink);
+    if entries.is_empty() {
+        return;
     }
+
+    let head_tree_oid = if needs_entry_details {
+        effective
+            .as_ref()
+            .and_then(|(_, oid)| view.object(oid).ok())
+            .and_then(|obj| super::repo_view::parse_commit_tree(&obj.payload).ok())
+    } else {
+        None
+    };
+
+    if needs_entry_details {
+        let rendered_via_flat = view
+            .with_flat_indx(|flat| {
+                for entry in entries {
+                    let meta = if entry.is_untracked() {
+                        (None, None)
+                    } else {
+                        (
+                            resolve_head_entry(view, head_tree_oid, entry),
+                            lookup_flat_index_entry(flat, &entry.path),
+                        )
+                    };
+                    render_porcelain_v2_entry(entry, meta, nul_terminated, &mut sink);
+                }
+                Ok(())
+            })
+            .ok()
+            .flatten()
+            .is_some();
+        if rendered_via_flat {
+            return;
+        }
+    }
+
+    let fallback_index = if needs_entry_details {
+        view.index_cow().ok().flatten()
+    } else {
+        None
+    };
+    for entry in entries {
+        let meta = if entry.is_untracked() {
+            (None, None)
+        } else {
+            let head_entry = resolve_head_entry(view, head_tree_oid, entry);
+            let idx_entry = fallback_index
+                .as_deref()
+                .and_then(|idx| lookup_staging_index_entry(idx, &entry.path));
+            (head_entry, idx_entry)
+        };
+        render_porcelain_v2_entry(entry, meta, nul_terminated, &mut sink);
+    }
+}
+
+const PORCELAIN_V2_STAGE_ORDER: [fg_core::models::IndexStage; 4] = [
+    fg_core::models::IndexStage::Normal,
+    fg_core::models::IndexStage::Ours,
+    fg_core::models::IndexStage::Theirs,
+    fg_core::models::IndexStage::Base,
+];
+
+fn resolve_head_entry(
+    view: &RepoView,
+    head_tree_oid: Option<fg_core::models::Oid>,
+    entry: &StatusEntry,
+) -> Option<super::tree_view::TreeEntry> {
+    let head_lookup_path = entry.rename_from.as_deref().unwrap_or(&entry.path);
+    head_tree_oid
+        .and_then(|tree| super::path_filter::resolve_entry_in_tree(view, &tree, head_lookup_path))
+}
+
+fn lookup_flat_index_entry(
+    flat: &fg_native::FlatIndxView<'_>,
+    path: &str,
+) -> Option<super::tree_view::TreeEntry> {
+    PORCELAIN_V2_STAGE_ORDER.iter().find_map(|&stage| {
+        flat.find_by_path(path, stage)
+            .map(|rec| super::tree_view::TreeEntry {
+                mode: rec.mode,
+                oid: fg_core::models::Oid::from_bytes(*rec.oid),
+            })
+    })
+}
+
+fn lookup_staging_index_entry(
+    index: &super::native_index::StagingIndex,
+    path: &str,
+) -> Option<super::tree_view::TreeEntry> {
+    let staged = index.entries();
+    PORCELAIN_V2_STAGE_ORDER.iter().find_map(|&stage| {
+        staged
+            .binary_search_by(|rec| (rec.path.as_str(), rec.stage).cmp(&(path, stage)))
+            .ok()
+            .map(|idx| super::tree_view::TreeEntry {
+                mode: staged[idx].mode,
+                oid: staged[idx].oid,
+            })
+    })
 }
 
 fn render_porcelain_v2_branch_headers(
@@ -288,11 +455,14 @@ fn render_porcelain_v2_branch_headers(
 
 fn render_porcelain_v2_entry(
     entry: &StatusEntry,
-    head_tree: &std::collections::BTreeMap<String, super::tree_view::TreeEntry>,
-    index_map: &std::collections::BTreeMap<String, fg_index::IndexEntry>,
+    entries_meta: (
+        Option<super::tree_view::TreeEntry>,
+        Option<super::tree_view::TreeEntry>,
+    ),
     nul_terminated: bool,
     sink: &mut impl std::io::Write,
 ) {
+    let (head_entry, idx_entry) = entries_meta;
     if entry.is_untracked() {
         let _ = write_record(sink, &format!("? {}", entry.path), nul_terminated);
         return;
@@ -307,9 +477,6 @@ fn render_porcelain_v2_entry(
     } else {
         entry.worktree_code
     };
-    let head_lookup_path = entry.rename_from.as_deref().unwrap_or(&entry.path);
-    let head_entry = head_tree.get(head_lookup_path);
-    let idx_entry = index_map.get(&entry.path);
     let zero_hex = fg_core::models::Oid::ZERO.to_hex();
 
     let m_h = head_entry

@@ -2,12 +2,13 @@
 # 模块归属: 基础设施层 (Infrastructure · Profiling & Telemetry)
 # 文件路径: res://backend/infrastructure/telemetry_aggregate.gd
 # 架构定位: Telemetry Probe / Metric Collector
-# 依赖与触发: 上游: GameBootstrap, CombatSessionManager | 下游: UnifiedLoggerService | 配置: config/infrastructure/profiling.json | 信号: 性能超限告警
+# 依赖与触发: 上游: GameBootstrap, CombatSessionManager | 下游: UnifiedLoggerService | 配置:
+# config/infrastructure/profiling.json | 信号: 性能超限告警
 # 职责说明: 单向只读消费结构化日志，按域与事件分类聚合计数与耗时分位 (50%/95% 分位)， 滑动窗口重置，支撑热路径承压可观测性（Inv-LS-4 遥测单向不变量）。
 # 退出语义与设计依据: 性能治理与基准审计架构
 # ==============================================================================
 
-## TelemetryAggregate：Telemetry Probe / Metric Collector
+## TelemetryAggregate：结构化日志单向遥测滑动窗口聚合器
 class_name TelemetryAggregate extends RefCounted
 
 # ==============================================================================
@@ -60,7 +61,6 @@ static var _window_seconds: int = LogConstants.DEFAULT_TELEMETRY_WINDOW_SEC
 static var _is_enabled: bool = true
 static var _cached_version: int = -2
 
-## 测试复位：清空全部槽位并恢复默认配置（避免跨用例状态残留）
 static var _last_slot_domain: String = ""
 static var _last_slot_category: String = ""
 static var _last_slot: SlotMetric = null

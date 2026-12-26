@@ -158,6 +158,123 @@ export const REGEX_TRIGGERS: readonly string[] = Object.freeze([
     'Pattern',
 ]);
 
+/** Trigger tokens indicating VS Code extension APIs, blocking fs sync calls, or Webview UI. */
+export const VSCODE_EXTENSION_TRIGGERS: readonly string[] = Object.freeze([
+    'vscode',
+    'acquireVsCodeApi',
+    'webview',
+    'Webview',
+    'registerCommand',
+    'registerTextEditorCommand',
+    'StatusBar',
+    'ExtensionContext',
+    'onDidChange',
+    'languages.register',
+    'fs.readFileSync',
+    'fs.writeFileSync',
+    'fs.appendFileSync',
+    'fs.mkdirSync',
+    'fs.rmSync',
+    'fs.unlinkSync',
+    'showInformationMessage',
+    'showWarningMessage',
+    'showErrorMessage',
+    'setStatusBarMessage',
+    '<div',
+    '<span',
+    '<p',
+    '<table',
+    '<td',
+    '<th',
+    '<tr',
+    '<li',
+    '<option',
+    '<svg',
+    '<path',
+    '<circle',
+    '<rect',
+    '<style',
+    '<input',
+    '<select',
+    'transition',
+    ':hover',
+    ':focus',
+    ':active',
+]);
+
+/** Trigger tokens indicating frontend UI, DOM, CSS, React, or keyboard composition handlers. */
+export const FRONTEND_TRIGGERS: readonly string[] = Object.freeze([
+    '<',
+    'Props',
+    'Hook',
+    'Handler',
+    'Enter',
+    'enter',
+    '13',
+    'transition',
+    'animation',
+    '@media',
+]);
+
+/** Trigger tokens indicating client exposure endpoints, CSS auth bypass, or iframe listeners. */
+export const CLIENT_EXPOSURE_TRIGGERS: readonly string[] = Object.freeze([
+    '/internal',
+    '/actuator',
+    '/debug',
+    '/private',
+    '/test',
+    '/sandbox',
+    '/preview',
+    '<button',
+    '<div',
+    '<span',
+    '<form',
+    'FEATURE_FLAGS.',
+    'addEventListener',
+    'onmessage',
+]);
+
+/** Trigger tokens indicating database queries, ORM calls, JSON serialization, or validation. */
+export const DATA_ARCHITECTURE_TRIGGERS: readonly string[] = Object.freeze([
+    'JSON.parse',
+    'JSON.stringify',
+    'db.query',
+    'pool.execute',
+    'client.query',
+    'execSql',
+    'rawQuery',
+    'repo.',
+    'repository.',
+    'database.',
+    'db.',
+    'pool.',
+    'client.',
+    'model.',
+    'dao.',
+    'collection.',
+    'prisma.',
+    'table.',
+    'session.',
+    'orm.',
+    'store.',
+    '.findBy',
+    '.findOne',
+    '.findFirst',
+    '.findMany',
+    '.fetchRecords',
+    '.getBy',
+    '.queryAll',
+    'assert',
+    'validate',
+    'checkNotNull',
+    'ensureValid',
+    'requireNonEmpty',
+    'register_resource',
+    'registerResource',
+    'addAsset',
+    'bindResource',
+]);
+
 /** Catalog entry encapsulating registered triggers and their precomputed 256-LUT. */
 export interface TriggerCatalogEntry {
     /** Target analyzer identifier. */
@@ -398,6 +515,9 @@ export class AnalyzerTriggerCatalog {
         this.register('security', SECURITY_TRIGGERS);
         this.register('shell-lint', SHELL_LINT_TRIGGERS);
         this.register('concurrency', ASYNC_TRIGGERS);
+        this.register('vscode-extension', VSCODE_EXTENSION_TRIGGERS);
+        this.register('client-exposure', CLIENT_EXPOSURE_TRIGGERS);
+        this.register('data-architecture', DATA_ARCHITECTURE_TRIGGERS);
     }
 }
 

@@ -26,6 +26,15 @@
       "type": "string",
       "description": "本地化展示文案 Key 或诊断详情信息"
     },
+    "message_key": {
+      "type": "string",
+      "description": "结构化多语言消息定位键 (如 errors.ERR_UNAUTHORIZED / protocol.account.login_ok)"
+    },
+    "message_parameters": {
+      "type": "object",
+      "description": "与 message_key 配套的结构化命名占位符参数字典",
+      "additionalProperties": true
+    },
     "causal_delta": {
       "type": "object",
       "description": "操作引发的因果突变 (供 HUD 增量刷新与伴侣总线记录)",

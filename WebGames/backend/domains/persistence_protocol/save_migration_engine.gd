@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/persistence_protocol/save_migration_engine.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: infrastructure.persistence.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# infrastructure.persistence.json | 信号: EventBus 领域广播
 # 职责说明: 负责三级版本模型（Domain/Schema/Save）检测、链式演进调度、 迁移后校验与原子回滚机制，严格不破坏旧档（Inv-SV-4/7）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -29,11 +30,13 @@ static func get_domain_migration(migration_key: String) -> Dictionary:
 
 ## 域级独立迁移算法：单域版本演进，不触碰整档 Save Version（Inv-SV-4）
 static func migrate_domain(domain_id: String, domain_payload: Dictionary, from_version: int) -> Dictionary:
+	# 查询目标域版本并深拷贝入参载荷作为工作副本
 	var contract: Variant = SaveDataAccessLayer.get_contract(domain_id)
 	var target_version: int = int(contract.domain_version) if contract != null else from_version
 	var working := domain_payload.duplicate(true)
 	var current_version: int = from_version
 
+	# 按版本号逐步检索并执行注册的域级迁移步进函数
 	while current_version < target_version:
 		var migration_key := "%s:%d" % [domain_id, current_version]
 		if not has_domain_migration(migration_key):

@@ -1,9 +1,7 @@
 //! Module: fg-algorithms — Anti-Gaming Conjunction & Shannon Entropy Guard
 //! File Path: crates/fg-algorithms/src/scoring/anti_gaming.rs
-//! Architecture Role: Pure-Rust implementation of `evaluateAntiGamingConjunction`, Shannon token/byte
-//!   entropy water-logging checks, and tautological assertion detection (`GOV-GAM-001` /
-//!   `BLOCK_GAMING_DETECTED`).
-//! Dependencies & Triggers: Matches `auto-refactor/src/core/scoring/antiGaming.ts`.
+//! Architecture Role: Pure-Rust anti-gaming conjunction, Shannon entropy check, and jump-chain guard.
+//! Dependencies & Triggers: Consumed by kernel audit gates (`GOV-GAM-001`).
 //! Responsibilities: Compute Shannon entropy, trivial forwarder counts, and the strict
 //!   conjunctive `BLOCK_GAMING_DETECTED` verdict.
 //! Exit Semantics & Design Rationale: Fail-closed circuit breaker with zero heap allocations inside
@@ -21,8 +19,17 @@ pub const LOW_ENTROPY_MIN_LINES: usize = 300;
 /// Minimum Shannon entropy in bits required on large source files.
 pub const LOW_ENTROPY_SHANNON_THRESHOLD: f64 = 2.5;
 
+/// Maximum permitted ratio of trampoline lines to total effective plus trampoline lines.
+pub const MAX_TRAMPOLINE_RATIO: f64 = 0.12;
+
+/// Maximum pass-through trampoline jump functions permitted per file.
+pub const MAX_TRAMPOLINE_FUNCTIONS_PER_FILE: usize = 3;
+
+/// Minimum intra-file trampoline call-chain depth that triggers `BLOCK_GAMING_DETECTED`.
+pub const MIN_BLOCKED_TRAMPOLINE_CHAIN_DEPTH: usize = 2;
+
 /// Inputs evaluated by the canonical `BLOCK_GAMING_DETECTED` conjunction.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AntiGamingInputs {
     /// Semantic ELOC lines changed in candidate commit.
     pub changed_eloc: usize,
@@ -36,6 +43,12 @@ pub struct AntiGamingInputs {
     pub pattern_penalty: f64,
     /// Minimum observed Shannon entropy among modified files over `LOW_ENTROPY_MIN_LINES`.
     pub min_large_file_entropy: Option<f64>,
+    /// Count of detected pass-through trampoline jump functions.
+    pub trampoline_functions: usize,
+    /// Total lines occupied by detected trampoline jump functions.
+    pub trampoline_lines: usize,
+    /// Maximum intra-file pass-through jump-call chain depth.
+    pub trampoline_chain_depth: usize,
 }
 
 /// Output verdict emitted by `evaluate_anti_gaming_conjunction`.
@@ -49,27 +62,56 @@ pub struct AntiGamingVerdict {
     pub reason: Option<String>,
 }
 
-/// Computes Shannon information entropy H(X) in bits over non-whitespace byte distribution.
+/// Computes Shannon information entropy $H(X)$ in bits over non-whitespace byte distribution
+/// using a 4-way unrolled byte histogram on buffers $\ge 256$ bytes to avoid store-to-load stalls.
 #[must_use]
 pub fn compute_text_shannon_entropy(text: &str) -> f64 {
     let bytes = text.as_bytes();
     let mut freqs = [0_u64; 256];
     let mut total = 0_u64;
-    let mut idx = 0;
-    while idx < bytes.len() {
-        let ch = bytes[idx];
-        if !ch.is_ascii_whitespace() {
-            freqs[ch as usize] += 1;
-            total += 1;
+
+    if bytes.len() >= 256 {
+        let mut h0 = [0_u32; 256];
+        let mut h1 = [0_u32; 256];
+        let mut h2 = [0_u32; 256];
+        let mut h3 = [0_u32; 256];
+        let (quads, rem) = bytes.as_chunks::<4>();
+        for q in quads {
+            h0[usize::from(q[0])] += 1;
+            h1[usize::from(q[1])] += 1;
+            h2[usize::from(q[2])] += 1;
+            h3[usize::from(q[3])] += 1;
         }
-        idx += 1;
+        for &b in rem {
+            h0[usize::from(b)] += 1;
+        }
+        let mut b_idx = 0usize;
+        while b_idx < 256 {
+            if !(b_idx as u8).is_ascii_whitespace() {
+                let c = u64::from(h0[b_idx])
+                    + u64::from(h1[b_idx])
+                    + u64::from(h2[b_idx])
+                    + u64::from(h3[b_idx]);
+                freqs[b_idx] = c;
+                total += c;
+            }
+            b_idx += 1;
+        }
+    } else {
+        for &ch in bytes {
+            if !ch.is_ascii_whitespace() {
+                freqs[usize::from(ch)] += 1;
+                total += 1;
+            }
+        }
     }
+
     if total == 0 {
         return 0.0;
     }
     let total_f = total as f64;
     let mut entropy = 0.0_f64;
-    let mut bucket = 0;
+    let mut bucket = 0usize;
     while bucket < 256 {
         let count = freqs[bucket];
         if count > 0 {
@@ -81,9 +123,93 @@ pub fn compute_text_shannon_entropy(text: &str) -> f64 {
     (entropy * 1000.0).round() / 1000.0
 }
 
+/// Computes normalized informational redundancy $R = 1 - H(X) / \log_2(|\Sigma_{\text{obs}}|)$
+/// bounded in `[0.0, 1.0]` over non-whitespace source bytes.
+#[must_use]
+pub fn compute_text_redundancy_ratio(text: &str) -> f64 {
+    let bytes = text.as_bytes();
+    let mut freqs = [0_u64; 256];
+    let mut total = 0_u64;
+    for &ch in bytes {
+        if !ch.is_ascii_whitespace() {
+            freqs[usize::from(ch)] += 1;
+            total += 1;
+        }
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let mut alphabet = 0usize;
+    let mut entropy = 0.0_f64;
+    let total_f = total as f64;
+    let mut b_idx = 0usize;
+    while b_idx < 256 {
+        let c = freqs[b_idx];
+        if c > 0 {
+            alphabet += 1;
+            let p = (c as f64) / total_f;
+            entropy -= p * p.log2();
+        }
+        b_idx += 1;
+    }
+    if alphabet <= 1 {
+        return 1.0;
+    }
+    let h_max = (alphabet as f64).log2();
+    let raw = (1.0 - (entropy / h_max)).clamp(0.0, 1.0);
+    (raw * 1000.0).round() / 1000.0
+}
+
 /// Evaluates `BLOCK_GAMING_DETECTED` across semantic ratio, net debt reduction, entropy, and pattern hits.
 #[must_use]
 pub fn evaluate_anti_gaming_conjunction(inputs: &AntiGamingInputs) -> AntiGamingVerdict {
+    if inputs.trampoline_chain_depth >= MIN_BLOCKED_TRAMPOLINE_CHAIN_DEPTH {
+        return AntiGamingVerdict {
+            is_gaming: true,
+            verdict_code: Some(VERDICT_BLOCK_GAMING_DETECTED),
+            reason: Some(format!(
+                "trampoline jump-call chain depth {} >= {MIN_BLOCKED_TRAMPOLINE_CHAIN_DEPTH}",
+                inputs.trampoline_chain_depth
+            )),
+        };
+    }
+    if inputs.trampoline_functions >= MAX_TRAMPOLINE_FUNCTIONS_PER_FILE {
+        return AntiGamingVerdict {
+            is_gaming: true,
+            verdict_code: Some(VERDICT_BLOCK_GAMING_DETECTED),
+            reason: Some(format!(
+                "trampoline functions {} >= {MAX_TRAMPOLINE_FUNCTIONS_PER_FILE} per file",
+                inputs.trampoline_functions
+            )),
+        };
+    }
+    let rho_tramp = (inputs.trampoline_lines as f64)
+        / ((inputs.total_eloc + inputs.trampoline_lines).max(1) as f64);
+    if inputs.trampoline_functions >= 2 && rho_tramp > MAX_TRAMPOLINE_RATIO {
+        return AntiGamingVerdict {
+            is_gaming: true,
+            verdict_code: Some(VERDICT_BLOCK_GAMING_DETECTED),
+            reason: Some(format!(
+                "trampoline ratio {:.2}% > {:.2}% with {} trampoline functions",
+                rho_tramp * 100.0,
+                MAX_TRAMPOLINE_RATIO * 100.0,
+                inputs.trampoline_functions
+            )),
+        };
+    }
+    if inputs.claims_score_gain
+        && inputs.trampoline_functions >= 1
+        && inputs.net_debt_eliminated <= 0.0
+    {
+        return AntiGamingVerdict {
+            is_gaming: true,
+            verdict_code: Some(VERDICT_BLOCK_GAMING_DETECTED),
+            reason: Some(format!(
+                "claimed score gain with {} trampoline function(s) and {:.2} net debt eliminated",
+                inputs.trampoline_functions, inputs.net_debt_eliminated
+            )),
+        };
+    }
     if inputs.claims_score_gain && inputs.total_eloc > 0 {
         let semantic_ratio = (inputs.changed_eloc as f64) / (inputs.total_eloc.max(1) as f64);
         if semantic_ratio <= SEMANTIC_CHANGE_RATIO_THRESHOLD && inputs.net_debt_eliminated <= 0.0 {
@@ -139,6 +265,7 @@ mod tests {
             claims_score_gain: true,
             pattern_penalty: 0.0,
             min_large_file_entropy: None,
+            ..AntiGamingInputs::default()
         });
         assert!(verdict.is_gaming);
         assert_eq!(verdict.verdict_code, Some(VERDICT_BLOCK_GAMING_DETECTED));
@@ -156,7 +283,56 @@ mod tests {
             claims_score_gain: true,
             pattern_penalty: 0.0,
             min_large_file_entropy: Some(entropy),
+            ..AntiGamingInputs::default()
         });
         assert!(!verdict.is_gaming);
+    }
+
+    #[test]
+    fn trampoline_chain_and_count_and_ratio_circuit_breakers_fire() {
+        let base = AntiGamingInputs {
+            changed_eloc: 40,
+            total_eloc: 100,
+            net_debt_eliminated: 10.0,
+            claims_score_gain: false,
+            ..AntiGamingInputs::default()
+        };
+        assert!(!evaluate_anti_gaming_conjunction(&base).is_gaming);
+
+        let depth_hit = evaluate_anti_gaming_conjunction(&AntiGamingInputs {
+            trampoline_chain_depth: MIN_BLOCKED_TRAMPOLINE_CHAIN_DEPTH,
+            ..base
+        });
+        assert!(depth_hit.is_gaming);
+        assert_eq!(depth_hit.verdict_code, Some(VERDICT_BLOCK_GAMING_DETECTED));
+
+        let count_hit = evaluate_anti_gaming_conjunction(&AntiGamingInputs {
+            trampoline_functions: MAX_TRAMPOLINE_FUNCTIONS_PER_FILE,
+            ..base
+        });
+        assert!(count_hit.is_gaming);
+
+        let ratio_hit = evaluate_anti_gaming_conjunction(&AntiGamingInputs {
+            trampoline_functions: 2,
+            trampoline_lines: 15,
+            ..base
+        });
+        assert!(ratio_hit.is_gaming);
+
+        let ratio_safe = evaluate_anti_gaming_conjunction(&AntiGamingInputs {
+            trampoline_functions: 2,
+            trampoline_lines: 10,
+            ..base
+        });
+        assert!(!ratio_safe.is_gaming);
+
+        let gain_no_debt_hit = evaluate_anti_gaming_conjunction(&AntiGamingInputs {
+            claims_score_gain: true,
+            net_debt_eliminated: 0.0,
+            trampoline_functions: 1,
+            trampoline_lines: 3,
+            ..base
+        });
+        assert!(gain_no_debt_hit.is_gaming);
     }
 }

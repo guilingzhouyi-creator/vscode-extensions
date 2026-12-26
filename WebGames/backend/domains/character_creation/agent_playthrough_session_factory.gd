@@ -2,9 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/agent_playthrough_session_factory.gd
 # 架构定位: Domain Factory / Agent Session Initialization & Context Builder
-# 依赖与触发: 上游: AgentPlaythroughSession | 下游: ModPrecheckAndAdaptationSolver, ModPackageDiscoverySolver, CharacterProfile, CharacterPrologueContext | 配置: 无直读 | 信号: 无
+# 依赖与触发: 上游: AgentPlaythroughSession
+#   下游: ModPrecheckAndAdaptationSolver, ModPackageDiscoverySolver, CharacterProfile,
+#   CharacterPrologueContext | 配置: 无直读 | 信号: 无
 # 职责说明: 为 Agent 长程试玩推演会话构建会话标识、解析合并 MOD 清单、装配权威创角请求、构造初始角色档案与序章上下文。
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## AgentPlaythroughSessionFactory：Domain Factory / Session Initialization Builder
@@ -88,6 +90,7 @@ static func build_prologue_context(
 	character_profile: CharacterProfile,
 	creation_request: AuthoritativeCharacterCreationRequestDTO
 ) -> CharacterPrologueContext:
+	# 1. 初始化角色基础身份、种族、身世与初始套件绑定
 	var prologue_context: CharacterPrologueContext = CharacterPrologueContext.new()
 	prologue_context.account_id = creation_request.account_id
 	prologue_context.character_id = character_profile.character_id
@@ -102,6 +105,7 @@ static func build_prologue_context(
 	prologue_context.current_stage = 1
 	prologue_context.step_index = 0
 
+	# 2. 注入身世与因果特质摘要至运行时占位符字典
 	var origin_id: String = str(solve_result.get("origin_id", ""))
 	prologue_context.runtime_placeholders["ORIGIN_ID"] = origin_id
 	prologue_context.runtime_placeholders["origin_id"] = origin_id

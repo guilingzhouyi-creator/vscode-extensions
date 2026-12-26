@@ -36,7 +36,7 @@ import {
     ANALYZER_SECRETS,
     ANALYZER_LARGE_FILE,
     ANALYZER_PERFORMANCE,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 
 /** Built-in engine pseudo-analyzer identity for runtime/bootstrap errors. */
 const ANALYZER_ENGINE = 'engine';

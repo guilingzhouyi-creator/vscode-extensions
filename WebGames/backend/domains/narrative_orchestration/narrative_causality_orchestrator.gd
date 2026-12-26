@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/narrative_causality_orchestrator.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
 # 职责说明: 复杂 AST 复合条件表达式求值器、优先级仲裁与因果突变动作派发
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -11,7 +12,7 @@
 class_name NarrativeCausalityOrchestrator
 extends RefCounted
 
-## AST 复合条件求值：AND/OR/NOT 递归 + 叶子 kind 分派（TOWN_EQUALS/MIN_LEVEL/HOUR_BETWEEN/REPUTATION_GREATER），空节点恒真
+## AST 复合条件求值：AND/OR/NOT 递归与叶子 kind 分派（空节点恒真）
 static func evaluate_ast_condition(ast_node: Dictionary, world_context: Dictionary) -> bool:
 	if ast_node.is_empty():
 		return true

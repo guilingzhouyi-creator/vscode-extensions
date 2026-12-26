@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 任务因果业务域)
 # 文件路径: res://backend/domains/quest_causality/dto/quest_reward_context_dto.gd
 # 架构定位: 值对象数据传输模型
-# 依赖与触发: 上游: QuestCausalityService | 下游: InventoryDomain, WalletDomain | 配置: config/domains/quest_causality.json
+# 依赖与触发: 上游: QuestCausalityService | 下游: InventoryDomain, WalletDomain | 配置:
+# config/domains/quest_causality.json
 # 职责说明: 任务完成奖励发放上下文，包含经验、货币、物品掉落及状态追踪。
 # 退出语义与设计依据: 退出语义: 纯数据结构传输 | 设计依据: 任务因果奖励数据传输模型规约
 # ==============================================================================

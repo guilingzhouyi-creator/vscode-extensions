@@ -19,7 +19,7 @@
 
 import type { Analyzer, AnalyzerContext, Issue } from '../core/types';
 import { SEVERITY_WARNING, SEVERITY_INFO } from '../core/types';
-import { ANALYZER_GO_MODERN } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_GO_MODERN } from '../core/scoring/dimension-literals';
 import { REGEX } from '../core/constants';
 import { LINE_FLAG_HAS_CALL_PAREN, type SourceMaskConfig } from '../core/policy/source-mask';
 import {
@@ -85,28 +85,57 @@ const SNIPPET_PKG_COMMENT = '// Package $1 provides ...';
 
 // --- Per-rule detection helpers ---
 
+/** Generic-aware method receiver pattern matching `func (r *Type[T])`. */
+const GENERIC_RECEIVER_RE =
+    /^func\s+\(\s*([A-Za-z_][A-Za-z0-9_]*)\s+\*?[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]+\])?\s*\)/;
+
 /**
- * Check if a function signature has `context.Context` but not as the first parameter.
+ * Find the matching closing parenthesis index for the opening `(` at `openIdx`.
+ */
+function findMatchingParen(code: string, openIdx: number): number {
+    let depth = 1;
+    for (let i = openIdx + 1; i < code.length; i++) {
+        const ch = code[i];
+        if (ch === '(') depth++;
+        else if (ch === ')') {
+            depth--;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * Check if a function signature has `context.Context` in its parameter list,
+ * and it is NOT the first parameter.
  */
 function hasContextNotFirst(code: string): boolean {
     if (!FUNC_SIGNATURE_RE.test(code) || !CONTEXT_IN_PARAMS_RE.test(code)) {
         return false;
     }
 
-    const parenStart = code.indexOf('(');
+    let searchFrom = 4; // after 'func'
+    const afterFunc = code.slice(searchFrom).trimStart();
+    if (afterFunc.startsWith('(')) {
+        // Method receiver precedes the method name and parameter list; skip past it.
+        const recvOpen = code.indexOf('(', searchFrom);
+        const recvClose = findMatchingParen(code, recvOpen);
+        if (recvClose === -1) return false;
+        searchFrom = recvClose + 1;
+    }
+
+    const parenStart = code.indexOf('(', searchFrom);
     if (parenStart === -1) {
         return false;
     }
 
-    const braceIdx = code.indexOf('{');
-    const searchEnd = braceIdx === -1 ? code.length : braceIdx;
-    const parenEnd = code.lastIndexOf(')', searchEnd);
+    const parenEnd = findMatchingParen(code, parenStart);
     if (parenEnd === -1 || parenEnd <= parenStart) {
         return false;
     }
 
     const paramsStr = code.slice(parenStart + 1, parenEnd).trim();
-    if (!paramsStr) {
+    if (!paramsStr || !CONTEXT_IN_PARAMS_RE.test(paramsStr)) {
         return false;
     }
 
@@ -118,7 +147,7 @@ function hasContextNotFirst(code: string): boolean {
  * Check if a receiver name violates Go naming conventions.
  */
 function hasBadReceiverName(code: string): boolean {
-    const match = RECEIVER_RE.exec(code);
+    const match = RECEIVER_RE.exec(code) ?? GENERIC_RECEIVER_RE.exec(code);
     if (!match) {
         return false;
     }
@@ -164,7 +193,10 @@ const GO_MODERN_RULES: readonly DeclarativeLineRule[] = [
         message: 'Error return value is discarded with `_`, silently hiding potential failures.',
         suggestion:
             'Check the error explicitly (`if err != nil { return err }`) or document why it is safe to ignore.',
-        pattern: UNCHECKED_ERROR_RE,
+        condition: (ctx) =>
+            ctx.trimmed.includes('(') &&
+            UNCHECKED_ERROR_RE.test(ctx.trimmed) &&
+            !/^\s*for\b/.test(ctx.trimmed),
         actionable: {
             action: 'apply_guard_clause',
             codeId: '001',

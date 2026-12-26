@@ -48,7 +48,8 @@ import { ALL_QUALITY_DIMENSIONS } from './core/scoring/scoringTypes';
 import { evaluateCompositeGate, type GateStage } from './core/praxis/composite-quality-gate';
 import { CacheStore } from './core/cache';
 import { daemonCommand } from './cli/daemonCmd';
-import { runSelfTestCommand } from './cli/selfTestCmd';
+import { runSelfGateCommand } from './cli/self-gate-cmd';
+import { runSelfTestCommand } from './cli/self-test-cmd';
 import { reviewCommand } from './cli/review-cmd';
 import { handleFixWorkflow } from './cli/fix-cmd';
 import { trajectoryCommand } from './cli/trajectory-cmd';
@@ -69,6 +70,7 @@ const CMD_MEMORY = 'memory';
 const CMD_STATS = 'stats';
 const CMD_GATE = 'gate';
 const CMD_SCAN = 'scan';
+const CMD_SELF_GATE = 'self-gate';
 const CMD_SELF_TEST = 'self-test';
 const CMD_REVIEW = 'review';
 
@@ -642,7 +644,8 @@ async function handleGateCommand(args: string[]): Promise<void> {
  */
 async function main(): Promise<void> {
     const args = process.argv.slice(2);
-    const subcommand = args.find((argument) => !argument.startsWith('--')) || CMD_SCAN;
+    const firstArg = args[0];
+    const subcommand = !firstArg || firstArg.startsWith('-') ? CMD_SCAN : firstArg;
 
     if (subcommand === CMD_SYMBOLS) {
         await handleSymbolsCommand(args);
@@ -659,6 +662,11 @@ async function main(): Promise<void> {
         const selfTestResult = await runSelfTestCommand(testArgs);
         process.stderr.write(selfTestResult.text + '\n');
         process.exit(selfTestResult.code);
+    }
+    if (subcommand === CMD_SELF_GATE) {
+        const gateArgs = args.slice(args.indexOf(CMD_SELF_GATE) + 1);
+        const gateExitCode = await runSelfGateCommand(gateArgs);
+        process.exit(gateExitCode);
     }
     if (subcommand === CMD_REVIEW) {
         const reviewArgs = args.slice(args.indexOf(CMD_REVIEW) + 1);

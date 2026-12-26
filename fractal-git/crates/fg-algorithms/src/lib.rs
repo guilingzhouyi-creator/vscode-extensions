@@ -9,23 +9,32 @@
 //! Exit Semantics & Design Rationale: Zero-allocation and cache-friendly computational primitives.
 //!
 //! Domain Governance Rules: FGT-ALG-001 (algorithm performance and differential parity), FGT-COR-001, FGT-PRF-001.
+#![forbid(unsafe_code)]
 
 pub mod blame;
 pub mod bloom;
+pub mod bp128;
 pub mod cdc;
 pub mod diff;
 pub mod math;
 pub mod merge;
 pub mod pack;
 pub mod poset;
+pub mod query;
 pub mod scoring;
 pub mod space_plan;
 pub mod succinct;
+pub mod succinct_mphf;
+#[cfg(any(test, feature = "bench"))]
 pub mod synthetic;
 pub mod traverse;
 
 pub use blame::{BlameEngine, BlameHunk, BlameLine};
 pub use bloom::PathBloomFilter;
+pub use bp128::{
+    pack_monotonic_u32_into, pack_u32_slice_into, unpack_monotonic_u32_from, unpack_u32_slice_from,
+    BP128_BLOCK_LEN,
+};
 pub use cdc::{
     apply_edits, ChunkDescriptor, EditOp, FastCdcBoundaryIter, FastCdcChunker, FastCdcIter,
     StreamingFastCdc, GEAR_TABLE, STREAMING_BUFFER_CAPACITY,
@@ -42,9 +51,10 @@ pub use diff::{
 };
 pub use math::{compute_jeffreys_credible_lower, evaluate_score_envelope, PosteriorScoreEstimate};
 pub use merge::{
-    three_way_linear_scan, AlgebraicMerge, BlockMergeResult, BlockThreeWayMerge,
-    CanonicalConflictEntry, CanonicalMergeResult, CompactTreeEntry, ConflictEntry, FastPathMerge,
-    PathArena, PathId, TextMergeResult, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
+    evaluate_lww_eligibility, select_lww_winner, three_way_linear_scan, AlgebraicMerge,
+    BlockMergeResult, BlockThreeWayMerge, CanonicalConflictEntry, CanonicalMergeResult,
+    CompactTreeEntry, ConflictEntry, FastPathMerge, LwwDecision, LwwRuleSet, PathArena, PathId,
+    TextMergeResult, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
     VirtualMergeBaseSynthesizer,
 };
 pub use pack::{
@@ -53,6 +63,10 @@ pub use pack::{
     DEFAULT_DELTA_WINDOW, FOSSIL_WINDOW_SIZE, MAX_DELTA_DEPTH,
 };
 pub use poset::CorrectedCommitDate;
+pub use query::{
+    evaluate_glob_match, FilesetExpr, IdDag, IdSegment, IdSpanSet, RevsetExpr, RevsetGraph,
+    VertexId,
+};
 pub use roaring::RoaringBitmap;
 pub use space_plan::{
     check_headroom, compute_adaptive_batch_window, simulate_space_plan, ExtractionUnit,
@@ -60,11 +74,16 @@ pub use space_plan::{
     DEFAULT_SAFETY_HEADROOM_BYTES, MAX_BATCH_WINDOW_BYTES, MIN_BATCH_WINDOW_BYTES,
 };
 pub use succinct::{EliasFano, EliasFanoBuilder, EliasFanoIter};
+pub use succinct_mphf::{PtrHashMphf, MPHF_MAGIC, MPHF_VERSION};
+pub mod succinct_rank9;
+pub use succinct_rank9::{PartitionedEliasFano, Rank9BitVector, PEF_BLOCK_SIZE};
+#[cfg(any(test, feature = "bench"))]
 pub use synthetic::{
     generate_commit_chain, generate_diamond_dag, generate_monorepo_trees, SyntheticCommitChain,
     SyntheticDag, SyntheticMonorepo,
 };
 pub use traverse::{
-    commit_tree_oid, flatten_commit_tree_with, flatten_tree_with, DagWalker, FastOidHasher,
-    FastOidSet, FlattenedTreeEntry, SegmentedCommitDag, SmallParentList,
+    commit_tree_oid, flatten_commit_tree_with, flatten_tree_with, tree_diff_touches_fileset,
+    tree_diff_touches_scope, DagWalker, FastOidHasher, FastOidSet, FlattenedTreeEntry,
+    ScopeMatcher, SmallParentList,
 };

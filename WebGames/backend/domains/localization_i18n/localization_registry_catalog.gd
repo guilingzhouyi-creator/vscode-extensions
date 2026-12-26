@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/localization_i18n/localization_registry_catalog.gd
 # 架构定位: Domain Registry / Specification Catalog
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/localization_i18n.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/localization_i18n.json | 信号: EventBus 领域广播
 # 职责说明: 注册多语言词条字典、多层级回退策略、MOD 词典双向隔离与当前语言环境管理
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -33,7 +34,7 @@ var supported_locales: Array = GameConfig.get_array("domains.localization_i18n",
 var cjk_locales: Array = GameConfig.get_array("domains.localization_i18n", "defaults/cjk_locales", ["zh_CN", "ja_JP", "zh_TW"])
 
 # locale -> (loc_key -> template_string)
-# 例如: "zh_CN" -> {"item.iron_sword.name": "铁铸长剑", "combat.hit": "{attacker} 击中了 {target}，造成 {dmg} 点物理伤害"}
+# 例如: "zh_CN" -> {"item.iron_sword.name": "铁铸长剑"}
 var _locale_dictionaries: Dictionary = {}
 
 # 全局名称键注册表（统一名称注册表）：
@@ -103,6 +104,7 @@ func merge_mod_translations(
     translations: Dictionary,
     can_allow_override: bool = false
 ) -> Dictionary:
+    # 1. 校验非空入参并初始化目标语言与 MOD 隔离追踪容器
     if mod_id.is_empty() or translations.is_empty():
         return {"success": false, "mod_id": mod_id, "added_count": 0, "overridden_count": 0}
 
@@ -119,6 +121,7 @@ func merge_mod_translations(
     if not _mod_original_templates[mod_id].has(locale):
         _mod_original_templates[mod_id][locale] = {}
 
+    # 2. 遍历词条，按允许覆盖标志备份原模板后写入并统计增覆数
     var added_count := 0
     var overridden_count := 0
     var mod_key_set: Dictionary = _mod_translations[mod_id][locale]
@@ -146,6 +149,7 @@ func merge_mod_translations(
         "overridden_count": overridden_count
     }
 
+## 还原指定语言下 MOD 注入的词条键（存在原模板则恢复，否则直接擦除）
 func _restore_locale_mod_keys(locale: Variant, keys: Array, original_map: Dictionary) -> int:
     var restored_count := 0
     for localization_key in keys:
@@ -158,7 +162,7 @@ func _restore_locale_mod_keys(locale: Variant, keys: Array, original_map: Dictio
     return restored_count
 
 
-## 干净卸载第三方 MOD 多语言词条（恢复原有 Vanilla 原生模板，彻底消除内存残留）
+## 卸载指定 MOD 注册的多语言词条，恢复原始基础模板并清除相关缓存映射
 func unload_mod_translations(mod_id: String) -> int:
     if not _mod_translations.has(mod_id):
         return 0
@@ -211,10 +215,6 @@ func get_name_key_owner(key: String) -> String:
 ## 获取当前已登记的全部名称键清单副本
 func get_all_name_keys() -> Array:
     return registered_name_keys.duplicate()
-
-## 获取已登记名称键数量
-func get_name_keys_count() -> int:
-    return registered_name_keys.size()
 
 ## 导出为多语言状态快照 DTO
 func export_state_dto() -> LocalizationI18nDTO:

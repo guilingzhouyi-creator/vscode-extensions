@@ -248,16 +248,20 @@
     ]
   },
   "scripts": {
-    "vscode:prepublish": "node -e \"if (!process.env.WT_COMPILED) require('child_process').execSync('npm run compile', { stdio: 'inherit' })\"",
-    "compile": "tsc -p ./",
+    "vscode:prepublish": "node -e \"const{execSync}=require('child_process');if(!process.env.WT_COMPILED)execSync('npm run compile',{stdio:'inherit'});execSync('npm run bundle',{stdio:'inherit'})\"",
+    "compile": "tsc -p ./ && tsc -p test/tsconfig.json",
+    "bundle": "esbuild ./src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
+    "typecheck": "tsc --noEmit",
     "watch": "tsc -watch -p ./",
     "sync": "pwsh -NoProfile -File ../scripts/ps1/package.ps1 -Name workspace-timing -HotSync",
     "scripts:build": "tsc -p scripts/tsconfig.json",
+    "test:build": "tsc -p test/tsconfig.json",
     "test": "npm run test:unit",
-    "test:fast": "mocha --reporter spec test/**/*.test.js",
-    "test:unit": "npm run compile && mocha --reporter spec test/**/*.test.js",
-    "test:coverage": "npm run compile && c8 --reporter=lcov --reporter=json-summary --report-dir=coverage mocha --reporter spec test/**/*.test.js",
-    "lint": "eslint src scripts --ext ts",
+    "test:fast": "npm run test:build && mocha --reporter spec out-test/**/*.test.js",
+    "test:unit": "npm run compile && mocha --reporter spec out-test/**/*.test.js",
+    "test:coverage": "npm run compile && c8 --reporter=lcov --reporter=json-summary --report-dir=coverage mocha --reporter spec out-test/**/*.test.js",
+    "lint": "eslint src scripts test --ext ts",
+    "lint:fast": "oxlint src scripts test",
     "review": "npm run scripts:build && node scripts/dist/review/run-review.js",
     "review:gate": "npm run scripts:build && node scripts/dist/review/run-review.js --gate",
     "review:strict": "npm run scripts:build && node scripts/dist/review/run-review.js --gate --strict",
@@ -278,14 +282,15 @@
     "all": true
   },
   "devDependencies": {
-    "@types/vscode": "^1.85.0",
-    "@types/node": "^20.11.0",
     "@types/mocha": "^10.0.6",
-    "typescript": "^5.3.3",
-    "eslint": "^8.56.0",
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^6.19.0",
     "@typescript-eslint/parser": "^6.19.0",
+    "c8": "^10.1.2",
+    "esbuild": "^0.28.2",
+    "eslint": "^8.56.0",
     "mocha": "^10.3.0",
-    "c8": "^10.1.2"
+    "typescript": "^5.3.3"
   }
 }

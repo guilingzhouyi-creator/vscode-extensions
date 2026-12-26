@@ -65,8 +65,8 @@ def rebase_markdown_links(content: str, src_dir: Path, dst_dir: Path, rename_reg
                     if (src_dir.name, stg_num) in rename_registry:
                         return f"{prefix}{label}]({rename_registry[(src_dir.name, stg_num)]}{anchor_part})"
 
-            # 1.2 跨同批次案卷引用：../Phase_XX_*/阶段Y_*.md（保留原相对深度前缀）
-            m_cross = re.search(r"(\.\./)+(Phase_\d+[^/]*)/([^/]+)", path_part)
+            # 1.2 跨同批次案卷引用：../Phase_XX_*/阶段Y_*.md 或 ../演进_XX_*/阶段Y_*.md（保留原相对深度前缀）
+            m_cross = re.search(r"(\.\./)+((?:Phase|演进)_\d+[^/]*)/([^/]+)", path_part)
             if m_cross:
                 cross_phase = m_cross.group(2)
                 m_stg = re.search(r"阶段(\d)", m_cross.group(3))
@@ -89,8 +89,8 @@ def rebase_markdown_links(content: str, src_dir: Path, dst_dir: Path, rename_reg
                     if att_matched:
                         return f"{prefix}{label}]({att_matched[0].name}{anchor_part})"
 
-        # 3. 跨同周期案卷引用（跨卷探测）：如 ../Phase_47_xxx/阶段1_xxx.md（保留原相对深度前缀）
-        m_cross_phase = re.search(r"(\.\./)+(Phase_\d+[^/]*)/([^/]+)", path_part)
+        # 3. 跨同周期案卷引用（跨卷探测）：如 ../Phase_47_xxx/阶段1_xxx.md 或 ../演进_01_xxx/阶段1_xxx.md（保留原相对深度前缀）
+        m_cross_phase = re.search(r"(\.\./)+((?:Phase|演进)_\d+[^/]*)/([^/]+)", path_part)
         if m_cross_phase:
             target_phase_dir = dst_dir.parent / m_cross_phase.group(2)
             if target_phase_dir.exists():

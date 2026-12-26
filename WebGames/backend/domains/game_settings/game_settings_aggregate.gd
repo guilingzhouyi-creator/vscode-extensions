@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/game_settings/game_settings_aggregate.gd
 # 架构定位: Domain Entity / Aggregate Root
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/game_settings.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/game_settings.json | 信号: EventBus 领域广播
 # 职责说明: 管理音频分轨混音、视效与 UI 缩放、多端渲染管线与画质参数
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -53,8 +54,7 @@ func serialize() -> Dictionary:
 
 ## 反序列化：子段类型守卫（Inv-DF-3）逐段安全合并（损坏段回退默认并告警）
 func deserialize(serialized_settings: Dictionary) -> void:
-	# 子段类型守卫（Inv-DF-3）：损坏文件（audio 等非 Dictionary）
-	# 不再 typed 赋值崩溃，回退当前默认段并告警；合法段逐键覆盖
+	# 子段类型守卫（Inv-DF-3）：非字典段保留默认值并告警；合法段逐键覆盖
 	_merge_section(serialized_settings.get("audio"), audio_settings, "audio")
 	_merge_section(serialized_settings.get("ui_visual"), ui_visual_settings, "ui_visual")
 	_merge_section(serialized_settings.get("render"), render_settings, "render")

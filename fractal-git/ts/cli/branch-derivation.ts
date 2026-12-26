@@ -24,6 +24,12 @@ import {
     TIER_TRUNK,
 } from './branch-parser';
 
+/** Optional repository policy overrides matching Rust `BranchSpec` semantics. */
+export interface BranchDerivationPolicy {
+    readonly recognizedCells?: readonly string[];
+    readonly cellAliases?: Readonly<Record<string, string>>;
+}
+
 function assertStrictSlug(role: string, value: string): string {
     const trimmed = value.trim();
     if (!isValidKebabSegment(trimmed)) {
@@ -47,20 +53,31 @@ function deriveFromSystemTrunk(childSlug: string, facadeType?: string): string {
     return 'integration';
 }
 
-function deriveFromTrunk(childSlug: string, facadeType?: string): string {
+function deriveFromTrunk(
+    childSlug: string,
+    facadeType?: string,
+    policy?: BranchDerivationPolicy,
+): string {
     if (facadeType) {
         throw new Error('--facade <type> can only be used when deriving a card branch from cell/<cell>/main');
     }
-    const normalized = normalizeCellId(assertStrictSlug('cell', childSlug));
-    if (!(RECOGNIZED_CELLS as readonly string[]).includes(normalized)) {
-        throw new Error(`Unrecognized domain cell '${normalized}'; allowed: ${RECOGNIZED_CELLS.join(', ')}`);
+    const normalized = normalizeCellId(assertStrictSlug('cell', childSlug), policy?.cellAliases);
+    const allowedCells = policy?.recognizedCells ?? RECOGNIZED_CELLS;
+    if (allowedCells.length > 0 && !allowedCells.includes(normalized)) {
+        throw new Error(`Unrecognized domain cell '${normalized}'; allowed: ${allowedCells.join(', ')}`);
     }
     return `cell/${normalized}/main`;
 }
 
-function deriveFromCellMain(cellId: string, childSlug: string, facadeType?: string): string {
-    const canonicalCell = normalizeCellId(assertStrictSlug('cell', cellId));
-    if (!(RECOGNIZED_CELLS as readonly string[]).includes(canonicalCell)) {
+function deriveFromCellMain(
+    cellId: string,
+    childSlug: string,
+    facadeType?: string,
+    policy?: BranchDerivationPolicy,
+): string {
+    const canonicalCell = normalizeCellId(assertStrictSlug('cell', cellId), policy?.cellAliases);
+    const allowedCells = policy?.recognizedCells ?? RECOGNIZED_CELLS;
+    if (allowedCells.length > 0 && !allowedCells.includes(canonicalCell)) {
         throw new Error(`Unrecognized domain cell '${canonicalCell}'`);
     }
     const cleanSlug = assertStrictSlug('card', childSlug);
@@ -80,6 +97,7 @@ export function deriveChildBranch(
     parentRef: string,
     childSlug: string,
     facadeType?: string,
+    policy?: BranchDerivationPolicy,
 ): string {
     const parent = parseFractalCoordinate(parentRef);
     if (!parent) {
@@ -89,19 +107,14 @@ export function deriveChildBranch(
         return deriveFromSystemTrunk(childSlug, facadeType);
     }
     if (parent.tier === TIER_TRUNK) {
-        return deriveFromTrunk(childSlug, facadeType);
+        return deriveFromTrunk(childSlug, facadeType, policy);
     }
     if (parent.tier === TIER_CELL && parent.cellId) {
-        return deriveFromCellMain(parent.cellId, childSlug, facadeType);
+        return deriveFromCellMain(parent.cellId, childSlug, facadeType, policy);
     }
     if (parent.tier === TIER_CARD && parent.cellId && parent.cardId) {
         if (facadeType) {
             throw new Error('--facade <type> cannot be used when deriving a Tier 4 subagent branch');
-        }
-        if (parent.isLegacyFourSegmentCard) {
-            throw new Error(
-                `Cannot derive subagent under D/F-colliding 4-segment card branch '${parentRef}'; migrate to '${parent.canonicalShortBranch}'`,
-            );
         }
         const subSlug = assertStrictSlug('subagent', childSlug);
         return `cell/${parent.cellId}/card/${parent.cardId}/sub/${subSlug}`;

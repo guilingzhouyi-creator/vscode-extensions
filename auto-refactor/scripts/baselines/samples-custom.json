@@ -1,14 +1,14 @@
 {
   "filesScanned": 3,
-  "issuesTotal": 43,
+  "issuesTotal": 42,
   "byAnalyzer": {
-    "constants": 29,
+    "constants": 28,
     "no-console": 12,
     "complexity": 2
   },
   "bySeverity": {
     "info": 0,
-    "warning": 43,
+    "warning": 42,
     "error": 0
   },
   "issues": [
@@ -210,20 +210,20 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:20",
+      "id": "constants:hardcoded-string:analyzers/no-console.ts:13",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "analyzers/noConsole.js",
+        "file": "analyzers/no-console.ts",
         "start": {
-          "line": 20,
-          "column": 10
+          "line": 13,
+          "column": 21
         },
         "end": {
-          "line": 20,
-          "column": 22
+          "line": 13,
+          "column": 33
         }
       },
       "detail": {
@@ -233,89 +233,20 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:30",
+      "id": "constants:hardcoded-string:analyzers/no-console.ts:19",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "analyzers/noConsole.js",
+        "file": "analyzers/no-console.ts",
         "start": {
-          "line": 30,
-          "column": 45
+          "line": 19,
+          "column": 73
         },
         "end": {
-          "line": 30,
-          "column": 54
-        }
-      },
-      "detail": {
-        "value": "'console'",
-        "length": 7,
-        "suggestedName": "CONSOLE_TEXT"
-      }
-    },
-    {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:36",
-      "analyzer": "constants",
-      "rule": "hardcoded-string",
-      "severity": "warning",
-      "message": "Hardcoded string should be extracted into a named constant.",
-      "location": {
-        "file": "analyzers/noConsole.js",
-        "start": {
-          "line": 36,
-          "column": 23
-        },
-        "end": {
-          "line": 36,
-          "column": 35
-        }
-      },
-      "detail": {
-        "value": "'no-console'",
-        "length": 10,
-        "suggestedName": "NO_CONSOLE_TEXT"
-      }
-    },
-    {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:37",
-      "analyzer": "constants",
-      "rule": "hardcoded-string",
-      "severity": "warning",
-      "message": "Hardcoded string should be extracted into a named constant.",
-      "location": {
-        "file": "analyzers/noConsole.js",
-        "start": {
-          "line": 37,
-          "column": 19
-        },
-        "end": {
-          "line": 37,
-          "column": 36
-        }
-      },
-      "detail": {
-        "value": "'no-console-call'",
-        "length": 15,
-        "suggestedName": "NO_CONSOLE_CALL_TEXT"
-      }
-    },
-    {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:38",
-      "analyzer": "constants",
-      "rule": "hardcoded-string",
-      "severity": "warning",
-      "message": "Hardcoded string should be extracted into a named constant.",
-      "location": {
-        "file": "analyzers/noConsole.js",
-        "start": {
-          "line": 38,
-          "column": 47
-        },
-        "end": {
-          "line": 38,
-          "column": 56
+          "line": 19,
+          "column": 82
         }
       },
       "detail": {
@@ -325,43 +256,89 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:run-from-script.js:18",
+      "id": "constants:hardcoded-string:analyzers/no-console.ts:26",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "analyzers/no-console.ts",
         "start": {
-          "line": 18,
-          "column": 22
+          "line": 26,
+          "column": 53
         },
         "end": {
-          "line": 18,
-          "column": 28
+          "line": 26,
+          "column": 62
         }
       },
       "detail": {
-        "value": "'path'",
-        "length": 4,
-        "suggestedName": "PATH_TEXT"
+        "value": "'console'",
+        "length": 7,
+        "suggestedName": "CONSOLE_TEXT"
       }
     },
     {
-      "id": "constants:hardcoded-string:run-from-script.js:19",
+      "id": "constants:hardcoded-string:analyzers/no-console.ts:34",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "analyzers/no-console.ts",
         "start": {
-          "line": 19,
-          "column": 48
+          "line": 34,
+          "column": 35
         },
         "end": {
-          "line": 19,
-          "column": 54
+          "line": 34,
+          "column": 47
+        }
+      },
+      "detail": {
+        "value": "'no-console'",
+        "length": 10,
+        "suggestedName": "NO_CONSOLE_TEXT"
+      }
+    },
+    {
+      "id": "constants:hardcoded-string:analyzers/no-console.ts:35",
+      "analyzer": "constants",
+      "rule": "hardcoded-string",
+      "severity": "warning",
+      "message": "Hardcoded string should be extracted into a named constant.",
+      "location": {
+        "file": "analyzers/no-console.ts",
+        "start": {
+          "line": 35,
+          "column": 31
+        },
+        "end": {
+          "line": 35,
+          "column": 48
+        }
+      },
+      "detail": {
+        "value": "'no-console-call'",
+        "length": 15,
+        "suggestedName": "NO_CONSOLE_CALL_TEXT"
+      }
+    },
+    {
+      "id": "constants:hardcoded-string:run-from-script.ts:14",
+      "analyzer": "constants",
+      "rule": "hardcoded-string",
+      "severity": "warning",
+      "message": "Hardcoded string should be extracted into a named constant.",
+      "location": {
+        "file": "run-from-script.ts",
+        "start": {
+          "line": 14,
+          "column": 49
+        },
+        "end": {
+          "line": 14,
+          "column": 55
         }
       },
       "detail": {
@@ -371,42 +348,42 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:run-from-script.js:19",
+      "id": "constants:hardcoded-string:run-from-script.ts:14",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "run-from-script.ts",
         "start": {
-          "line": 19,
-          "column": 56
+          "line": 14,
+          "column": 57
         },
         "end": {
-          "line": 19,
-          "column": 61
+          "line": 14,
+          "column": 65
         }
       },
       "detail": {
-        "value": "'api'",
-        "length": 3,
-        "suggestedName": "API_TEXT"
+        "value": "'api.js'",
+        "length": 6,
+        "suggestedName": "API_JS_TEXT"
       }
     },
     {
-      "id": "constants:hardcoded-string:run-from-script.js:24",
+      "id": "constants:hardcoded-string:run-from-script.ts:19",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "run-from-script.ts",
         "start": {
-          "line": 24,
+          "line": 19,
           "column": 38
         },
         "end": {
-          "line": 24,
+          "line": 19,
           "column": 65
         }
       },
@@ -417,20 +394,20 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:run-from-script.js:28",
+      "id": "constants:hardcoded-string:run-from-script.ts:22",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "run-from-script.ts",
         "start": {
-          "line": 28,
-          "column": 15
+          "line": 22,
+          "column": 19
         },
         "end": {
-          "line": 28,
-          "column": 21
+          "line": 22,
+          "column": 25
         }
       },
       "detail": {
@@ -532,20 +509,20 @@
       }
     },
     {
-      "id": "constants:magic-number:run-from-script.js:26",
+      "id": "constants:magic-number:run-from-script.ts:21",
       "analyzer": "constants",
       "rule": "magic-number",
       "severity": "warning",
       "message": "Magic number 4 should be extracted into a named constant.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "run-from-script.ts",
         "start": {
-          "line": 26,
-          "column": 18
+          "line": 21,
+          "column": 22
         },
         "end": {
-          "line": 26,
-          "column": 19
+          "line": 21,
+          "column": 23
         }
       },
       "detail": {
@@ -555,20 +532,20 @@
       }
     },
     {
-      "id": "constants:magic-number:run-from-script.js:48",
+      "id": "constants:magic-number:run-from-script.ts:45",
       "analyzer": "constants",
       "rule": "magic-number",
       "severity": "warning",
       "message": "Magic number 2 should be extracted into a named constant.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "run-from-script.ts",
         "start": {
-          "line": 48,
-          "column": 16
+          "line": 45,
+          "column": 28
         },
         "end": {
-          "line": 48,
-          "column": 17
+          "line": 45,
+          "column": 29
         }
       },
       "detail": {
@@ -762,19 +739,124 @@
       }
     },
     {
-      "id": "no-console:no-console-call:run-from-script.js:31",
+      "id": "no-console:no-console-call:run-from-script.ts:25",
       "analyzer": "no-console",
       "rule": "no-console-call",
       "severity": "warning",
       "message": "Avoid console.log() in committed code.",
       "location": {
-        "file": "run-from-script.js",
+        "file": "run-from-script.ts",
         "start": {
-          "line": 31,
-          "column": 3
+          "line": 25,
+          "column": 5
         },
         "end": {
-          "line": 31,
+          "line": 25,
+          "column": 66
+        }
+      },
+      "detail": {
+        "method": "log"
+      }
+    },
+    {
+      "id": "no-console:no-console-call:run-from-script.ts:26",
+      "analyzer": "no-console",
+      "rule": "no-console-call",
+      "severity": "warning",
+      "message": "Avoid console.log() in committed code.",
+      "location": {
+        "file": "run-from-script.ts",
+        "start": {
+          "line": 26,
+          "column": 5
+        },
+        "end": {
+          "line": 26,
+          "column": 66
+        }
+      },
+      "detail": {
+        "method": "log"
+      }
+    },
+    {
+      "id": "no-console:no-console-call:run-from-script.ts:27",
+      "analyzer": "no-console",
+      "rule": "no-console-call",
+      "severity": "warning",
+      "message": "Avoid console.log() in committed code.",
+      "location": {
+        "file": "run-from-script.ts",
+        "start": {
+          "line": 27,
+          "column": 5
+        },
+        "end": {
+          "line": 27,
+          "column": 65
+        }
+      },
+      "detail": {
+        "method": "log"
+      }
+    },
+    {
+      "id": "no-console:no-console-call:run-from-script.ts:28",
+      "analyzer": "no-console",
+      "rule": "no-console-call",
+      "severity": "warning",
+      "message": "Avoid console.log() in committed code.",
+      "location": {
+        "file": "run-from-script.ts",
+        "start": {
+          "line": 28,
+          "column": 5
+        },
+        "end": {
+          "line": 28,
+          "column": 80
+        }
+      },
+      "detail": {
+        "method": "log"
+      }
+    },
+    {
+      "id": "no-console:no-console-call:run-from-script.ts:29",
+      "analyzer": "no-console",
+      "rule": "no-console-call",
+      "severity": "warning",
+      "message": "Avoid console.log() in committed code.",
+      "location": {
+        "file": "run-from-script.ts",
+        "start": {
+          "line": 29,
+          "column": 5
+        },
+        "end": {
+          "line": 29,
+          "column": 80
+        }
+      },
+      "detail": {
+        "method": "log"
+      }
+    },
+    {
+      "id": "no-console:no-console-call:run-from-script.ts:30",
+      "analyzer": "no-console",
+      "rule": "no-console-call",
+      "severity": "warning",
+      "message": "Avoid console.log() in committed code.",
+      "location": {
+        "file": "run-from-script.ts",
+        "start": {
+          "line": 30,
+          "column": 5
+        },
+        "end": {
+          "line": 30,
           "column": 64
         }
       },
@@ -783,125 +865,20 @@
       }
     },
     {
-      "id": "no-console:no-console-call:run-from-script.js:32",
+      "id": "no-console:no-console-call:run-from-script.ts:35",
       "analyzer": "no-console",
       "rule": "no-console-call",
       "severity": "warning",
       "message": "Avoid console.log() in committed code.",
       "location": {
-        "file": "run-from-script.js",
-        "start": {
-          "line": 32,
-          "column": 3
-        },
-        "end": {
-          "line": 32,
-          "column": 64
-        }
-      },
-      "detail": {
-        "method": "log"
-      }
-    },
-    {
-      "id": "no-console:no-console-call:run-from-script.js:33",
-      "analyzer": "no-console",
-      "rule": "no-console-call",
-      "severity": "warning",
-      "message": "Avoid console.log() in committed code.",
-      "location": {
-        "file": "run-from-script.js",
-        "start": {
-          "line": 33,
-          "column": 3
-        },
-        "end": {
-          "line": 33,
-          "column": 63
-        }
-      },
-      "detail": {
-        "method": "log"
-      }
-    },
-    {
-      "id": "no-console:no-console-call:run-from-script.js:34",
-      "analyzer": "no-console",
-      "rule": "no-console-call",
-      "severity": "warning",
-      "message": "Avoid console.log() in committed code.",
-      "location": {
-        "file": "run-from-script.js",
-        "start": {
-          "line": 34,
-          "column": 3
-        },
-        "end": {
-          "line": 34,
-          "column": 78
-        }
-      },
-      "detail": {
-        "method": "log"
-      }
-    },
-    {
-      "id": "no-console:no-console-call:run-from-script.js:35",
-      "analyzer": "no-console",
-      "rule": "no-console-call",
-      "severity": "warning",
-      "message": "Avoid console.log() in committed code.",
-      "location": {
-        "file": "run-from-script.js",
+        "file": "run-from-script.ts",
         "start": {
           "line": 35,
-          "column": 3
+          "column": 5
         },
         "end": {
           "line": 35,
-          "column": 78
-        }
-      },
-      "detail": {
-        "method": "log"
-      }
-    },
-    {
-      "id": "no-console:no-console-call:run-from-script.js:36",
-      "analyzer": "no-console",
-      "rule": "no-console-call",
-      "severity": "warning",
-      "message": "Avoid console.log() in committed code.",
-      "location": {
-        "file": "run-from-script.js",
-        "start": {
-          "line": 36,
-          "column": 3
-        },
-        "end": {
-          "line": 36,
-          "column": 62
-        }
-      },
-      "detail": {
-        "method": "log"
-      }
-    },
-    {
-      "id": "no-console:no-console-call:run-from-script.js:43",
-      "analyzer": "no-console",
-      "rule": "no-console-call",
-      "severity": "warning",
-      "message": "Avoid console.log() in committed code.",
-      "location": {
-        "file": "run-from-script.js",
-        "start": {
-          "line": 43,
-          "column": 3
-        },
-        "end": {
-          "line": 43,
-          "column": 33
+          "column": 35
         }
       },
       "detail": {
@@ -1016,34 +993,34 @@
   ],
   "fileMetrics": [
     {
-      "file": "analyzers/noConsole.js",
-      "lines": 54,
-      "nonBlankLines": 48,
-      "functions": 3,
+      "file": "analyzers/no-console.ts",
+      "lines": 56,
+      "nonBlankLines": 51,
+      "functions": 2,
       "maxNestingDepth": 6,
-      "topLevelDeclarations": 3,
+      "topLevelDeclarations": 1,
       "exportedSymbols": 0,
       "effectiveDensity": 0.95,
-      "tspr": 0.912583,
-      "por": 0.087417,
-      "columnDensity": 0.999079,
-      "compositeDensity": 0.762332,
-      "tokensPerEloc": 7.325
+      "tspr": 0.920663,
+      "por": 0.079337,
+      "columnDensity": 0.996011,
+      "compositeDensity": 0.953335,
+      "tokensPerEloc": 7.878
     },
     {
-      "file": "run-from-script.js",
-      "lines": 50,
-      "nonBlankLines": 45,
-      "functions": 2,
+      "file": "run-from-script.ts",
+      "lines": 47,
+      "nonBlankLines": 42,
+      "functions": 3,
       "maxNestingDepth": 3,
       "topLevelDeclarations": 3,
       "exportedSymbols": 0,
-      "effectiveDensity": 0.96,
-      "tspr": 0.884507,
-      "por": 0.115493,
-      "columnDensity": 0.939046,
-      "compositeDensity": 0.748711,
-      "tokensPerEloc": 9.1154
+      "effectiveDensity": 0.97,
+      "tspr": 0.891557,
+      "por": 0.108443,
+      "columnDensity": 0.974438,
+      "compositeDensity": 0.761199,
+      "tokensPerEloc": 8.5
     },
     {
       "file": "sample.ts",

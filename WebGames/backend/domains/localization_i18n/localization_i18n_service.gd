@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/localization_i18n/localization_i18n_service.gd
 # 架构定位: Domain Service / Application Facade
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, SettingsCenter | 下游: LocalizationRegistryCatalog, LocalizationSolver, I18nHotReloadPipeline | 配置: config/domains/localization_i18n.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, SettingsCenter | 下游: LocalizationRegistryCatalog,
+# LocalizationSolver, I18nHotReloadPipeline | 配置: config/domains/localization_i18n.json | 信号:
+# EventBus 领域广播
 # 职责说明: 承接 CT-LOCA-SETT-11 契约门面，统一提供全域多语言状态快照、翻译检索与语言热切换服务
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -37,6 +39,7 @@ func get_catalog() -> LocalizationRegistryCatalog:
         _catalog = LocalizationRegistryCatalog.get_shared()
     return _catalog
 
+# facade: CT-LOCA-SETT-11 i18n 应用层统一对外门面（屏蔽共享目录加载细节）
 ## 获取当前多语言系统只读状态快照 (CT-LOCA-SETT-11 核心方法)
 func get_state() -> LocalizationI18nDTO:
     return get_catalog().export_state_dto()
@@ -57,6 +60,7 @@ func has_translation(localization_key: String, locale_override: String = "") -> 
 func switch_language(new_locale: String) -> Dictionary:
     return I18nHotReloadPipeline.switch_language(get_catalog(), new_locale)
 
+# facade: CT-LOCA-SETT-11 i18n 应用层统一对外门面（屏蔽共享目录加载细节）
 ## 注入 MOD 多语言词条
 func merge_mod_translations(
     mod_id: String,
@@ -66,6 +70,7 @@ func merge_mod_translations(
 ) -> Dictionary:
     return get_catalog().merge_mod_translations(mod_id, locale, translations, can_allow_override)
 
+# facade: CT-LOCA-SETT-11 i18n 应用层统一对外门面（屏蔽共享目录加载细节）
 ## 卸载 MOD 多语言词条
 func unload_mod_translations(mod_id: String) -> int:
     return get_catalog().unload_mod_translations(mod_id)

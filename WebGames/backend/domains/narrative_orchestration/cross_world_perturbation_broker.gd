@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/cross_world_perturbation_broker.gd
 # 架构定位: Domain Service / Cross-World Perturbation Broker
-# 依赖与触发: 上游: WorldGateway, NarrativeCausalityOrchestrator | 下游: GameConfig | 配置: config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: WorldGateway, NarrativeCausalityOrchestrator | 下游: GameConfig | 配置:
+# config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
 # 职责说明: 管理跨世界因果虚空共鸣扰动的发布、过滤轮询、访问登记、物理原子落盘与半衰期衰减修剪
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -113,6 +114,7 @@ func _load_ledger_from_disk() -> void:
     if not FileAccess.file_exists(_ledger_path):
         return
 
+    # 读取并解析账本 JSON 数组
     var file := FileAccess.open(_ledger_path, FileAccess.READ)
     if file == null:
         return
@@ -123,6 +125,7 @@ func _load_ledger_from_disk() -> void:
     if not (parsed_entries is Array):
         return
 
+    # 反序列化扰动条目并建立双索引缓存
     var raw_list := parsed_entries as Array
     for raw_entry in raw_list:
         if raw_entry is Dictionary:
@@ -163,6 +166,7 @@ func emit_perturbation(perturbation: CrossWorldPerturbationDTO) -> Dictionary:
     if perturbation.origin_world_id.is_empty():
         return {"success": false, "error_code": "ERR_EMPTY_ORIGIN_WORLD_ID"}
 
+    # 补齐默认时间戳、半衰期、确定性种子与起源世界访问标记
     var current_timestamp: int = int(Time.get_unix_time_from_system())
     if perturbation.emitted_timestamp_utc <= 0:
         perturbation.emitted_timestamp_utc = current_timestamp
@@ -174,6 +178,7 @@ func emit_perturbation(perturbation: CrossWorldPerturbationDTO) -> Dictionary:
     if not perturbation.visited_world_ids.has(perturbation.origin_world_id):
         perturbation.visited_world_ids.append(perturbation.origin_world_id)
 
+    # 按 ID 原位覆盖或追加新扰动后刷新缓存并原子落盘
     var perturbation_id := perturbation.perturbation_id
     if _perturbations_by_id.has(perturbation_id):
         _perturbations_by_id[perturbation_id] = perturbation
@@ -238,12 +243,14 @@ func prune_decayed_perturbations() -> int:
     var retained: Array[CrossWorldPerturbationDTO] = []
     var pruned_count: int = 0
 
+    # 过滤保留仍高于最小共鸣阈值的活跃扰动
     for perturbation in _perturbations:
         if _is_perturbation_active(perturbation, current_timestamp):
             retained.append(perturbation)
         else:
             pruned_count += 1
 
+    # 超出最大容量上限时截断尾部并在存在修剪时重建索引落盘
     if retained.size() > _max_retained_entries:
         var overflow_count: int = retained.size() - _max_retained_entries
         pruned_count += overflow_count

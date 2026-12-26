@@ -17,10 +17,12 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
 use super::hex::{decode_fixed_hex, encode_hex, HexDecodeError};
+use crate::constants::cli::CliTag;
+use crate::constants::env::ENV_AUTHORITY_SECRET;
 use crate::error::{FractalError, FractalResult};
 
 /// Environment variable carrying the authority secret.
-pub const AUTHORITY_SECRET_ENV: &str = "TAXIS_AUTHORITY_SECRET";
+pub const AUTHORITY_SECRET_ENV: &str = ENV_AUTHORITY_SECRET;
 
 /// Operator remediation sentence embedded in every authority rejection.
 pub const AUTHORITY_REMEDIATION: &str = "set TAXIS_AUTHORITY_SECRET (64 hex chars or at least 32 raw bytes) or configure core.authoritysecret, then issue a token with taxis authority issue --subject <name>";
@@ -32,14 +34,31 @@ const MIN_SECRET_BYTES: usize = 32;
 const TOKEN_PREFIX: &str = "taxis1";
 
 /// Internal build-fail tag reused from the registered CLI tag set.
-const BREACH_TAG: &str = "[AUTHORITY_BREACH]";
+const BREACH_TAG: &str = CliTag::AUTHORITY_BREACH;
 
 /// A 32-byte HMAC key used to issue and verify human authority tokens.
 ///
 /// The `Debug` implementation is redacted so a secret can never leak through a
-/// `{:?}` diagnostic or a panic message.
-#[derive(Clone, PartialEq, Eq)]
+/// `{:?}` diagnostic or a panic message. Equality uses constant-time comparison
+/// (`ct_eq_bytes`) and `Drop` zeroizes the raw key bytes.
+#[derive(Clone)]
 pub struct AuthoritySecret([u8; MIN_SECRET_BYTES]);
+
+impl PartialEq for AuthoritySecret {
+    fn eq(&self, other: &Self) -> bool {
+        ct_eq_bytes(&self.0, &other.0)
+    }
+}
+
+impl Eq for AuthoritySecret {}
+
+impl Drop for AuthoritySecret {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        core::hint::black_box(&mut self.0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl std::fmt::Debug for AuthoritySecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -91,28 +110,46 @@ impl AuthoritySecret {
         Ok(Self(key))
     }
 
+    fn parse_secret(candidate: &str) -> FractalResult<Self> {
+        let trimmed = candidate.trim();
+        if trimmed.len() == MIN_SECRET_BYTES * 2 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Self::from_hex(trimmed);
+        }
+        Self::from_bytes(trimmed.as_bytes())
+    }
+
     /// Resolves the secret from an environment value and a config value.
     ///
-    /// Precedence is environment first, then configuration. A missing secret is a
-    /// hard failure (fail-closed): callers may never interpret absence as
-    /// "verification disabled".
+    /// When `config` (`core.authoritysecret`) is configured, an `env` override
+    /// MUST match the repository-pinned secret in constant time; a mismatched or
+    /// malformed `env` value is rejected rather than silently overriding config.
+    /// A missing secret is a hard failure (fail-closed): callers may never
+    /// interpret absence as "verification disabled".
     pub fn from_env_or_config(env: Option<&str>, config: Option<&str>) -> FractalResult<Self> {
-        let candidate = [env, config]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .find(|value| !value.is_empty())
-            .ok_or_else(|| {
-                FractalError::PolicyViolation(format!(
-                    "{BREACH_TAG} no authority secret configured; {AUTHORITY_REMEDIATION}"
-                ))
-            })?;
-        if candidate.len() == MIN_SECRET_BYTES * 2
-            && candidate.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Self::from_hex(candidate);
+        let env_trimmed = env.map(str::trim).filter(|value| !value.is_empty());
+        let cfg_trimmed = config.map(str::trim).filter(|value| !value.is_empty());
+
+        match (env_trimmed, cfg_trimmed) {
+            (None, None) => Err(FractalError::PolicyViolation(format!(
+                "{BREACH_TAG} no authority secret configured; {AUTHORITY_REMEDIATION}"
+            ))),
+            (Some(env_raw), None) => Self::parse_secret(env_raw),
+            (None, Some(cfg_raw)) => Self::parse_secret(cfg_raw),
+            (Some(env_raw), Some(cfg_raw)) => {
+                let cfg_secret = Self::parse_secret(cfg_raw)?;
+                let Ok(env_secret) = Self::parse_secret(env_raw) else {
+                    return Err(FractalError::AuthProofInvalid(format!(
+                        "{BREACH_TAG} {AUTHORITY_SECRET_ENV} does not match repository-pinned core.authoritysecret; {AUTHORITY_REMEDIATION}"
+                    )));
+                };
+                if !ct_eq_bytes(&env_secret.0, &cfg_secret.0) {
+                    return Err(FractalError::AuthProofInvalid(format!(
+                        "{BREACH_TAG} {AUTHORITY_SECRET_ENV} does not match repository-pinned core.authoritysecret; {AUTHORITY_REMEDIATION}"
+                    )));
+                }
+                Ok(cfg_secret)
+            }
         }
-        Self::from_bytes(candidate.as_bytes())
     }
 
     /// Issues a signed token for `subject` valid for `ttl_secs` seconds.
@@ -185,12 +222,36 @@ impl AuthoritySecret {
     }
 }
 
-/// Returns the current Unix time in seconds, clamped at zero.
-pub fn current_unix_seconds() -> i64 {
+/// Returns the current Unix time in seconds as `u64`, clamped at zero.
+#[inline]
+#[must_use]
+pub fn current_unix_seconds_u64() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+/// Returns the current Unix time in seconds, clamped at zero.
+pub fn current_unix_seconds() -> i64 {
+    i64::try_from(current_unix_seconds_u64()).unwrap_or(i64::MAX)
+}
+
+/// Returns the current Unix time in milliseconds as `u64`, clamped at zero.
+#[inline]
+#[must_use]
+pub fn current_unix_millis_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Returns the current Unix time in milliseconds, clamped at zero.
+#[inline]
+#[must_use]
+pub fn current_unix_millis() -> i64 {
+    i64::try_from(current_unix_millis_u64()).unwrap_or(i64::MAX)
 }
 
 /// RFC 2104 HMAC-SHA1 over the given key and message.
@@ -318,11 +379,17 @@ pub fn ct_eq_bytes(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }
-    let mut difference = 0u8;
-    for (a, b) in left.iter().zip(right.iter()) {
-        difference |= a ^ b;
+    let mut acc_word = 0u64;
+    let (left_chunks, left_rem) = left.as_chunks::<8>();
+    let (right_chunks, right_rem) = right.as_chunks::<8>();
+    for (lw, rw) in left_chunks.iter().zip(right_chunks.iter()) {
+        acc_word |= core::hint::black_box(u64::from_ne_bytes(*lw) ^ u64::from_ne_bytes(*rw));
     }
-    difference == 0
+    let mut tail_diff = 0u8;
+    for (a, b) in left_rem.iter().zip(right_rem.iter()) {
+        tail_diff |= core::hint::black_box(*a ^ *b);
+    }
+    core::hint::black_box(acc_word | u64::from(tail_diff)) == 0
 }
 
 fn invalid_token(reason: &str) -> FractalError {
@@ -402,10 +469,48 @@ mod tests {
     }
 
     #[test]
-    fn env_hex_secret_is_decoded_and_takes_precedence() {
+    fn env_hex_secret_is_decoded_when_config_absent_and_matches_when_pinned() {
         let hex = "ab".repeat(32);
-        let secret = AuthoritySecret::from_env_or_config(Some(&hex), Some("ignored")).expect("hex");
+        let secret = AuthoritySecret::from_env_or_config(Some(&hex), None).expect("hex");
         assert_eq!(secret.0, [0xabu8; 32]);
+
+        let pinned = AuthoritySecret::from_env_or_config(Some(&hex), Some(&hex.to_uppercase()))
+            .expect("matching pinned secret");
+        assert_eq!(pinned, secret);
+
+        let other_hex = "cd".repeat(32);
+        let mismatch = AuthoritySecret::from_env_or_config(Some(&other_hex), Some(&hex))
+            .expect_err("mismatched env must not override pinned config");
+        assert!(format!("{mismatch}").contains("[AUTHORITY_BREACH]"));
+
+        let short_override =
+            AuthoritySecret::from_env_or_config(Some("short-override"), Some(&hex))
+                .expect_err("malformed env must not override pinned config");
+        assert!(format!("{short_override}").contains("[AUTHORITY_BREACH]"));
+    }
+
+    #[test]
+    fn constant_time_secret_eq_and_ct_eq_bytes() {
+        let a = AuthoritySecret::from_bytes(&[0x11; 32]).expect("a");
+        let b = AuthoritySecret::from_bytes(&[0x11; 32]).expect("b");
+        let c = AuthoritySecret::from_bytes(&[0x12; 32]).expect("c");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(ct_eq_bytes(b"hello", b"hello"));
+        assert!(!ct_eq_bytes(b"hello", b"world"));
+        assert!(!ct_eq_bytes(b"hello", b"hell"));
+        for len in [0usize, 7, 8, 19, 20, 32] {
+            let lhs = vec![0x3Cu8; len];
+            assert!(ct_eq_bytes(&lhs, &lhs));
+            for idx in 0..len {
+                let mut rhs = lhs.clone();
+                rhs[idx] ^= 0x01;
+                assert!(
+                    !ct_eq_bytes(&lhs, &rhs),
+                    "missed diff at len={len}, idx={idx}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -421,5 +526,23 @@ mod tests {
     fn secret_debug_is_redacted() {
         let secret = fixture_secret();
         assert_eq!(format!("{secret:?}"), "AuthoritySecret(<redacted>)");
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::ct_eq_bytes;
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn prove_ct_eq_bytes_matches_slice_eq() {
+        let left: [u8; 20] = kani::any();
+        let right: [u8; 20] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 20);
+        assert_eq!(
+            ct_eq_bytes(&left[..len], &right[..len]),
+            left[..len] == right[..len]
+        );
     }
 }

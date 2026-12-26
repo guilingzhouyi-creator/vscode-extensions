@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/causality_dag_validator.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
 # 职责说明: 采用 Kahn 算法进行拓扑排序，检测并拦截死锁循环依赖环、悬挂边与非法依赖
 # 退出语义与设计依据: 业务域第一性原理 / 剧情编排因果拓扑规范
 # ==============================================================================
@@ -28,6 +29,7 @@ static func _validate_graph_topology_integrity(graph: NarrativeDAGGraphDTO) -> D
 
 	return {"is_valid": true}
 
+## 校验指定节点的前置依赖是否全部存在于图中
 static func _check_node_prerequisites(node_id: String, node: NarrativeDAGNode, graph: NarrativeDAGGraphDTO) -> Dictionary:
 	for prerequisite_id in node.required_prerequisites:
 		if not graph.nodes.has(prerequisite_id):
@@ -41,6 +43,7 @@ static func _check_node_prerequisites(node_id: String, node: NarrativeDAGNode, g
 			}
 	return {"is_valid": true}
 
+## 初始化指定节点的入度计数与邻接表空桶
 static func _init_dag_buckets(node_id: Variant, in_degree: Dictionary, adjacency_list: Dictionary) -> void:
 	in_degree[node_id] = 0
 	adjacency_list[node_id] = []
@@ -73,11 +76,13 @@ static func _build_degrees_and_edges(graph: NarrativeDAGGraphDTO, in_degree: Dic
 
 ## 基于 Kahn 拓扑排序算法检测死锁循环依赖环
 static func _detect_cycle_kahn(graph: NarrativeDAGGraphDTO, in_degree: Dictionary, adjacency_list: Dictionary) -> Dictionary:
+	# 1. 收集所有入度为 0 的起始节点入队
 	var zero_in_degree_queue: Array[String] = []
 	for node_id in in_degree.keys():
 		if in_degree[node_id] == 0:
 			zero_in_degree_queue.append(node_id)
 
+	# 2. 基于游标出队并扣减邻居入度，统计已访问节点数
 	var head: int = 0
 	var visited_count := 0
 	while head < zero_in_degree_queue.size():
@@ -86,6 +91,7 @@ static func _detect_cycle_kahn(graph: NarrativeDAGGraphDTO, in_degree: Dictionar
 		visited_count += 1
 		_drain_kahn_neighbors(current, adjacency_list, in_degree, zero_in_degree_queue)
 
+	# 3. 若已访问数小于总节点数，则图中存在依赖环
 	if visited_count < graph.nodes.size():
 		return {
 			"is_valid": false,
@@ -109,16 +115,20 @@ static func _drain_kahn_neighbors(current: String, adjacency_list: Dictionary, i
 ## 校验非可选节点的入口可达闭包
 static func _verify_reachability(graph: NarrativeDAGGraphDTO, adjacency_list: Dictionary = {}) -> Dictionary:
 	var reachable := _collect_reachable_nodes(graph, adjacency_list)
+	var unreachable_node_id := ""
 	for node_id in graph.nodes.keys():
 		if reachable.has(node_id):
 			continue
 		var node: NarrativeDAGNode = graph.nodes[node_id]
 		if not node.is_optional:
-			return {
-				"is_valid": false,
-				"error_code": "UNREACHABLE_NODE",
-				"message": "非可选节点 %s 无法从入口 %s 沿边到达（孤立/断链）" % [node_id, graph.entry_node_id]
-			}
+			unreachable_node_id = str(node_id)
+			break
+	if not unreachable_node_id.is_empty():
+		return {
+			"is_valid": false,
+			"error_code": "UNREACHABLE_NODE",
+			"message": GameConfig.resolve_i18n_text("protocol.dag.unreachable_node", {"node_id": unreachable_node_id, "entry_id": graph.entry_node_id})
+		}
 	return {"is_valid": true}
 
 ## 对传入的剧情 DAG 图元进行静态拓扑校验 (Kahn 算法)
@@ -144,6 +154,7 @@ static func validate_graph(graph: NarrativeDAGGraphDTO) -> Dictionary:
 	return {"is_valid": true, "sorted_node_count": cycle_result.get("visited_count", 0)}
 
 
+## 沿预编译邻接表或原始边集扩展当前节点的未访问邻接节点
 static func _expand_reachable_edges(current: String, graph: NarrativeDAGGraphDTO, adjacency_list: Dictionary, reachable: Dictionary, frontier: Array[String]) -> void:
 	if not adjacency_list.is_empty():
 		var neighbors: Variant = adjacency_list.get(current, null)

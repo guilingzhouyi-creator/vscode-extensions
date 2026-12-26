@@ -34,6 +34,8 @@ export interface GovernanceProjectProfile {
     riskTolerance?: 'strict_zero_defect' | 'balanced' | 'speed_priority';
     /** Learned tri-plane weights supplied by FeedbackAdaptiveSupervisor */
     supervisorWeights?: FusionWeights;
+    /** Tri-plane fusion aggregation law (`linear` default or `geometric` weak-plane penalty). */
+    fusionMode?: 'linear' | 'geometric';
 }
 
 /**
@@ -118,17 +120,50 @@ function resolveRawTriplaneWeights(
     return [domainDefault[0], domainDefault[1], domainDefault[2]];
 }
 
+function apportionSimplexWeights(
+    weights: readonly [number, number, number],
+): [number, number, number] {
+    const sum = weights[0] + weights[1] + weights[2];
+    if (sum <= 0) {
+        return [PERCENT_ROUND_FACTOR, 0, 0];
+    }
+    const floors = [0, 0, 0];
+    const fractions: { index: number; rem: number }[] = [];
+    let allocated = 0;
+    for (let i = 0; i < 3; i++) {
+        if (weights[i] <= 0) {
+            floors[i] = 0;
+            continue;
+        }
+        const scaled = (weights[i] / sum) * PERCENT_ROUND_FACTOR;
+        const base = Math.floor(scaled);
+        floors[i] = base;
+        allocated += base;
+        fractions.push({ index: i, rem: scaled - base });
+    }
+    fractions.sort((a, b) => (b.rem !== a.rem ? b.rem - a.rem : a.index - b.index));
+    let remaining = PERCENT_ROUND_FACTOR - allocated;
+    for (let k = 0; k < fractions.length && remaining > 0; k++) {
+        floors[fractions[k].index] += 1;
+        remaining -= 1;
+    }
+    return [
+        floors[0] / PERCENT_ROUND_FACTOR,
+        floors[1] / PERCENT_ROUND_FACTOR,
+        floors[2] / PERCENT_ROUND_FACTOR,
+    ];
+}
+
 /**
  * Resolves context-adaptive tri-plane weights W = f(Stage, Scale, Domain, Risk).
  *
  * Ground-truth Invariant: An unobserved plane MUST receive zero weight (W_i = 0),
- * and the remaining observed planes are re-normalized to sum to 1.0.
- * Fabricating a non-zero weight for an unmeasured plane is prohibited by AGENTS.md.
+ * and remaining observed planes are apportioned on the simplex so `Ws + Wd + Wf === 1.00`.
  *
  * @param profile - Contextual project profile parameters.
  * @param hasDynamicEvidence - Whether genuine dynamic telemetry was ingested.
  * @param hasHistoricalEvidence - Whether genuine historical reliability feedback was ingested.
- * @returns Normalized FusionWeights summing to 1.0 (or Ws=1.0 when only static is observed).
+ * @returns Normalized FusionWeights summing to 1.00 (or Ws=1.0 when only static is observed).
  */
 export function resolveAdaptiveFusionWeights(
     profile: GovernanceProjectProfile = {},
@@ -153,21 +188,17 @@ export function resolveAdaptiveFusionWeights(
         return { Ws: 1.0, Wd: 0.0, Wf: 0.0 };
     }
 
-    return {
-        Ws: Math.round((effectiveWs / sum) * PERCENT_ROUND_FACTOR) / PERCENT_ROUND_FACTOR,
-        Wd: Math.round((effectiveWd / sum) * PERCENT_ROUND_FACTOR) / PERCENT_ROUND_FACTOR,
-        Wf: Math.round((effectiveWf / sum) * PERCENT_ROUND_FACTOR) / PERCENT_ROUND_FACTOR,
-    };
+    const [ws, wd, wf] = apportionSimplexWeights([effectiveWs, effectiveWd, effectiveWf]);
+    return { Ws: ws, Wd: wd, Wf: wf };
 }
 
 /**
- * Computes the unified tri-plane quality score:
- * Q_total = W_s * Q_s + W_d * Q_d + W_f * Q_f
+ * Computes the unified tri-plane quality score (linear weighted sum or geometric mode).
  *
  * When dynamic or historical data is absent, its weight drops to 0.0 and the active
  * planes are strictly renormalized, eliminating unearned score inflation.
  *
- * @param staticVector - 7-axis Static Quality Vector.
+ * @param staticVector - 8-axis Static Quality Vector.
  * @param dynamicVector - Optional 5-axis Dynamic Quality Vector.
  * @param historicalScore - Optional historical reliability / incident score.
  * @param profile - Contextual project profile for adaptive weighting.
@@ -189,10 +220,19 @@ export function computeUnifiedQualityScore(
         ? Math.max(0.0, Math.min(THEORETICAL_SCORE_CEILING, historicalScore!))
         : staticScore;
 
-    const totalRaw =
-        weights.Ws * staticScore +
-        (weights.Wd > 0 ? weights.Wd * dynamicScore : 0.0) +
-        (weights.Wf > 0 ? weights.Wf * feedbackScore : 0.0);
+    let totalRaw: number;
+    if (profile.fusionMode === 'geometric') {
+        const floor = 1.0;
+        let logSum = weights.Ws * Math.log(Math.max(floor, staticScore));
+        if (weights.Wd > 0) logSum += weights.Wd * Math.log(Math.max(floor, dynamicScore));
+        if (weights.Wf > 0) logSum += weights.Wf * Math.log(Math.max(floor, feedbackScore));
+        totalRaw = Math.exp(logSum);
+    } else {
+        totalRaw =
+            weights.Ws * staticScore +
+            (weights.Wd > 0 ? weights.Wd * dynamicScore : 0.0) +
+            (weights.Wf > 0 ? weights.Wf * feedbackScore : 0.0);
+    }
 
     const totalScore = Math.min(
         THEORETICAL_SCORE_CEILING,

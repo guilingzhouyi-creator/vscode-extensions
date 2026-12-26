@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/contract_registry/contract_completeness_guard.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/contract_registry.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/contract_registry.json | 信号: EventBus 领域广播
 # 职责说明: 46 域 × 17 视图映射的双向校验、MISSING/PARTIAL 运行时可见化、破坏性变更与孤儿视图审计
 # 退出语义与设计依据: 业务域第一性原理 / 契约完备性守卫规范
 # ==============================================================================
@@ -44,6 +45,7 @@ class ContractGapReport:
 		}
 
 
+## 构造单域覆盖度审计结果字典
 static func _make_coverage_result(
 	domain: String,
 	status: String,
@@ -62,6 +64,7 @@ static func _make_coverage_result(
 	}
 
 
+## 按条目路径或端点类型累加 DTO/EVENT/COMMAND 计数
 static func _accumulate_entry_endpoints(entry: RefCounted, counts: Array[int]) -> void:
 	if not entry.source_path.is_empty() or entry.endpoint_kind == EntryClass.EndpointKind.DTO:
 		counts[0] += 1
@@ -71,6 +74,7 @@ static func _accumulate_entry_endpoints(entry: RefCounted, counts: Array[int]) -
 		counts[2] += 1
 
 
+## 根据三类端点计数生成缺失端点标签数组
 static func _build_missing_endpoints(counts: Array[int]) -> Array[String]:
 	var missing_endpoints: Array[String] = []
 	if counts[0] == 0:
@@ -167,6 +171,7 @@ static func audit_infra_consistency() -> Array:
 	return violations
 
 
+## 收集版本大于 1 且带有破坏性变更说明的契约条目
 static func _collect_breaking_changes(all_entries: Array) -> Array[Dictionary]:
 	var breaking_pending: Array[Dictionary] = []
 	for entry in all_entries:
@@ -179,6 +184,7 @@ static func _collect_breaking_changes(all_entries: Array) -> Array[Dictionary]:
 	return breaking_pending
 
 
+## 收集无任何前端视图映射的后端域（前向孤儿）
 static func _collect_forward_orphans(all_entries: Array, domains_seen: Array[String]) -> Array[Dictionary]:
 	var domains_with_view: Dictionary = {}
 	for entry in all_entries:
@@ -209,18 +215,21 @@ static func audit_full_registry() -> Dictionary:
 		"INFRA": []
 	}
 
+	# 1. 统计全量契约条目中出现的去重后端域与前端视图集合
 	for entry in all_entries:
 		if not domains_seen.has(entry.domain_name):
 			domains_seen.append(entry.domain_name)
 		if not views_seen.has(entry.view_name) and not entry.view_name.is_empty():
 			views_seen.append(entry.view_name)
 
+	# 2. 按域逐一评估覆盖状态并归入四分类桶
 	for domain_name in domains_seen:
 		var coverage_report: Dictionary = audit_domain_coverage(domain_name)
 		var coverage_status: String = coverage_report.get("coverage_status", "MISSING")
 		if by_status.has(coverage_status):
 			by_status[coverage_status].append(domain_name)
 
+	# 3. 汇总正向/反向孤儿、未豁免破坏性变更与 INFRA 豁免清单
 	return {
 		"total_domains": domains_seen.size(),
 		"total_views": views_seen.size(),

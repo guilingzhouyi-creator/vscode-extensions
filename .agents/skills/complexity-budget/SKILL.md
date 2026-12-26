@@ -1,7 +1,7 @@
 ---
 name: complexity-budget
 description: >-
-  【触发：split/prune/bloat/nested/ELOC/CC/Depth/JSDoc】Enforce CC<=15, Depth<=4, ELOC<=900, LOC<=1400, 6-field JSDoc, and zero loop allocations when splitting hot files.
+  【触发：split/prune/bloat/nested/ELOC/CC】Enforce CC<=15, Depth<=4, ELOC<=900, 6-field JSDoc & zero loop allocs.
 ---
 
 # complexity-budget — AST Complexity, Dual-Track Volume & Comment Density Contract
@@ -11,14 +11,8 @@ Defines per-function AST slice budgets, control-flow flattening patterns, dual-t
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：无（通用方法论） → **本技能** → 无（通用方法论）；并行支援 `coding-craft`、`constraint-driven-development`、`debugging-and-error-recovery`、`test-benchmark-engineering`。
-- **领域**：另 6 个领域支援
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：Split bloated modules and dissolve pass-through trampolines → `auto-refactor-dev` + `facade-discipline` + `complexity-budget`；Eliminate per-frame object allocation in gameplay loops → `webgames-workflow` + `algorithmic-operator-engineering` + `complexity-budget`
+- **联动**：通用 → **本技能** → 通用（并行 `coding-craft`、`constraint-driven-development`、`test-benchmark-engineering`、`algorithmic-operator-engineering`；另 5 个领域支援）
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Per-Function AST Slice Budgets (`GUARD-AST-001`)
@@ -48,6 +42,6 @@ SSOT: `scripts/common/quality-budget-contract.json` and `scripts/common/lib/eloc
 3. **Anti-Gaming (`BLOCK_GAMING_DETECTED` / `GOV-GAM-001`)**: Blocks $\text{ELOC}_{\text{semantic}}\le 15\%$ refactors with zero debt cut.
 
 ```powershell
-node scripts/common/evaluate-eloc-budget.js && node auto-refactor/scripts/validate-comment-governance.js
+node scripts/common/evaluate-eloc-budget.js && npm --prefix auto-refactor run test:unit -- tests/unit/quality/validate-comment-governance.test.ts
 pwsh -File scripts/ps1/pre-commit-gate.ps1 && node scripts/common/validate-code-density.js --all
 ```

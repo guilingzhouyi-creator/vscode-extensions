@@ -56,7 +56,7 @@ export interface CompiledPatternRule {
  * @param text - Candidate identifier text.
  * @returns True if text adheres to metavariable naming syntax.
  */
-export function isMetavariableName(text: string): boolean {
+function isMetavariableName(text: string): boolean {
     if (text.length < 2 || text.charCodeAt(0) !== CHAR_DOLLAR) {
         return false;
     }
@@ -79,7 +79,7 @@ export function isMetavariableName(text: string): boolean {
  * @param text - Raw source text.
  * @returns Whitespace-collapsed normalized string.
  */
-export function normalizeCode(text: string): string {
+function normalizeCode(text: string): string {
     return text.replace(/\s+/g, ' ').trim();
 }
 
@@ -90,7 +90,7 @@ export function normalizeCode(text: string): string {
  * @param sourceFile - Containing source file.
  * @returns Coordinate range with offsets and line/column numbers.
  */
-export function computeRange(node: ts.Node, sourceFile: ts.SourceFile): SourceRange {
+function computeRange(node: ts.Node, sourceFile: ts.SourceFile): SourceRange {
     const start = node.getStart(sourceFile);
     const end = node.getEnd();
     const startPos = sourceFile.getLineAndCharacterOfPosition(start);
@@ -111,7 +111,7 @@ export function computeRange(node: ts.Node, sourceFile: ts.SourceFile): SourceRa
  * @param node - Candidate AST node.
  * @returns Unwrapped innermost expression node.
  */
-export function unwrapParentheses(node: ts.Node): ts.Node {
+function unwrapParentheses(node: ts.Node): ts.Node {
     let current = node;
     while (ts.isParenthesizedExpression(current)) {
         current = current.expression;
@@ -347,11 +347,7 @@ function matchSpecializedExpression(
  * @param ctx - Context carrying source files and metavariable bindings.
  * @returns True if candidate structurally matches pattern.
  */
-export function matchNode(
-    patternNode: ts.Node,
-    targetNode: ts.Node,
-    ctx: PatternMatchContext,
-): boolean {
+function matchNode(patternNode: ts.Node, targetNode: ts.Node, ctx: PatternMatchContext): boolean {
     if (ts.isIdentifier(patternNode) && isMetavariableName(patternNode.text)) {
         return matchMetavariable(patternNode, targetNode, ctx);
     }
@@ -406,7 +402,7 @@ function checkSingleConstraint(
  * @param bindings - Map of captured metavariable bindings.
  * @returns True if all constraints are satisfied.
  */
-export function evaluateConstraints(
+function evaluateConstraints(
     where: Readonly<Record<string, MetavariableConstraint>> | undefined,
     bindings: Map<string, MetavariableBinding>,
 ): boolean {
@@ -433,10 +429,7 @@ export function evaluateConstraints(
  * @param bindings - Map of captured metavariable bindings.
  * @returns Fully substituted replacement string.
  */
-export function synthesizeRewrite(
-    template: string,
-    bindings: Map<string, MetavariableBinding>,
-): string {
+function synthesizeRewrite(template: string, bindings: Map<string, MetavariableBinding>): string {
     return template.replace(/\$([A-Za-z0-9_]+)/g, (fullMatch) => {
         const binding = bindings.get(fullMatch);
         return binding !== undefined ? binding.value : fullMatch;
@@ -482,7 +475,7 @@ function createStructuralMatch(
  * @param maxReplacements - Cap on number of matches collected.
  * @returns Array of discovered structural matches.
  */
-export function findMatches(
+function findMatches(
     rootNode: ts.Node,
     targetSourceFile: ts.SourceFile,
     rules: readonly CompiledPatternRule[],

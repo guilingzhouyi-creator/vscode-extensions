@@ -28,19 +28,66 @@ use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree}
 use fg_storage::LooseOdb;
 use fractal_git::constants::cli::CliTag;
 
-use super::checkout::{
-    assert_worktree_cleanliness, materialize_files, remove_stale_files, update_dirc_index,
-    update_references,
-};
+use super::checkout::{assert_worktree_cleanliness, materialize_files, remove_stale_files};
+use super::checkout_refs::build_checkout_patch;
 use super::cherry_pick_state::{
     format_conflict_target_label, handle_transplant_abort, persist_conflicted_transplant_state,
     try_text_auto_merge_conflict,
 };
 use super::commit_walk::{parse_commit_record, CommitRecord};
-use super::common::{fail_io, print_json, reject, CliContext};
-use super::operation::{record_head_operation, HeadOperationSpec};
+use super::common::{extract_token_arg, fail_io, print_json, reject, CliContext};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+};
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
+use super::workflow_state::assert_native_container_or_reject;
+
+fn assert_cherry_pick_branch_allowed(
+    view: &RepoView,
+    effective_branch: Option<&str>,
+    op: &str,
+    args: &[String],
+) {
+    let floor = fg_gate::BranchGovernanceFloor::resolve(view.git_dir());
+    if let Err(err) = fg_gate::BranchGuard::assert_vault_healthy(&floor) {
+        reject(CliTag::AUTHORITY_BREACH, err.to_string());
+    }
+    let Some(branch_name) = effective_branch else {
+        return;
+    };
+    let full_ref = if branch_name.starts_with("refs/") {
+        branch_name.to_string()
+    } else {
+        format!("refs/heads/{branch_name}")
+    };
+    let human_authorized =
+        fg_gate::authority::verify_human_authority(view.git_dir(), extract_token_arg(args)).is_ok();
+    if let Err(err) =
+        fg_gate::BranchGuard::check_ref_mutation(&floor, &full_ref, false, human_authorized)
+    {
+        reject(CliTag::AUTHORITY_BREACH, err.to_string());
+    }
+    if floor.tier == fg_core::models::BranchEnforcementTier::Strict && !human_authorized {
+        let parsed = match fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec) {
+            Ok(parsed) => parsed,
+            Err(err) => reject(CliTag::AUTHORITY_BREACH, err.to_string()),
+        };
+        let actor = fg_gate::ActorIdentity::agent(fg_gate::AgentPushContext {
+            agent_uid: format!("taxis-{op}"),
+            cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+            role: "worker".into(),
+            is_force_push: false,
+        });
+        if let Err(err) = fg_gate::PreReceiveGuard::assert_actor_authorized(
+            &parsed,
+            &actor,
+            &fractal_git::TaxisPolicy::rust_strict(),
+        ) {
+            reject(CliTag::AUTHORITY_BREACH, err.to_string());
+        }
+    }
+}
 
 /// Direction and reporting parameters for a single-commit delta transplant (`cherry-pick` or `revert`).
 pub(crate) struct DeltaTransplantSpec {
@@ -68,6 +115,18 @@ pub fn handle_cherry_pick(ctx: &CliContext) {
     );
 }
 
+/// Dispatches the `revert` command (inverse delta transplant).
+pub fn handle_revert(ctx: &CliContext) {
+    execute_commit_delta_transplant(
+        ctx,
+        &DeltaTransplantSpec {
+            operation: "revert",
+            json_commit_key: "reverted_commit",
+            invert_delta: true,
+        },
+    );
+}
+
 /// Executes a commit delta transplant (`cherry-pick` when `invert_delta == false`, `revert` when `true`).
 pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTransplantSpec) {
     let op = spec.operation;
@@ -81,6 +140,7 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
 
     let target_rev = &ctx.args[0];
     let view = RepoView::open_or_exit(ctx);
+    assert_native_container_or_reject(view.git_dir(), op);
     assert_worktree_cleanliness(&view, false);
 
     let (target_oid, target_record, parent_oid) = resolve_transplant_target(&view, target_rev, op);
@@ -93,6 +153,7 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
         .ok()
         .flatten()
         .map(|(branch_name, _)| branch_name);
+    assert_cherry_pick_branch_allowed(&view, effective_branch.as_deref(), op, &ctx.args);
 
     let (base_commit, theirs_commit) = if spec.invert_delta {
         (target_oid, parent_oid)
@@ -105,6 +166,34 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
         ours_files: flatten_commit_tree(&view, &ours_commit).unwrap_or_default(),
         theirs_files: flatten_commit_tree(&view, &theirs_commit).unwrap_or_default(),
     };
+    let touched_paths: Vec<&str> = trees
+        .theirs_files
+        .iter()
+        .filter_map(|(path, entry)| {
+            let same_as_base = trees
+                .base_files
+                .get(path)
+                .is_some_and(|base| base.oid == entry.oid && base.mode == entry.mode);
+            (!same_as_base).then_some(path.as_str())
+        })
+        .chain(
+            trees
+                .base_files
+                .keys()
+                .filter(|path| !trees.theirs_files.contains_key(*path))
+                .map(String::as_str),
+        )
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &touched_paths);
+    let hook_paths: Vec<String> = touched_paths.iter().copied().map(str::to_owned).collect();
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreRebase,
+        effective_branch.as_deref().unwrap_or("HEAD"),
+        &hook_paths,
+        false,
+    );
 
     let merged_tree =
         reconcile_transplant_trees(&view, &trees, ours_commit, &target_record, spec, ctx);
@@ -119,22 +208,28 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
 
     remove_stale_files(view.work_root(), &trees.ours_files, &new_files);
     let index_entries = materialize_files(&view, &new_files);
-    update_dirc_index(view.git_dir(), &index_entries);
-    update_references(
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
         view.git_dir(),
-        view.work_root(),
         new_commit_oid,
         effective_branch.as_deref(),
+        Some(&index_entries),
+        &mut compat_cell,
     );
-
-    record_head_operation(HeadOperationSpec {
-        git_dir: view.git_dir(),
-        head_oid: new_commit_oid,
-        branch_or_ref: effective_branch.as_deref(),
-        actor: "operator",
-        command: op,
-        description: format!("{op}: {target_rev}"),
-    });
+    let desc = format!("{op}: {target_rev}");
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        let outcome = apply_checkout_in_txn(txn, &checkout_patch)
+            .and_then(|()| record_op_in_txn(txn, new_commit_oid, "operator", op, desc).map(|_| ()));
+        Ok(match outcome {
+            Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+            Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io(format!("finalize {op}"), err);
+    }
+    if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+        fail_io(format!("sync linked {op} state"), err);
+    }
 
     if ctx.json_mode {
         let mut payload = serde_json::Map::new();
@@ -258,10 +353,7 @@ fn stage_and_persist_transplant_tree(
             .map(|e| e.mode)
             .unwrap_or(FileMode::RegularFile);
         if let Err(stage_err) = in_mem_index.stage_oid(path, mode, *oid) {
-            reject(
-                CliTag::ERROR,
-                format!("stage merged file '{path}': {stage_err}"),
-            );
+            reject_stage_merged_err(path, &stage_err);
         }
         new_files.insert(path.clone(), TreeEntry { mode, oid: *oid });
     }
@@ -270,6 +362,14 @@ fn stage_and_persist_transplant_tree(
     let merged_root_tree = persist_index_tree(&in_mem_index, &odb)
         .unwrap_or_else(|err| fail_io("persist merged tree", err));
     (new_files, merged_root_tree)
+}
+
+#[cold]
+fn reject_stage_merged_err(path: &str, stage_err: &dyn std::fmt::Display) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("stage merged file '{path}': {stage_err}"),
+    );
 }
 
 /// Crafts and persists the new commit object for a transplant operation, running git hooks.
@@ -306,9 +406,7 @@ fn create_transplant_commit(
         (orig_author, target_record.message.clone())
     };
 
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    let commit_message =
-        super::git_hooks::run_prepare_chain(&hook_runner, view.git_dir(), &raw_message, "message");
+    let commit_message = raw_message;
 
     // Cherry-pick copies a message that already satisfied a gate, so it faces the light contract;
     // revert synthesizes a notice, which faces the marker check only. Re-validating inherited text
@@ -318,19 +416,23 @@ fn create_transplant_commit(
     } else {
         fg_gate::commit_guard::rewrite::MessageOrigin::Inherited
     };
-    let rewrite_floor = fg_gate::PolicyFloor::resolve(view.git_dir());
-    let rewrite_policy = fg_gate::policy_floor::preset_for_tier(rewrite_floor.tier);
-    if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
-        &rewrite_policy,
-        &rewrite_floor,
-        &commit_message,
-        rewrite_origin,
-        None,
-    ) {
-        reject(
-            CliTag::COMMIT_GOVERNANCE_FAIL,
-            format!("{} message rejected: {guard_error}", spec.operation),
-        );
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(view.git_dir())
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if !is_normal_mode {
+        let rewrite_floor = fg_gate::PolicyFloor::resolve(view.git_dir());
+        let rewrite_policy = fg_gate::policy_floor::preset_for_tier(rewrite_floor.tier);
+        if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
+            &rewrite_policy,
+            &rewrite_floor,
+            &commit_message,
+            rewrite_origin,
+            None,
+        ) {
+            reject(
+                CliTag::COMMIT_GOVERNANCE_FAIL,
+                format!("{} message rejected: {guard_error}", spec.operation),
+            );
+        }
     }
     // Origin decides how much of the contract applies, so it is the single most useful field when
     // asking why a rewrite was accepted: inherited text is exempt from the authoring vocabulary,
@@ -353,6 +455,5 @@ fn create_transplant_commit(
     let odb = LooseOdb::new(view.git_dir());
     let new_commit_oid = persist_commit_object(&new_commit, &odb)
         .unwrap_or_else(|err| fail_io("persist transplant commit", err));
-    super::git_hooks::run_post_hook(&hook_runner, "post-commit", &[]);
     (new_commit_oid, first_line)
 }

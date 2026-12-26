@@ -27,6 +27,12 @@ use fractal_git::TelemetryCommitNode;
 
 use super::repo_view::RepoView;
 
+#[path = "commit_walk_ancestry.rs"]
+mod commit_walk_ancestry;
+
+pub(crate) use commit_walk_ancestry::{fileset_may_match_bloom, open_commit_graph};
+pub use commit_walk_ancestry::{find_best_common_ancestors, is_ancestor_commit};
+
 /// Suffix that marks an autonomous agent mailbox rather than a human identity.
 const AGENT_MAILBOX_SUFFIX: &str = ".praxis.local";
 
@@ -168,7 +174,7 @@ pub fn parse_commit_record(oid: Oid, payload: &[u8]) -> FractalResult<CommitReco
         offset_minutes: 0,
     };
     let mut committer = author.clone();
-    let mut encoding: Option<String> = None;
+    let mut encoding: Option<&str> = None;
     let mut body_start = payload.len();
     let mut cursor = 0usize;
 
@@ -203,7 +209,7 @@ pub fn parse_commit_record(oid: Oid, payload: &[u8]) -> FractalResult<CommitReco
         } else if let Some(value) = line.strip_prefix("committer ") {
             committer = parse_signature(value);
         } else if let Some(value) = line.strip_prefix("encoding ") {
-            encoding = Some(value.trim().to_string());
+            encoding = Some(value.trim());
         }
         cursor = next;
     }
@@ -211,7 +217,7 @@ pub fn parse_commit_record(oid: Oid, payload: &[u8]) -> FractalResult<CommitReco
     let tree = tree.ok_or_else(|| {
         FractalError::ObjectCodec(format!("commit {} has no 'tree' header", oid.to_hex()))
     })?;
-    let message = decode_commit_message(&payload[body_start..], encoding.as_deref())?;
+    let message = decode_commit_message(&payload[body_start..], encoding)?;
     Ok(CommitRecord {
         oid,
         tree,
@@ -300,12 +306,7 @@ pub fn build_ccd_index(view: &RepoView, tips: &[Oid]) -> FractalResult<CcdIndex>
     // Parents discovered through the object store also need to be walked, which the loop above
     // already did. A graph entry never introduces a parent the loop has not queued, because the
     // graph is read only to short-circuit commits that are already reachable from the tips.
-    let mut owned: std::collections::HashMap<Oid, (Vec<Oid>, u64)> =
-        std::collections::HashMap::with_capacity(table.len());
-    for (oid, value) in table {
-        owned.insert(oid, value);
-    }
-    CcdIndex::from_table(&owned, tips)
+    CcdIndex::from_table(&table, tips)
 }
 
 /// Fills `table` from `objects/info/commit-graph` when that file exists and parses.
@@ -314,16 +315,7 @@ pub fn build_ccd_index(view: &RepoView, tips: &[Oid]) -> FractalResult<CcdIndex>
 /// rejected wholesale rather than trusted entry by entry, because a graph that lost its tail would
 /// otherwise present later commits as roots and detach their history.
 fn prime_from_commit_graph(view: &RepoView, tips: &[Oid], table: &mut FastOidMap<(Vec<Oid>, u64)>) {
-    let graph_path = view.git_dir().join("objects/info/commit-graph");
-    if !graph_path.is_file() {
-        return;
-    }
-    let Ok(reader) = fg_storage::CommitGraphReader::open(&graph_path) else {
-        fg_core::diag_debug!(
-            "commit_walk",
-            "commit-graph at {} is unreadable; falling back to the object store",
-            graph_path.display()
-        );
+    let Some(reader) = open_commit_graph(view) else {
         return;
     };
 
@@ -332,14 +324,14 @@ fn prime_from_commit_graph(view: &RepoView, tips: &[Oid], table: &mut FastOidMap
         if table.contains_key(&oid) {
             continue;
         }
-        let Some(entry) = reader
+        let Some(meta) = reader
             .find_position(&oid)
-            .and_then(|position| reader.get_entry(position))
+            .and_then(|position| reader.get_meta(position))
         else {
             continue;
         };
-        pending.extend(entry.parent_oids.iter().copied());
-        table.insert(oid, (entry.parent_oids, entry.timestamp_sec));
+        pending.extend(meta.parents.as_slice().iter().copied());
+        table.insert(oid, (meta.parents.into_vec(), meta.timestamp_sec));
     }
     fg_core::diag_trace!(
         "commit_walk",

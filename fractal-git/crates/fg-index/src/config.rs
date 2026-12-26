@@ -141,6 +141,11 @@ pub struct ConfigEntry {
 }
 
 impl ConfigEntry {
+    /// Builds a configuration entry from a validated key and optional value.
+    pub fn new(key: ConfigKey, value: Option<String>) -> Self {
+        Self { key, value }
+    }
+
     /// Returns the key addressed by this entry.
     pub fn key(&self) -> &ConfigKey {
         &self.key
@@ -208,6 +213,7 @@ pub struct RepoConfig {
     trust_executable_bit: bool,
     auto_crlf: AutoCrlf,
     conflict_mode: ConflictPresentationMode,
+    allow_lww: bool,
 }
 
 impl Default for RepoConfig {
@@ -216,6 +222,7 @@ impl Default for RepoConfig {
             trust_executable_bit: true,
             auto_crlf: AutoCrlf::False,
             conflict_mode: ConflictPresentationMode::AgentAlgebraic,
+            allow_lww: false,
         }
     }
 }
@@ -228,6 +235,11 @@ impl RepoConfig {
     /// user's ~/.gitconfig sets core.autocrlf = true.
     pub fn load(git_dir: &Path) -> Self {
         Self::load_with_layers(git_dir, &config_layers(git_dir))
+    }
+
+    /// Reads Git's system and user configuration layers while omitting `<git_dir>/config`.
+    pub fn load_global_only(git_dir: &Path) -> Self {
+        Self::load_with_layers(git_dir, &global_config_layers())
     }
 
     /// Loads the listed files in order, expanding include.path in place.
@@ -250,7 +262,7 @@ impl RepoConfig {
     }
 
     /// Applies one entry; a later occurrence overrides an earlier one exactly as Git does.
-    fn apply_entry(&mut self, key: &ConfigKey, value: Option<&str>) {
+    pub fn apply_entry(&mut self, key: &ConfigKey, value: Option<&str>) {
         match (key.section(), key.subsection(), key.name()) {
             ("core", None, "filemode") => {
                 self.trust_executable_bit = parse_bool(value).unwrap_or(true);
@@ -277,6 +289,9 @@ impl RepoConfig {
                     }
                 }
             }
+            ("merge", None, "allowlww") => {
+                self.allow_lww = parse_bool(value).unwrap_or(false);
+            }
             _ => {}
         }
     }
@@ -295,15 +310,26 @@ impl RepoConfig {
     pub fn conflict_mode(&self) -> ConflictPresentationMode {
         self.conflict_mode
     }
+
+    /// Returns merge.allowlww, controlling policy-gated `.taxis-lww` auto-resolution.
+    pub const fn allow_lww(&self) -> bool {
+        self.allow_lww
+    }
 }
 
 /// Maximum include.path nesting this layer follows before ignoring further files.
 const MAX_INCLUDE_DEPTH: usize = 10;
 
-/// Files Git consults before the repository config, in ascending precedence.
-fn config_layers(git_dir: &Path) -> Vec<PathBuf> {
+/// System and user layers before the repository-local config file.
+fn global_config_layers() -> Vec<PathBuf> {
     let mut layers = system_config_paths();
     layers.extend(user_config_paths());
+    layers
+}
+
+/// Files Git consults before the repository config, in ascending precedence.
+fn config_layers(git_dir: &Path) -> Vec<PathBuf> {
+    let mut layers = global_config_layers();
     layers.push(git_dir.join("config"));
     layers
 }
@@ -444,10 +470,10 @@ fn included_path(
 fn include_condition(condition: &str, from: &Path, git_dir: &Path) -> bool {
     match condition.split_once(':') {
         Some((kind, pattern)) if kind.eq_ignore_ascii_case("gitdir") => {
-            gitdir_matches(pattern, from, git_dir, false)
+            gitdir_matches(pattern, (from, git_dir), false)
         }
         Some((kind, pattern)) if kind.eq_ignore_ascii_case("gitdir/i") => {
-            gitdir_matches(pattern, from, git_dir, true)
+            gitdir_matches(pattern, (from, git_dir), true)
         }
         _ => false,
     }
@@ -468,7 +494,8 @@ fn resolve_include(value: &str, from: &Path) -> Option<PathBuf> {
 }
 
 /// Matches a gitdir includeIf pattern against the repository's Git directory.
-fn gitdir_matches(pattern: &str, from: &Path, git_dir: &Path, ignore_case: bool) -> bool {
+fn gitdir_matches(pattern: &str, dirs: (&Path, &Path), ignore_case: bool) -> bool {
+    let (from, git_dir) = dirs;
     let pattern = expand_home(pattern.trim());
     let pattern_path = if let Some(relative) = pattern.strip_prefix("./") {
         from.parent().unwrap_or(Path::new(".")).join(relative)
@@ -532,7 +559,8 @@ fn normalize_glob_text(path: &Path) -> String {
 }
 
 /// Advances reachability states for one glob token with zero transient `Vec<bool>` allocation.
-fn step_glob_token(pattern_char: char, text_chars: &[char], reachable: &[bool], next: &mut [bool]) {
+fn step_glob_token(pattern_char: char, text_chars: &[char], state: (&[bool], &mut [bool])) {
+    let (reachable, next) = state;
     let length = text_chars.len();
     match pattern_char {
         '*' => {
@@ -588,7 +616,7 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
                 index += 1;
             }
         } else {
-            step_glob_token(pattern_char, &text_chars, &reachable, &mut next);
+            step_glob_token(pattern_char, &text_chars, (&reachable, &mut next));
             index += 1;
         }
         std::mem::swap(&mut reachable, &mut next);
@@ -846,7 +874,8 @@ mod tests {
             "plain", "a b", " a ", "a#b", "a;b", "a\"b", "a\\b", "a\nb", "a\tb", "",
         ];
         for sample in samples {
-            let rendered = render_entry("", &ConfigKey::parse("core.k").expect("key"), sample, "");
+            let rendered =
+                render_entry(&ConfigKey::parse("core.k").expect("key"), sample, ("", ""));
             let document = format!("[core]\n\t{}\n", rendered.trim());
             let file = parse_file(&document);
             let entries = collect_entries(&file);
@@ -1034,5 +1063,40 @@ mod tests {
         assert_eq!(matched.auto_crlf(), AutoCrlf::True);
         let unmatched = RepoConfig::load_with_layers(&root.join("other/.git"), &[local]);
         assert_eq!(unmatched.auto_crlf(), AutoCrlf::False);
+    }
+
+    #[test]
+    fn load_global_only_omits_repo_local_config() {
+        let root = scratch_root("global_only");
+        let global_cfg = root.join("global.cfg");
+        let git_dir = root.join("repo/.git");
+        std::fs::create_dir_all(&git_dir).expect("mkdir git_dir");
+        write_fixture(&global_cfg, "[core]\n\tautocrlf = true\n");
+        write_fixture(
+            &git_dir.join("config"),
+            "[core]\n\tautocrlf = input\n\tfilemode = false\n",
+        );
+
+        let prev_nosys = std::env::var_os("GIT_CONFIG_NOSYSTEM");
+        let prev_global = std::env::var_os("GIT_CONFIG_GLOBAL");
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::set_var("GIT_CONFIG_GLOBAL", &global_cfg);
+
+        let global_only = RepoConfig::load_global_only(&git_dir);
+        let full = RepoConfig::load(&git_dir);
+
+        match prev_nosys {
+            Some(v) => std::env::set_var("GIT_CONFIG_NOSYSTEM", v),
+            None => std::env::remove_var("GIT_CONFIG_NOSYSTEM"),
+        }
+        match prev_global {
+            Some(v) => std::env::set_var("GIT_CONFIG_GLOBAL", v),
+            None => std::env::remove_var("GIT_CONFIG_GLOBAL"),
+        }
+
+        assert_eq!(global_only.auto_crlf(), AutoCrlf::True);
+        assert!(global_only.trust_executable_bit());
+        assert_eq!(full.auto_crlf(), AutoCrlf::Input);
+        assert!(!full.trust_executable_bit());
     }
 }

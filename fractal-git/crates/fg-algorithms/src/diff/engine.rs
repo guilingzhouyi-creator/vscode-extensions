@@ -14,18 +14,21 @@
 //!
 //! Domain Governance Rules: FGT-ALG-001 (diff engine), FGT-COR-001, FGT-PRF-001.
 
+use fg_core::simd::scan_text_stats_simd;
 use imara_diff::{Algorithm, Diff, InternedInput};
 
 use crate::diff::bit_parallel::{bit_parallel_diff, BIT_PARALLEL_MAX_LINES};
+use crate::diff::bit_parallel_wide::{bit_parallel_wide_diff, BIT_PARALLEL_WIDE_MAX_LINES};
 use crate::diff::compact::{Compaction, Side};
+use crate::diff::line_table::common_line_edges;
 use crate::diff::patch::{split_lines, trim_common_tail, PatchGenerator, UnifiedPatchRef};
 use crate::diff::xdiff::mark_changed;
-use crate::diff::xdiff_prepare::{prepare, PreparedSide};
+use crate::diff::xdiff_prepare::{prepare_lines, PreparedSide};
 
 /// Strategy to select the diff algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffAlgorithm {
-    /// Adaptive routing based on input size (`<= 64` lines Bit-Parallel, Histogram otherwise).
+    /// Adaptive routing (`<= 64` 64-bit Bit-Parallel, `65..=256` 256-bit Bit-Parallel, Histogram otherwise).
     #[default]
     Auto,
     /// Fast 64-bit register-level bit-parallel Myers (requires `<= 64` lines).
@@ -38,18 +41,16 @@ pub enum DiffAlgorithm {
 
 /// Runs record classification, line alignment, and Git indent-heuristic compaction over pre-split lines.
 fn run_compacted_alignment<F>(
-    old_text: &str,
-    new_text: &str,
-    old_lines: &[&str],
-    new_lines: &[&str],
+    old_side: (&[&str], bool),
+    new_side: (&[&str], bool),
     align_fn: F,
 ) -> (Vec<bool>, Vec<bool>)
 where
     F: FnOnce(&PreparedSide, &PreparedSide) -> (Vec<bool>, Vec<bool>),
 {
-    let old_records: Vec<&[u8]> = old_text.split_inclusive('\n').map(str::as_bytes).collect();
-    let new_records: Vec<&[u8]> = new_text.split_inclusive('\n').map(str::as_bytes).collect();
-    let (prepared_old, prepared_new) = prepare(&old_records, &new_records);
+    let (old_lines, _) = old_side;
+    let (new_lines, _) = new_side;
+    let (prepared_old, prepared_new) = prepare_lines(old_side, new_side);
     let (mut old_changed, mut new_changed) = align_fn(&prepared_old, &prepared_new);
     Compaction::new(
         Side {
@@ -75,7 +76,43 @@ pub fn compute_xdiff_change_flags(
     if old_text == new_text {
         return (vec![false; old_lines.len()], vec![false; new_lines.len()]);
     }
-    run_compacted_alignment(old_text, new_text, old_lines, new_lines, mark_changed)
+    run_compacted_alignment(
+        (old_lines, old_text.ends_with('\n')),
+        (new_lines, new_text.ends_with('\n')),
+        mark_changed,
+    )
+}
+
+/// Counts `split_inclusive('\n')` records in `text` using SIMD line-feed scanning.
+#[inline]
+fn count_lines_simd(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let bytes = text.as_bytes();
+    scan_text_stats_simd(bytes, false).lf as usize + usize::from(bytes[bytes.len() - 1] != b'\n')
+}
+
+/// Expands trimmed core change flags back into full-file vectors padded with `false` edges.
+fn expand_core_flags(
+    edges: (usize, usize),
+    core_flags: (Vec<bool>, Vec<bool>),
+) -> (Vec<bool>, Vec<bool>) {
+    let (prefix_lines, suffix_lines) = edges;
+    let (old_core_flags, new_core_flags) = core_flags;
+    if prefix_lines == 0 && suffix_lines == 0 {
+        return (old_core_flags, new_core_flags);
+    }
+    let mut old_full = Vec::with_capacity(prefix_lines + old_core_flags.len() + suffix_lines);
+    old_full.resize(prefix_lines, false);
+    old_full.extend_from_slice(&old_core_flags);
+    old_full.resize(old_full.len() + suffix_lines, false);
+
+    let mut new_full = Vec::with_capacity(prefix_lines + new_core_flags.len() + suffix_lines);
+    new_full.resize(prefix_lines, false);
+    new_full.extend_from_slice(&new_core_flags);
+    new_full.resize(new_full.len() + suffix_lines, false);
+    (old_full, new_full)
 }
 
 /// Diff engine facade providing unified text comparison.
@@ -100,12 +137,47 @@ impl DiffEngine {
     /// Computes the change masks `(old_changed, new_changed)` for two texts.
     pub fn compute_change_flags(&self, old_text: &str, new_text: &str) -> (Vec<bool>, Vec<bool>) {
         if old_text == new_text {
-            let line_count = old_text.split_inclusive('\n').count();
+            let line_count = count_lines_simd(old_text);
             return (vec![false; line_count], vec![false; line_count]);
         }
-        let old_lines = split_lines(old_text);
-        let new_lines = split_lines(new_text);
-        self.compute_change_flags_with_lines(old_text, new_text, &old_lines, &new_lines)
+
+        let (prefix_bytes, suffix_bytes) =
+            common_line_edges(old_text.as_bytes(), new_text.as_bytes());
+        let old_core_end = old_text.len() - suffix_bytes;
+        let new_core_end = new_text.len() - suffix_bytes;
+        let old_core = old_text.get(prefix_bytes..old_core_end).unwrap_or(old_text);
+        let new_core = new_text.get(prefix_bytes..new_core_end).unwrap_or(new_text);
+
+        let prefix_lines = if prefix_bytes == 0 {
+            0
+        } else {
+            scan_text_stats_simd(&old_text.as_bytes()[..prefix_bytes], false).lf as usize
+        };
+        let suffix_lines = if suffix_bytes == 0 {
+            0
+        } else {
+            count_lines_simd(&old_text[old_core_end..])
+        };
+
+        let core_flags = if old_core.is_empty() || new_core.is_empty() {
+            (
+                vec![true; count_lines_simd(old_core)],
+                vec![true; count_lines_simd(new_core)],
+            )
+        } else {
+            let use_histogram = matches!(self.algorithm, DiffAlgorithm::Histogram)
+                || (matches!(self.algorithm, DiffAlgorithm::Auto)
+                    && (count_lines_simd(old_core) > BIT_PARALLEL_WIDE_MAX_LINES
+                        || count_lines_simd(new_core) > BIT_PARALLEL_WIDE_MAX_LINES));
+            if use_histogram {
+                self.compute_imara_flags(old_core, new_core, Algorithm::Histogram)
+            } else {
+                let old_lines = split_lines(old_core);
+                let new_lines = split_lines(new_core);
+                self.compute_core_flags_with_lines((old_core, &old_lines), (new_core, &new_lines))
+            }
+        };
+        expand_core_flags((prefix_lines, suffix_lines), core_flags)
     }
 
     /// Computes change masks reusing caller-provided `old_lines` and `new_lines` slices (`FGT-PRF-001`).
@@ -120,20 +192,75 @@ impl DiffEngine {
             return (vec![false; old_lines.len()], vec![false; new_lines.len()]);
         }
 
-        let fits_bit_parallel =
-            old_lines.len() <= BIT_PARALLEL_MAX_LINES && new_lines.len() <= BIT_PARALLEL_MAX_LINES;
-        let selected_algorithm = match self.algorithm {
-            DiffAlgorithm::Auto if fits_bit_parallel => DiffAlgorithm::BitParallel,
-            DiffAlgorithm::Auto => DiffAlgorithm::Histogram,
-            other => other,
+        let (prefix_bytes, suffix_bytes) =
+            common_line_edges(old_text.as_bytes(), new_text.as_bytes());
+        let old_core_end = old_text.len() - suffix_bytes;
+        let new_core_end = new_text.len() - suffix_bytes;
+        let prefix_lines = if prefix_bytes == 0 {
+            0
+        } else {
+            scan_text_stats_simd(&old_text.as_bytes()[..prefix_bytes], false).lf as usize
+        };
+        let suffix_lines = if suffix_bytes == 0 {
+            0
+        } else {
+            count_lines_simd(&old_text[old_core_end..])
         };
 
-        match selected_algorithm {
-            DiffAlgorithm::BitParallel if fits_bit_parallel => {
-                run_compacted_alignment(old_text, new_text, old_lines, new_lines, |old_p, new_p| {
-                    bit_parallel_diff(&old_p.classes, &new_p.classes)
-                })
-            }
+        if prefix_lines + suffix_lines <= old_lines.len().min(new_lines.len())
+            && (prefix_bytes > 0 || suffix_bytes > 0)
+        {
+            let old_core = old_text.get(prefix_bytes..old_core_end).unwrap_or(old_text);
+            let new_core = new_text.get(prefix_bytes..new_core_end).unwrap_or(new_text);
+            let old_core_lines = &old_lines[prefix_lines..old_lines.len() - suffix_lines];
+            let new_core_lines = &new_lines[prefix_lines..new_lines.len() - suffix_lines];
+            let core_flags = if old_core_lines.is_empty() || new_core_lines.is_empty() {
+                (
+                    vec![true; old_core_lines.len()],
+                    vec![true; new_core_lines.len()],
+                )
+            } else {
+                self.compute_core_flags_with_lines(
+                    (old_core, old_core_lines),
+                    (new_core, new_core_lines),
+                )
+            };
+            return expand_core_flags((prefix_lines, suffix_lines), core_flags);
+        }
+
+        self.compute_core_flags_with_lines((old_text, old_lines), (new_text, new_lines))
+    }
+
+    fn compute_core_flags_with_lines(
+        &self,
+        old_side: (&str, &[&str]),
+        new_side: (&str, &[&str]),
+    ) -> (Vec<bool>, Vec<bool>) {
+        let (old_text, old_lines) = old_side;
+        let (new_text, new_lines) = new_side;
+        let fits_bit_parallel =
+            old_lines.len() <= BIT_PARALLEL_MAX_LINES && new_lines.len() <= BIT_PARALLEL_MAX_LINES;
+        let fits_bit_parallel_wide = old_lines.len() <= BIT_PARALLEL_WIDE_MAX_LINES
+            && new_lines.len() <= BIT_PARALLEL_WIDE_MAX_LINES;
+        let old_ends_nl = old_text.ends_with('\n');
+        let new_ends_nl = new_text.ends_with('\n');
+
+        match self.algorithm {
+            DiffAlgorithm::Auto if fits_bit_parallel => run_compacted_alignment(
+                (old_lines, old_ends_nl),
+                (new_lines, new_ends_nl),
+                |old_p, new_p| bit_parallel_diff(&old_p.classes, &new_p.classes),
+            ),
+            DiffAlgorithm::Auto if fits_bit_parallel_wide => run_compacted_alignment(
+                (old_lines, old_ends_nl),
+                (new_lines, new_ends_nl),
+                |old_p, new_p| bit_parallel_wide_diff(&old_p.classes, &new_p.classes),
+            ),
+            DiffAlgorithm::BitParallel if fits_bit_parallel => run_compacted_alignment(
+                (old_lines, old_ends_nl),
+                (new_lines, new_ends_nl),
+                |old_p, new_p| bit_parallel_diff(&old_p.classes, &new_p.classes),
+            ),
             DiffAlgorithm::BitParallel | DiffAlgorithm::Histogram | DiffAlgorithm::Auto => {
                 self.compute_imara_flags(old_text, new_text, Algorithm::Histogram)
             }
@@ -270,5 +397,25 @@ fn display() {
         let same = "line1\nline2\n";
         let patch_same = engine.generate_patch("same.txt", same, same, 3);
         assert!(patch_same.hunks.is_empty());
+    }
+
+    #[test]
+    fn test_diff_engine_auto_routes_wide_bit_parallel_65_to_256_lines() {
+        let old_vec: Vec<String> = (0..180)
+            .map(|idx| format!("let v_{idx} = {idx};"))
+            .collect();
+        let mut new_vec = old_vec.clone();
+        new_vec[12] = "let v_12 = 9999;".to_string();
+        new_vec.insert(120, "let inserted_mid = 777;".to_string());
+        let old_text = format!("{}\n", old_vec.join("\n"));
+        let new_text = format!("{}\n", new_vec.join("\n"));
+
+        let auto_flags = DiffEngine::new().compute_change_flags(&old_text, &new_text);
+        let myers_flags = DiffEngine::with_algorithm(DiffAlgorithm::Myers)
+            .compute_change_flags(&old_text, &new_text);
+        assert_eq!(auto_flags, myers_flags);
+        assert!(auto_flags.0[12]);
+        assert!(auto_flags.1[12]);
+        assert!(auto_flags.1[120]);
     }
 }

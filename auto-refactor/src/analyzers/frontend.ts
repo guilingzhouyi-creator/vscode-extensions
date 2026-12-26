@@ -22,7 +22,7 @@ import type { Analyzer, AnalyzerContext, Issue, Severity } from '../core/types';
 import { SEVERITY_INFO, SEVERITY_WARNING } from '../core/types';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import { ExposureMessages } from '../core/messages/exposure';
-import { isToolOrTestScript } from '../core/governance/pathScope';
+import { isToolOrTestScript } from '../core/governance/path-scope';
 import { REGEX } from '../core/constants';
 import { calculateBraceDelta } from '../core/ast/block-scope-utils';
 
@@ -167,7 +167,11 @@ function makeFrontendIssue(context: FrontendIssueContext): Issue {
 /**
  * Checks for accessibility and semantic HTML violations (UI-ENG-001).
  */
-function auditAccessibilityAndSemantics(file: string, rawLines: string[], issues: Issue[]): void {
+function auditAccessibilityAndSemantics(
+    file: string,
+    rawLines: readonly string[],
+    issues: Issue[],
+): void {
     for (let i = 0; i < rawLines.length; i++) {
         const line = rawLines[i];
         if (REGEX.SYNTAX.JSX_IMG_WITHOUT_ALT.test(line)) {
@@ -206,7 +210,11 @@ function auditAccessibilityAndSemantics(file: string, rawLines: string[], issues
 /**
  * Audits CSS and DOM nesting depth for reflow performance (UI-ENG-002).
  */
-function auditDomDepthAndAnimationReflow(file: string, rawLines: string[], issues: Issue[]): void {
+function auditDomDepthAndAnimationReflow(
+    file: string,
+    rawLines: readonly string[],
+    issues: Issue[],
+): void {
     let currentDepth = 0;
     let maxDepth = 0;
     let maxDepthLine = 1;
@@ -376,7 +384,7 @@ function auditFrontendNaming(file: string, content: string, issues: Issue[]): vo
 /**
  * Evaluates whether any line in the given window satisfies IME composition guard patterns.
  */
-function hasImeGuardInRange(rawLines: string[], start: number, end: number): boolean {
+function hasImeGuardInRange(rawLines: readonly string[], start: number, end: number): boolean {
     for (let index = start; index < end; index++) {
         if (REGEX.SYNTAX.JSX_IME_GUARD.test(rawLines[index])) return true;
     }
@@ -386,7 +394,11 @@ function hasImeGuardInRange(rawLines: string[], start: number, end: number): boo
 /**
  * Audits keyboard Enter handlers for CJK IME composition state guards (UI-ENG-005).
  */
-function auditImeCompositionGuard(file: string, rawLines: string[], issues: Issue[]): void {
+function auditImeCompositionGuard(
+    file: string,
+    rawLines: readonly string[],
+    issues: Issue[],
+): void {
     if (!SCRIPT_EXT_RE.test(file)) return;
 
     for (let i = 0; i < rawLines.length; i++) {
@@ -415,7 +427,7 @@ function auditImeCompositionGuard(file: string, rawLines: string[], issues: Issu
  * Audits dynamic numeric metrics, counters, and timestamps
  * for tabular-nums font locking (UI-ENG-006).
  */
-function auditTabularNumerics(file: string, rawLines: string[], issues: Issue[]): void {
+function auditTabularNumerics(file: string, rawLines: readonly string[], issues: Issue[]): void {
     for (let i = 0; i < rawLines.length; i++) {
         const line = rawLines[i];
         if (!REGEX.SYNTAX.JSX_TIMER_DISPLAY.test(line)) continue;
@@ -449,7 +461,11 @@ function auditTabularNumerics(file: string, rawLines: string[], issues: Issue[])
 /**
  * Audits nested borders on child controls inside bordered containers (UI-ENG-007).
  */
-function auditSingleBorderDiscipline(file: string, rawLines: string[], issues: Issue[]): void {
+function auditSingleBorderDiscipline(
+    file: string,
+    rawLines: readonly string[],
+    issues: Issue[],
+): void {
     for (let i = 0; i < rawLines.length; i++) {
         const line = rawLines[i];
         if (!REGEX.SYNTAX.JSX_CONTAINER_BORDER.test(line)) continue;
@@ -480,7 +496,7 @@ function auditSingleBorderDiscipline(file: string, rawLines: string[], issues: I
  * Scans forward in CSS lines from a top-level @media line
  * to determine if it targets local component selectors.
  */
-function mediaTargetsLocalComponent(rawLines: string[], startIndex: number): boolean {
+function mediaTargetsLocalComponent(rawLines: readonly string[], startIndex: number): boolean {
     let braceCount = calculateBraceDelta(rawLines[startIndex]);
 
     for (let i = startIndex + 1; i < rawLines.length; i++) {
@@ -505,7 +521,7 @@ function mediaTargetsLocalComponent(rawLines: string[], startIndex: number): boo
  * @returns True when the query scopes a local class or id rather than the viewport root.
  */
 function mediaQueryTargetsLocal(
-    rawLines: string[],
+    rawLines: readonly string[],
     index: number,
     globalBraceDepth: number,
 ): boolean {
@@ -524,7 +540,11 @@ function mediaQueryTargetsLocal(
  * A line that merely mentions `@media` in prose or inside a pattern definition does not use a
  * media query, so comment and regex-literal lines are skipped before the query is tested.
  */
-function auditMediaQueryDiscipline(file: string, rawLines: string[], issues: Issue[]): void {
+function auditMediaQueryDiscipline(
+    file: string,
+    rawLines: readonly string[],
+    issues: Issue[],
+): void {
     let globalBraceDepth = 0;
     for (let i = 0; i < rawLines.length; i++) {
         const line = rawLines[i];
@@ -550,7 +570,7 @@ function auditMediaQueryDiscipline(file: string, rawLines: string[], issues: Iss
 /**
  * Checks if an ancestor opening tag within lookback window specifies anti-squash properties.
  */
-function ancestorHasAntiSquash(rawLines: string[], currentIndex: number): boolean {
+function ancestorHasAntiSquash(rawLines: readonly string[], currentIndex: number): boolean {
     const lookbackStart = Math.max(0, currentIndex - ANTI_SQUASH_LOOKBACK_LINES);
     for (let j = currentIndex - 1; j >= lookbackStart; j--) {
         const line = rawLines[j];
@@ -573,7 +593,7 @@ function ancestorHasAntiSquash(rawLines: string[], currentIndex: number): boolea
  * @param rawLines - Raw source lines.
  * @param issues - Accumulator for emitted findings.
  */
-function auditCjkAntiSquash(file: string, rawLines: string[], issues: Issue[]): void {
+function auditCjkAntiSquash(file: string, rawLines: readonly string[], issues: Issue[]): void {
     for (let i = 0; i < rawLines.length; i++) {
         const line = rawLines[i];
         const trimmed = line.trim();
@@ -622,7 +642,11 @@ function auditCjkAntiSquash(file: string, rawLines: string[], issues: Issue[]): 
  * @param rawLines - Raw source lines.
  * @param issues - Accumulator for emitted findings.
  */
-function auditContainerQueryAndAntiSquash(file: string, rawLines: string[], issues: Issue[]): void {
+function auditContainerQueryAndAntiSquash(
+    file: string,
+    rawLines: readonly string[],
+    issues: Issue[],
+): void {
     if (isToolOrTestScript(file)) return;
     auditMediaQueryDiscipline(file, rawLines, issues);
     auditCjkAntiSquash(file, rawLines, issues);
@@ -646,7 +670,7 @@ export class FrontendAnalyzer implements Analyzer {
         }
 
         const issues: Issue[] = [];
-        const rawLines = context.content.split('\n');
+        const rawLines = context.lines ?? context.content.split(/\r?\n/);
 
         if (
             context.content.includes('<') ||

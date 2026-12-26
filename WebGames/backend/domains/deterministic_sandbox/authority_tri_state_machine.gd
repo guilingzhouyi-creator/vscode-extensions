@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/deterministic_sandbox/authority_tri_state_machine.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/deterministic.json | 信号: EventBus 领域广播
-# 职责说明: 单机/预测/权威三态解耦流转、时序攻击与 AP 透支作弊防御； 脱同步阈值/透支阈值/状态与原因文案由 config/deterministic.json、 config/narratives/deterministic.json 驱动（代码零硬编码）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/deterministic.json | 信号: EventBus 领域广播
+# 职责说明: 单机/预测/权威三态解耦流转、时序攻击与 AP 透支作弊防御； 脱同步阈值/透支阈值/状态与原因文案由 config/deterministic.json、
+# config/narratives/deterministic.json 驱动（全配置驱动）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -49,6 +51,7 @@ static var _cached_status_cheat: String = "CHEAT_DETECTED"
 static var _cached_reason_cheat: String = "Action point budget overdraft detected"
 static var _cached_status_valid: String = "VERIFIED_VALID"
 
+## 按配置版本号刷新脱同步与 AP 透支阈值及裁决状态缓存
 static func _ensure_authority_cache() -> void:
 	var config_version: int = GameConfig.config_reload_version()
 	if _authority_cache_version == config_version:

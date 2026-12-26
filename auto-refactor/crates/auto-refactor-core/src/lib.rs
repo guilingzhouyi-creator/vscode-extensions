@@ -5,6 +5,10 @@ use std::collections::HashMap;
 #[path = "tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "tests_operators.rs"]
+mod tests_operators;
+
 #[napi]
 pub const VERSION: &str = "0.4.0-rust-native";
 
@@ -67,57 +71,6 @@ impl From<ops_pattern::PatternMatch> for NativePatternMatch {
     }
 }
 
-#[napi(object)]
-pub struct NativeMaskConfig {
-    pub line_comment: String,
-    pub block_comment_open: Option<String>,
-    pub block_comment_close: Option<String>,
-    pub quote_chars: String,
-    pub multiline_templates: Option<bool>,
-    pub regex_literals: Option<bool>,
-    pub html_comment: Option<bool>,
-}
-
-#[napi(object)]
-pub struct NativeMaskedSource {
-    pub raw: Vec<String>,
-    pub masked: Vec<String>,
-    pub lines: u32,
-    pub non_blank_lines: u32,
-}
-
-impl From<NativeMaskConfig> for ops_mask::MaskConfig {
-    fn from(config: NativeMaskConfig) -> Self {
-        let block_comment = match (config.block_comment_open, config.block_comment_close) {
-            (Some(open_delim), Some(close_delim))
-                if !open_delim.is_empty() && !close_delim.is_empty() =>
-            {
-                Some((open_delim, close_delim))
-            }
-            _ => None,
-        };
-        Self {
-            line_comment: config.line_comment,
-            block_comment,
-            quote_chars: config.quote_chars,
-            multiline_templates: config.multiline_templates.unwrap_or(false),
-            regex_literals: config.regex_literals.unwrap_or(false),
-            html_comment: config.html_comment.unwrap_or(false),
-        }
-    }
-}
-
-impl From<ops_mask::MaskResult> for NativeMaskedSource {
-    fn from(result: ops_mask::MaskResult) -> Self {
-        Self {
-            raw: result.raw,
-            masked: result.masked,
-            lines: result.lines,
-            non_blank_lines: result.non_blank_lines,
-        }
-    }
-}
-
 #[napi]
 pub fn compute_histogram_diff(old_content: String, new_content: String) -> Vec<NativeDiffHunk> {
     ops_diff::run_histogram_diff(&old_content, &new_content)
@@ -146,18 +99,6 @@ pub fn fast_pattern_match(source_text: String, patterns: Vec<String>) -> Vec<Nat
 #[napi(js_name = "hasAnyPattern")]
 pub fn has_any_pattern(source_text: String, patterns: Vec<String>) -> bool {
     ops_pattern::has_any_pattern(&source_text, &patterns)
-}
-
-#[napi]
-pub fn mask_source_code(content: String, config: NativeMaskConfig) -> NativeMaskedSource {
-    let mask_config: ops_mask::MaskConfig = config.into();
-    ops_mask::mask_source_code(&content, &mask_config).into()
-}
-
-#[napi(js_name = "maskSourceCodeCompact")]
-pub fn mask_source_code_compact(content: String, config: NativeMaskConfig) -> String {
-    let mask_config: ops_mask::MaskConfig = config.into();
-    ops_mask::mask_source_code_compact(&content, &mask_config)
 }
 
 #[napi(object)]
@@ -385,6 +326,28 @@ pub fn batch_probe_triggers(content: String, trigger_groups: Vec<Vec<String>>) -
 }
 
 #[napi(object)]
+pub struct NativePreflightSummary {
+    pub lines: u32,
+    pub non_blank_lines: u32,
+    pub trigger_bits: u32,
+}
+
+impl From<ops_pattern::FilePreflightSummary> for NativePreflightSummary {
+    fn from(summary: ops_pattern::FilePreflightSummary) -> Self {
+        Self {
+            lines: summary.lines,
+            non_blank_lines: summary.non_blank_lines,
+            trigger_bits: summary.trigger_bits,
+        }
+    }
+}
+
+#[napi(js_name = "scanBuiltinPreflight")]
+pub fn scan_builtin_preflight(content: String) -> NativePreflightSummary {
+    ops_pattern::scan_builtin_preflight(&content).into()
+}
+
+#[napi(object)]
 pub struct NativeStatisticalMoments {
     pub mean: f64,
     pub variance: f64,
@@ -451,87 +414,6 @@ pub fn compute_warshall_transitive_closure(
 ) -> napi::bindgen_prelude::Uint8Array {
     ops_graph::compute_warshall_transitive_closure(matrix.as_mut(), size as usize);
     matrix
-}
-
-#[napi(js_name = "computeVectorDotProduct")]
-pub fn compute_vector_dot_product(a: Vec<f64>, b: Vec<f64>) -> f64 {
-    ops_vector::dot_product(&a, &b)
-}
-
-#[napi(js_name = "computeVectorCosineSimilarity")]
-pub fn compute_vector_cosine_similarity(a: Vec<f64>, b: Vec<f64>) -> f64 {
-    ops_vector::cosine_similarity(&a, &b)
-}
-
-#[napi(js_name = "computeVectorEuclideanDistance")]
-pub fn compute_vector_euclidean_distance(a: Vec<f64>, b: Vec<f64>) -> f64 {
-    ops_vector::euclidean_distance(&a, &b)
-}
-
-#[napi(object)]
-pub struct NativeScopeInput {
-    pub parent: Option<i32>,
-    pub kind: u8,
-    pub start_line: u32,
-    pub end_line: u32,
-}
-
-#[napi(object)]
-pub struct NativeBindingInput {
-    pub scope_id: u32,
-    pub name: String,
-    pub kind: u8,
-    pub line: u32,
-}
-
-#[napi(object)]
-pub struct NativeShadowingResult {
-    pub symbol: String,
-    pub inner_scope_id: u32,
-    pub inner_line: u32,
-    pub outer_scope_id: u32,
-    pub outer_line: u32,
-    pub binding_kind: u8,
-}
-
-#[napi(js_name = "analyzeScopeShadowing")]
-pub fn analyze_scope_shadowing(
-    scopes: Vec<NativeScopeInput>,
-    bindings: Vec<NativeBindingInput>,
-) -> Vec<NativeShadowingResult> {
-    let mut arena = ops_scope::FlatScopeArena::with_capacity(scopes.len(), bindings.len());
-    for s in scopes {
-        let parent_id = match s.parent {
-            Some(p) if p >= 0 => Some(p as u32),
-            _ => None,
-        };
-        arena.add_scope(
-            parent_id,
-            ops_scope::ScopeKind::from_u8(s.kind),
-            s.start_line,
-            s.end_line,
-        );
-    }
-    for b in bindings {
-        arena.add_binding(
-            b.scope_id,
-            &b.name,
-            ops_scope::BindingKind::from_u8(b.kind),
-            b.line,
-        );
-    }
-    arena
-        .detect_all_shadowing()
-        .into_iter()
-        .map(|d| NativeShadowingResult {
-            symbol: d.symbol,
-            inner_scope_id: d.inner_scope_id,
-            inner_line: d.inner_line,
-            outer_scope_id: d.outer_scope_id,
-            outer_line: d.outer_line,
-            binding_kind: d.binding_kind,
-        })
-        .collect()
 }
 
 #[napi(object)]

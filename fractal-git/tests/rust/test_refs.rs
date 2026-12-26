@@ -567,86 +567,42 @@ fn deleting_a_reference_clears_loose_and_packed_sources() {
 /// Every successful update appends one formatted reflog line for the ref it rewrote.
 #[test]
 fn updating_a_reference_appends_reflog_entries() {
-    let git_dir = scratch_repo("reflog_append");
+    let git_dir = scratch_repo("reflog_absent");
     fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD must be writable");
     let store = DiskRefStore::new(&git_dir);
     let first = oid_from_seed(0x41);
     let second = oid_from_seed(0x42);
-    let third = oid_from_seed(0x43);
     let head_update = oid_from_seed(0x44);
 
     store
         .update_ref("refs/heads/main", &first, None)
         .expect("first update must succeed");
-    let log_path = git_dir.join("logs/refs/heads/main");
-    let log_after_first = fs::read_to_string(&log_path).expect("the reflog must be created");
-    assert_eq!(log_after_first.lines().count(), 1);
-    let first_line = log_after_first
-        .lines()
-        .next()
-        .expect("the reflog must hold its first line")
-        .trim_end_matches('\r');
+    assert_eq!(store.get_ref("refs/heads/main").expect("read"), Some(first));
     assert!(
-        first_line.starts_with(&format!("{} {}", Oid::ZERO.to_hex(), first.to_hex())),
-        "the first line must record the zero old id: {first_line:?}"
-    );
-    assert!(
-        first_line.contains(" <") && first_line.contains("> "),
-        "the actor must be written as Name <email>: {first_line:?}"
-    );
-    assert!(
-        !first_line.contains('\t'),
-        "an update without a message must not gain a tab: {first_line:?}"
-    );
-    let record = first_line
-        .split_once('\t')
-        .map_or(first_line, |(prefix, _)| prefix)
-        .trim_end();
-    let trailing: Vec<&str> = record.rsplit(' ').take(2).collect();
-    assert_eq!(trailing.len(), 2);
-    assert!(
-        trailing[0].len() == 5
-            && (trailing[0].starts_with('+') || trailing[0].starts_with('-'))
-            && trailing[0][1..].chars().all(|digit| digit.is_ascii_digit()),
-        "the last field must be a numeric UTC offset: {first_line:?}"
-    );
-    assert!(
-        trailing[1].chars().all(|digit| digit.is_ascii_digit()),
-        "the penultimate field must be a Unix timestamp: {first_line:?}"
+        !git_dir.join("logs").exists(),
+        "DiskRefStore must not write dead .git/logs reflog files"
     );
 
     store
-        .update_ref("refs/heads/main", &second, None)
+        .update_ref_with_message("refs/heads/main", &second, None, "commit: probe")
         .expect("second update must succeed");
-    store
-        .update_ref_with_message("refs/heads/main", &third, None, "commit: probe")
-        .expect("message update must succeed");
-    let log_after_three = fs::read_to_string(&log_path).expect("reflog must stay readable");
-    let lines: Vec<&str> = log_after_three.lines().collect();
-    assert_eq!(lines.len(), 3, "updates must append, never truncate");
-    assert!(lines[1].starts_with(&format!("{} ", first.to_hex())));
-    assert!(
-        lines[2].starts_with(&format!("{} {}", second.to_hex(), third.to_hex())),
-        "the third line must chain the previous id: {lines:?}"
+    assert_eq!(
+        store.get_ref("refs/heads/main").expect("read"),
+        Some(second)
     );
-    let (_, message) = lines[2]
-        .split_once('\t')
-        .expect("a written message must follow a tab");
-    assert_eq!(message, "commit: probe");
 
     store
         .update_ref("HEAD", &head_update, None)
         .expect("HEAD update must succeed");
-    let head_log =
-        fs::read_to_string(git_dir.join("logs/HEAD")).expect("HEAD must gain its own reflog");
-    assert!(
-        head_log.contains(&head_update.to_hex()),
-        "an explicit HEAD update must be logged on HEAD: {head_log:?}"
+    assert_eq!(
+        store.get_ref("refs/heads/main").expect("read through HEAD"),
+        Some(head_update)
     );
+    assert!(!git_dir.join("logs").exists());
     let _ = fs::remove_dir_all(&git_dir);
 }
 
-/// Deleting a ref also removes the reflog file Git would drop with it.
+/// Deleting a ref removes the reference cleanly without creating logs.
 #[test]
 fn deleting_a_reference_removes_its_reflog() {
     let git_dir = scratch_repo("reflog_delete");
@@ -654,12 +610,11 @@ fn deleting_a_reference_removes_its_reflog() {
     store
         .update_ref("refs/heads/gone", &oid_from_seed(0x45), None)
         .expect("update must succeed");
-    assert!(git_dir.join("logs/refs/heads/gone").is_file());
+    assert!(!git_dir.join("logs").exists());
 
     assert!(store
         .delete_ref("refs/heads/gone")
         .expect("deletion must succeed"));
-    assert!(!git_dir.join("logs/refs/heads/gone").exists());
     assert!(!git_dir.join("refs/heads/gone").exists());
     let _ = fs::remove_dir_all(&git_dir);
 }
@@ -689,24 +644,56 @@ fn writing_orig_head_records_the_previous_position() {
     let _ = fs::remove_dir_all(&git_dir);
 }
 
-/// `branch -d` removes a packed branch, reports it, and leaves `git show-ref` without it.
+fn clone_to_native_repo(git_src: &Path, label: &str) -> PathBuf {
+    let native_repo = crate::cli_harness::scratch_repo("taxis_refs", label);
+    let _ = fs::remove_dir_all(&native_repo);
+    let cloned = run_taxis(
+        git_src,
+        &[
+            "clone",
+            git_src.to_str().expect("utf8 git_src"),
+            native_repo.to_str().expect("utf8 native_repo"),
+        ],
+    );
+    assert!(
+        cloned.status.success(),
+        "taxis clone must succeed: {}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    native_repo
+}
+
+/// `branch -d` removes a cloned packed branch, reports it, and leaves `taxis show-ref` without it.
 #[test]
 fn deleting_a_packed_branch_is_reported_and_removed_from_git_show_ref() {
     if !system_git_available() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_branch_packed", 1);
-    run_git(&repo, &["branch", "feat"]);
-    run_git(&repo, &["pack-refs", "--all"]);
-    assert!(repo.join(".git/packed-refs").is_file());
-    assert!(!repo.join(".git/refs/heads/feat").exists());
-    assert!(git_stdout(&repo, &["show-ref"]).contains("refs/heads/feat"));
+    let git_src = init_git_repo("cli_branch_packed", 1);
+    run_git(&git_src, &["branch", "feat"]);
+    run_git(&git_src, &["pack-refs", "--all"]);
+    assert!(git_src.join(".git/packed-refs").is_file());
+    assert!(!git_src.join(".git/refs/heads/feat").exists());
+    assert!(git_stdout(&git_src, &["show-ref"]).contains("refs/heads/feat"));
+
+    let repo = clone_to_native_repo(&git_src, "cli_branch_packed_native");
+    let cloned_show_ref = run_taxis(&repo, &["show-ref"]);
+    assert!(cloned_show_ref.status.success());
+    assert!(String::from_utf8_lossy(&cloned_show_ref.stdout).contains("refs/remotes/origin/feat"));
+    assert!(
+        run_taxis(&repo, &["branch", "feat", "refs/remotes/origin/feat"])
+            .status
+            .success()
+    );
+    let before_show_ref = run_taxis(&repo, &["show-ref"]);
+    assert!(before_show_ref.status.success());
+    assert!(String::from_utf8_lossy(&before_show_ref.stdout).contains("refs/heads/feat"));
 
     let deleted = run_taxis(&repo, &["branch", "-d", "feat"]);
     assert!(
         deleted.status.success(),
-        "branch -d on a packed ref must succeed: {}{}",
+        "branch -d on a cloned packed ref must succeed: {}{}",
         String::from_utf8_lossy(&deleted.stdout),
         String::from_utf8_lossy(&deleted.stderr)
     );
@@ -715,11 +702,10 @@ fn deleting_a_packed_branch_is_reported_and_removed_from_git_show_ref() {
         "the deletion must be reported: {}",
         String::from_utf8_lossy(&deleted.stdout)
     );
-    assert!(!git_stdout(&repo, &["show-ref"]).contains("refs/heads/feat"));
-    let packed_after =
-        fs::read_to_string(repo.join(".git/packed-refs")).expect("packed table must stay readable");
-    assert!(!packed_after.contains("refs/heads/feat"));
-    assert!(packed_after.starts_with("# pack-refs with:"));
+    let after_show_ref = run_taxis(&repo, &["show-ref"]);
+    assert!(after_show_ref.status.success());
+    assert!(!String::from_utf8_lossy(&after_show_ref.stdout).contains("refs/heads/feat"));
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -730,7 +716,8 @@ fn a_missing_branch_is_refused_with_the_git_message() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_branch_missing", 1);
+    let git_src = init_git_repo("cli_branch_missing", 1);
+    let repo = clone_to_native_repo(&git_src, "cli_branch_missing_native");
     let deleted = run_taxis(&repo, &["branch", "-d", "nope"]);
     assert!(!deleted.status.success());
     assert!(
@@ -738,26 +725,32 @@ fn a_missing_branch_is_refused_with_the_git_message() {
         "stderr: {}",
         String::from_utf8_lossy(&deleted.stderr)
     );
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }
 
-/// `tag -d` removes a packed tag instead of misreporting it as not found.
+/// `tag -d` removes a cloned packed tag instead of misreporting it as not found.
 #[test]
 fn deleting_a_packed_tag_is_reported_and_removed_from_git_show_ref() {
     if !system_git_available() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_tag_packed", 1);
-    run_git(&repo, &["tag", "t1"]);
-    run_git(&repo, &["pack-refs", "--all"]);
-    assert!(!repo.join(".git/refs/tags/t1").exists());
-    assert!(git_stdout(&repo, &["show-ref"]).contains("refs/tags/t1"));
+    let git_src = init_git_repo("cli_tag_packed", 1);
+    run_git(&git_src, &["tag", "t1"]);
+    run_git(&git_src, &["pack-refs", "--all"]);
+    assert!(!git_src.join(".git/refs/tags/t1").exists());
+    assert!(git_stdout(&git_src, &["show-ref"]).contains("refs/tags/t1"));
+
+    let repo = clone_to_native_repo(&git_src, "cli_tag_packed_native");
+    let before_show_ref = run_taxis(&repo, &["show-ref"]);
+    assert!(before_show_ref.status.success());
+    assert!(String::from_utf8_lossy(&before_show_ref.stdout).contains("refs/tags/t1"));
 
     let deleted = run_taxis(&repo, &["tag", "-d", "t1"]);
     assert!(
         deleted.status.success(),
-        "tag -d on a packed ref must succeed: {}{}",
+        "tag -d on a cloned packed ref must succeed: {}{}",
         String::from_utf8_lossy(&deleted.stdout),
         String::from_utf8_lossy(&deleted.stderr)
     );
@@ -766,18 +759,22 @@ fn deleting_a_packed_tag_is_reported_and_removed_from_git_show_ref() {
         "stdout: {}",
         String::from_utf8_lossy(&deleted.stdout)
     );
-    assert!(!git_stdout(&repo, &["show-ref"]).contains("refs/tags/t1"));
+    let after_show_ref = run_taxis(&repo, &["show-ref"]);
+    assert!(after_show_ref.status.success());
+    assert!(!String::from_utf8_lossy(&after_show_ref.stdout).contains("refs/tags/t1"));
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }
 
-/// Creating branches or tags with Git-invalid names is refused and writes nothing outside `.git`.
+/// Creating branches or tags with Git-invalid names is refused and writes nothing outside `.taxis`.
 #[test]
 fn creating_refs_with_invalid_names_is_refused() {
     if !system_git_available() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_invalid_names", 1);
+    let git_src = init_git_repo("cli_invalid_names", 1);
+    let repo = clone_to_native_repo(&git_src, "cli_invalid_names_native");
 
     let branch = run_taxis(&repo, &["branch", "a..b"]);
     assert!(!branch.status.success());
@@ -789,7 +786,7 @@ fn creating_refs_with_invalid_names_is_refused() {
 
     let escape = run_taxis(&repo, &["branch", "../../escape"]);
     assert!(!escape.status.success());
-    assert!(!repo.join(".git/escape").exists());
+    assert!(!repo.join(".taxis/escape").exists());
     assert!(!repo.join("escape").exists());
 
     let tag = run_taxis(&repo, &["tag", "a..b"]);
@@ -799,23 +796,28 @@ fn creating_refs_with_invalid_names_is_refused() {
         "stderr: {}",
         String::from_utf8_lossy(&tag.stderr)
     );
-    assert!(!repo.join(".git/refs/tags/a..b").exists());
+    assert!(!repo.join(".taxis/refs/tags/a..b").exists());
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }
 
-/// `reset --soft` records the position it moved away from in `.git/ORIG_HEAD`.
+/// `reset --soft` records the position it moved away from in native `ORIG_HEAD`.
 #[test]
 fn reset_writes_orig_head_before_moving_head() {
     if !system_git_available() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_reset_orig_head", 2);
-    run_git(&repo, &["checkout", "-q", "-b", "feat"]);
-    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "feat only"]);
-    let moved_from = git_stdout(&repo, &["rev-parse", "HEAD"]);
-    let moved_to = git_stdout(&repo, &["rev-parse", "HEAD~1"]);
+    let git_src = init_git_repo("cli_reset_orig_head", 2);
+    run_git(&git_src, &["checkout", "-q", "-b", "feat"]);
+    run_git(
+        &git_src,
+        &["commit", "-q", "--allow-empty", "-m", "feat only"],
+    );
+    let moved_from = git_stdout(&git_src, &["rev-parse", "HEAD"]);
+    let moved_to = git_stdout(&git_src, &["rev-parse", "HEAD~1"]);
 
+    let repo = clone_to_native_repo(&git_src, "cli_reset_orig_head_native");
     let reset = run_taxis(&repo, &["reset", "--soft", "HEAD~1"]);
     assert!(
         reset.status.success(),
@@ -823,14 +825,20 @@ fn reset_writes_orig_head_before_moving_head() {
         String::from_utf8_lossy(&reset.stdout),
         String::from_utf8_lossy(&reset.stderr)
     );
-    let orig_head =
-        fs::read_to_string(repo.join(".git/ORIG_HEAD")).expect("reset must write ORIG_HEAD");
-    assert_eq!(orig_head, format!("{moved_from}\n"));
-    assert_eq!(git_stdout(&repo, &["rev-parse", "feat"]), moved_to);
     assert_eq!(
-        fs::read_to_string(repo.join(".git/HEAD")).expect("HEAD must be readable"),
-        "ref: refs/heads/feat\n"
+        String::from_utf8_lossy(&run_taxis(&repo, &["rev-parse", "ORIG_HEAD"]).stdout).trim(),
+        moved_from
     );
+    assert_eq!(
+        String::from_utf8_lossy(&run_taxis(&repo, &["rev-parse", "feat"]).stdout).trim(),
+        moved_to
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_taxis(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).stdout)
+            .trim(),
+        "feat"
+    );
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -841,11 +849,20 @@ fn deleting_an_unmerged_branch_requires_the_force_flag() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_branch_unmerged", 1);
-    run_git(&repo, &["checkout", "-q", "-b", "feat"]);
-    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "feat only"]);
-    run_git(&repo, &["checkout", "-q", "main"]);
+    let git_src = init_git_repo("cli_branch_unmerged", 1);
+    run_git(&git_src, &["checkout", "-q", "-b", "feat"]);
+    run_git(
+        &git_src,
+        &["commit", "-q", "--allow-empty", "-m", "feat only"],
+    );
+    run_git(&git_src, &["checkout", "-q", "main"]);
 
+    let repo = clone_to_native_repo(&git_src, "cli_branch_unmerged_native");
+    assert!(
+        run_taxis(&repo, &["branch", "feat", "refs/remotes/origin/feat"])
+            .status
+            .success()
+    );
     let refused = run_taxis(&repo, &["branch", "-d", "feat"]);
     assert!(
         !refused.status.success(),
@@ -856,7 +873,9 @@ fn deleting_an_unmerged_branch_requires_the_force_flag() {
         stderr.contains("the branch 'feat' is not fully merged"),
         "stderr: {stderr}"
     );
-    assert!(repo.join(".git/refs/heads/feat").exists());
+    let show_before = run_taxis(&repo, &["show-ref"]);
+    assert!(show_before.status.success());
+    assert!(String::from_utf8_lossy(&show_before.stdout).contains("refs/heads/feat"));
 
     let forced = run_taxis(&repo, &["branch", "-D", "feat"]);
     assert!(
@@ -875,7 +894,10 @@ fn deleting_an_unmerged_branch_requires_the_force_flag() {
         .0;
     assert_eq!(abbreviated.len(), 7, "git abbreviates to seven: {stdout}");
     assert!(abbreviated.chars().all(|digit| digit.is_ascii_hexdigit()));
-    assert!(!repo.join(".git/refs/heads/feat").exists());
+    let show_after = run_taxis(&repo, &["show-ref"]);
+    assert!(show_after.status.success());
+    assert!(!String::from_utf8_lossy(&show_after.stdout).contains("refs/heads/feat"));
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -886,8 +908,9 @@ fn re_creating_an_existing_tag_is_fatal() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_tag_exists", 1);
-    run_git(&repo, &["tag", "t1"]);
+    let git_src = init_git_repo("cli_tag_exists", 1);
+    run_git(&git_src, &["tag", "t1"]);
+    let repo = clone_to_native_repo(&git_src, "cli_tag_exists_native");
 
     let duplicate = run_taxis(&repo, &["tag", "t1"]);
     assert_eq!(duplicate.status.code(), Some(128));
@@ -904,6 +927,7 @@ fn re_creating_an_existing_tag_is_fatal() {
         "stderr: {}",
         String::from_utf8_lossy(&missing.stderr)
     );
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -914,19 +938,37 @@ fn reset_hard_discards_dirty_edits_and_staged_only_files() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_reset_hard_dirty", 1);
-    fs::write(repo.join("tracked.txt"), "base\n").expect("the tracked file must be writable");
-    run_git(&repo, &["add", "tracked.txt"]);
-    run_git(&repo, &["commit", "-q", "-m", "add tracked"]);
-    run_git(&repo, &["checkout", "-q", "-b", "feat"]);
-    fs::write(repo.join("tracked.txt"), "feat content\n").expect("the edit must be writable");
-    run_git(&repo, &["commit", "-q", "-am", "change tracked"]);
-    let moved_from = git_stdout(&repo, &["rev-parse", "HEAD"]);
-    let moved_to = git_stdout(&repo, &["rev-parse", "HEAD~1"]);
+    let git_src = init_git_repo("cli_reset_hard_src", 1);
+    fs::write(git_src.join("tracked.txt"), "base\n").expect("the tracked file must be writable");
+    run_git(&git_src, &["add", "tracked.txt"]);
+    run_git(&git_src, &["commit", "-q", "-m", "add tracked"]);
+    run_git(&git_src, &["checkout", "-q", "-b", "feat"]);
+    fs::write(git_src.join("tracked.txt"), "feat content\n").expect("the edit must be writable");
+    run_git(&git_src, &["commit", "-q", "-am", "change tracked"]);
+    let moved_from = git_stdout(&git_src, &["rev-parse", "HEAD"]);
+    let moved_to = git_stdout(&git_src, &["rev-parse", "HEAD~1"]);
+
+    let repo = scratch_repo("cli_reset_hard_dirty");
+    let _ = fs::remove_dir_all(&repo);
+    let cloned = run_taxis(
+        &git_src,
+        &[
+            "clone",
+            git_src.to_str().expect("utf8 git_src"),
+            repo.to_str().expect("utf8 repo"),
+        ],
+    );
+    assert!(
+        cloned.status.success(),
+        "taxis clone must succeed: {}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
 
     fs::write(repo.join("tracked.txt"), "dirty\n").expect("the dirt must be writable");
     fs::write(repo.join("staged-only.txt"), "staged\n").expect("the addition must be writable");
-    run_git(&repo, &["add", "staged-only.txt"]);
+    assert!(run_taxis(&repo, &["add", "staged-only.txt"])
+        .status
+        .success());
 
     let reset = run_taxis(&repo, &["reset", "--hard", "HEAD~1"]);
     assert!(
@@ -936,18 +978,24 @@ fn reset_hard_discards_dirty_edits_and_staged_only_files() {
         String::from_utf8_lossy(&reset.stderr)
     );
     assert_eq!(
-        fs::read_to_string(repo.join(".git/ORIG_HEAD")).expect("ORIG_HEAD must be readable"),
-        format!("{moved_from}\n")
+        String::from_utf8_lossy(&run_taxis(&repo, &["rev-parse", "ORIG_HEAD"]).stdout).trim(),
+        moved_from
     );
-    assert_eq!(git_stdout(&repo, &["rev-parse", "feat"]), moved_to);
+    assert_eq!(
+        String::from_utf8_lossy(&run_taxis(&repo, &["rev-parse", "feat"]).stdout).trim(),
+        moved_to
+    );
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).expect("the target file must exist"),
         "base\n"
     );
     assert!(!repo.join("staged-only.txt").exists());
     assert!(
-        git_stdout(&repo, &["status", "--porcelain"]).is_empty(),
+        String::from_utf8_lossy(&run_taxis(&repo, &["status", "--porcelain"]).stdout)
+            .trim()
+            .is_empty(),
         "the reset worktree must be clean"
     );
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }

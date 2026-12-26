@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/magic_system/delay_scheduler.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/magic_rules.json | 信号: EventBus 领域广播
-# 职责说明: 延时魔法（设置延时 N 步 → 经过 N 步强制打出）的独立待触发调度状态。 非阻塞设计：调度器只维护到期队列，到期项在行动系统可用时机消费， 任何情况下不得阻塞玩家正常行动卡继续打出。释放时间以步数为主要单位， 边界事件（持有者死亡/战斗结束/回合结束）与释放失败策略由配置驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/magic_rules.json | 信号: EventBus 领域广播
+# 职责说明: 延时魔法（设置延时 N 步 → 经过 N 步强制打出）的独立待触发调度状态。 非阻塞设计：调度器只维护到期队列，到期项在行动系统可用时机消费，
+# 任何情况下不得阻塞玩家正常行动卡继续打出。释放时间以步数为主要单位， 边界事件（持有者死亡/战斗结束/回合结束）与释放失败策略由配置驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -94,6 +96,7 @@ func release_fail_policy_name(trigger: MagicRuleTrigger) -> String:
 			return "CANCEL_AND_REFUND"
 	return "CANCEL"
 
+## 检查指定持有者是否存在待释放的同名魔法触发器
 func _has_pending_magic(holder_id: String, magic_reference: String) -> bool:
 	for trigger in _pending:
 		if trigger is MagicRuleTrigger \

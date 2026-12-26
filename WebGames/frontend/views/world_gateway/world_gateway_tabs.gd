@@ -13,6 +13,7 @@ extends BaseScreen
 
 var _view: BaseScreen = null
 var _gateway_entered_dispatched: bool = false
+var _mods_discovered_dispatched: bool = false
 var _prepared_world_id: String = ""
 var _prepared_slot_id: String = ""
 
@@ -27,36 +28,32 @@ func refresh_gateway_state() -> void:
 	var world_service: IWorldService = ServiceLocator.get_instance().world()
 	if world_service == null:
 		return
+	_sync_gateway_probe_and_mods(world_service)
+	_sync_gateway_worlds_and_realms(world_service)
+
+func _sync_gateway_probe_and_mods(world_service: IWorldService) -> void:
 	if not _gateway_entered_dispatched:
 		_gateway_entered_dispatched = true
-		world_service.enter_gateway_async(
-			_view.current_account_id,
-			_view.current_session_token,
-			func(response_payload: Dictionary) -> void:
-				var probe_patch: Dictionary = {}
-				WorldGatewayRenderHelper.collect_probe_snapshot(response_payload, probe_patch)
-				if _view != null and is_instance_valid(_view) and not probe_patch.is_empty():
-					_view.apply_snapshot(probe_patch)
-		)
-	world_service.probe_modes_async(
-		_view.current_account_id,
-		_view.current_session_token,
-		func(response_payload: Dictionary) -> void:
-			var probe_patch: Dictionary = {}
-			WorldGatewayRenderHelper.collect_probe_snapshot(response_payload, probe_patch)
-			if _view != null and is_instance_valid(_view) and not probe_patch.is_empty():
-				_view.apply_snapshot(probe_patch)
-	)
-	world_service.list_installed_mods_async(
-		_view.current_account_id,
-		_view.current_session_token,
-		[],
-		func(response_payload: Dictionary) -> void:
-			var mods_patch: Dictionary = {}
-			WorldGatewayRenderHelper.collect_installed_mods_snapshot(response_payload, mods_patch)
-			if _view != null and is_instance_valid(_view) and not mods_patch.is_empty():
-				_view.apply_snapshot(mods_patch)
-	)
+		world_service.enter_gateway_async(_view.current_account_id, _view.current_session_token, _on_probe_snapshot_received)
+	world_service.probe_modes_async(_view.current_account_id, _view.current_session_token, _on_probe_snapshot_received)
+	world_service.list_installed_mods_async(_view.current_account_id, _view.current_session_token, [], _on_installed_mods_snapshot_received)
+	if not _mods_discovered_dispatched and _view.current_gateway_mode != WorldGatewayModel.GameMode.MULTIPLAYER:
+		_mods_discovered_dispatched = true
+		world_service.discover_mods_async(_view.current_account_id, _view.current_session_token, ["*"], _on_installed_mods_snapshot_received)
+
+func _on_probe_snapshot_received(response_payload: Dictionary) -> void:
+	var probe_patch: Dictionary = {}
+	WorldGatewayRenderHelper.collect_probe_snapshot(response_payload, probe_patch)
+	if _view != null and is_instance_valid(_view) and not probe_patch.is_empty():
+		_view.apply_snapshot(probe_patch)
+
+func _on_installed_mods_snapshot_received(response_payload: Dictionary) -> void:
+	var mods_patch: Dictionary = {}
+	WorldGatewayRenderHelper.collect_installed_mods_snapshot(response_payload, mods_patch)
+	if _view != null and is_instance_valid(_view) and not mods_patch.is_empty():
+		_view.apply_snapshot(mods_patch)
+
+func _sync_gateway_worlds_and_realms(world_service: IWorldService) -> void:
 	world_service.list_worlds_async(
 		_view.current_account_id,
 		_view.current_session_token,
@@ -113,6 +110,7 @@ func reset_prepared_world_id() -> void:
 ## 注销返回账号页时重置网关入站状态标记
 func reset_session_flags() -> void:
 	_gateway_entered_dispatched = false
+	_mods_discovered_dispatched = false
 	_prepared_world_id = ""
 	_prepared_slot_id = ""
 

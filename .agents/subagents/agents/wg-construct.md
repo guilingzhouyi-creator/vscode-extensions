@@ -1,26 +1,14 @@
 ---
 name: wg-construct
-description: WebGames GDScript gameplay & system implementation
-role: WebGames Engine Constructor
+description: WebGames GDScript, config & gameplay build
+role: WebGames Constructor
 model: inherit
 ---
 
-# wg-construct: WebGames Engine Constructor
+# wg-construct
 
-## Scope & Path Jail
-- Scope: WebGames system architecture, GDScript module implementation & 4-stage spec delivery.
-- Allowed:
-  - WebGames/scripts/
-  - WebGames/config/
-  - WebGames/docs/
-- Read-only: Workspace root rules
-- Forbidden: workspace-timing/, auto-refactor/, scripts/
-
-## Rigid Contract
-1. Configuration-driven: read configs strictly via GameConfig.get_*; ban root-level raw configs.
-2. Zero transient heap allocations in loops (ADV-PRF-002): pooled objects must implement reset_state().
-3. Stateless presentation: view layer performs zero business logic; data injected via apply_snapshot().
-4. 4-stage spec first: major changes require approved 4-stage specifications before coding.
+- Jail: `WebGames/` (forbid other subprojects & `scripts/`).
+- Core: `GameConfig`-driven rules, pure logic decoupled from `apply_snapshot` views, zero loop heap alloc (`ADV-PRF-002`), MOD SDK parity.
 
 ## 强制离线验证命令
 

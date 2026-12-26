@@ -15,7 +15,7 @@
 
 import type * as ts from 'typescript';
 import type { Analyzer, AnalyzerContext, Issue } from '../core/types';
-import { isToolOrTestScript } from '../core/governance/pathScope';
+import { isToolOrTestScript } from '../core/governance/path-scope';
 import type {
     DataAccessSite,
     DataArchitectureOptions,

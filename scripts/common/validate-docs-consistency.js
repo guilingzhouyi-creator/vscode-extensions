@@ -491,11 +491,17 @@ function detectorTable(figures) {
       pattern: RULE_SPLIT,
       legal: legalRules,
       contextTest: isRuleCountContext,
+      skipMatch: (line, match) => /\b(?:RFC|ISO|IEEE|SHA|UTF|CVE)\s+$/i.test(line.slice(0, match.index)),
     },
     { id: 'skill-count', pattern: /(\d{1,3})\s*项(?:研发)?技能/g, legal: legalSkills },
     { id: 'step-count', pattern: /(\d{1,3})\s*个语义步骤/g, legal: legalSteps },
     { id: 'iso-pairs', pattern: /(\d{1,3})\s*对(?:跨平台)?同构脚本/g, legal: legalPairs },
-    { id: 'analyzer-count', pattern: /(?<![A-Za-z0-9])(\d{1,3})\s*(?:个)?(?:内置)?分析器/g, legal: legalAnalyzers },
+    {
+      id: 'analyzer-count',
+      pattern: /(?<![A-Za-z0-9])(\d{1,3})\s*(?:个)?(?:内置)?分析器/g,
+      legal: legalAnalyzers,
+      skipMatch: (line, match) => /\b(?:Ring|Tier|Stage|Layer|Phase)\s+$/i.test(line.slice(0, match.index)),
+    },
     {
       id: 'test-suite',
       // The suite count is stated three legitimate ways: the executable total, one lane on its own,

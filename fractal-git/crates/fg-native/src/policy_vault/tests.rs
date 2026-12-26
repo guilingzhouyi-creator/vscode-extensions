@@ -125,3 +125,73 @@ fn linked_worktree_commondir_resolves_shared_vault() {
 
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn normal_mode_allows_opt_in_vault_and_save_sealed_fails_closed_on_mismatch_or_corrupt_meta() {
+    use crate::constants::CONTAINER_FILE_NAME;
+    use crate::document::RepoDocument;
+    use crate::sections::meta::LayoutMode;
+    use fg_core::error::FractalError;
+    use fg_core::models::{RepoMode, SealedPolicyPayload};
+
+    let ws = temp_workspace("normal-opt-in");
+    let layout = RepoLayout::dev(&ws);
+    let mut doc = RepoDocument::for_new_repository(LayoutMode::Dev).expect("new doc");
+    doc.meta = doc.meta.with_repo_mode(RepoMode::Normal);
+    let expected_repo_id = doc.meta.repo_id;
+    let init_repo = layout.initialize_with(&doc).expect("init normal repo");
+
+    assert!(matches!(
+        PolicyVaultStore::load_state(&init_repo.repo_dir),
+        PolicyVaultState::UninitializedExternal
+    ));
+
+    let opt_in = PolicyVaultStore::initialize_or_regenerate(
+        &init_repo.repo_dir,
+        EnforcementTier::Strict,
+        BranchEnforcementTier::Native,
+        false,
+    )
+    .expect("opt-in vault init in normal mode");
+    assert_eq!(opt_in.payload.repo_id, expected_repo_id);
+    assert!(matches!(
+        PolicyVaultStore::load_state(&init_repo.repo_dir),
+        PolicyVaultState::Sealed(loaded) if loaded.payload.repo_id == expected_repo_id
+    ));
+
+    // Mismatched repo_id must still fail closed in normal mode
+    let mut wrong_payload = SealedPolicyPayload::with_tiers(
+        [0xEEu8; 16],
+        EnforcementTier::Strict,
+        BranchEnforcementTier::Native,
+        false,
+        1_750_000_000,
+    );
+    wrong_payload.revision = 2;
+    let mismatch_err = PolicyVaultStore::save_sealed(&init_repo.repo_dir, &wrong_payload)
+        .expect_err("wrong repo_id must fail");
+    assert!(matches!(mismatch_err, FractalError::AuthProofInvalid(_)));
+
+    // Erasing vault in normal mode returns UninitializedExternal (not MissingAfterInit)
+    assert!(PolicyVaultStore::erase_vault_only(&init_repo.repo_dir).expect("erase"));
+    assert!(matches!(
+        PolicyVaultStore::load_state(&init_repo.repo_dir),
+        PolicyVaultState::UninitializedExternal
+    ));
+
+    // Corrupt container META must cause save_sealed to fail closed with CorruptStore
+    let container_path = init_repo.repo_dir.join(CONTAINER_FILE_NAME);
+    std::fs::write(&container_path, b"corrupt-container-bytes").expect("corrupt container");
+    let valid_payload = SealedPolicyPayload::with_tiers(
+        expected_repo_id,
+        EnforcementTier::Strict,
+        BranchEnforcementTier::Native,
+        false,
+        1_750_000_000,
+    );
+    let corrupt_err = PolicyVaultStore::save_sealed(&init_repo.repo_dir, &valid_payload)
+        .expect_err("corrupt container must fail closed");
+    assert!(matches!(corrupt_err, FractalError::CorruptStore(_)));
+
+    let _ = std::fs::remove_dir_all(&ws);
+}

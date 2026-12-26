@@ -2,10 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/agent_action_channel.gd
 # 架构定位: Domain Service / Dedicated Action Ingestion Channel
-# 依赖与触发: 上游: LLM / 决策客户端 | 下游: AuthoritativeHudSyncService, AgentActionExecutionSolver | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: LLM / 决策客户端 | 下游: AuthoritativeHudSyncService, AgentActionExecutionSolver | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 面向 Agent 的专属逻辑动作通道服务。
 #           执行人类租约探针守卫、零硬件冲突动作派发、前置条件判定与状态突变后标准遥测包广播。
-# 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎设计规范 (Inv-ACTION-CHANNEL-ZERO-CONFLICT-5, Inv-HUMAN-LEASE-TIME-WINDOW-6)
+# 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎设计规范 (Inv-ACTION-CHANNEL-ZERO-CONFLICT-5,
+# Inv-HUMAN-LEASE-TIME-WINDOW-6)
 # ==============================================================================
 
 ## AgentActionChannel：Domain Service / Dedicated Action Ingestion Channel

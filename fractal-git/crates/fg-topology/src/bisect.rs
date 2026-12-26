@@ -11,11 +11,12 @@
 //!   - Deterministic tie-breaking: identical commit graphs always choose identical midpoints.
 //!   - Crash-resilient persistence in BISECT_STATE.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
 use fg_core::error::FractalError;
-use fg_core::models::Oid;
+use fg_core::models::{FastOidSet, Oid};
+use fg_native::{MutationOutcome, RepoDocument};
 use serde::{Deserialize, Serialize};
 
 /// State file name within the repository storage directory.
@@ -48,16 +49,37 @@ impl BisectState {
         }
     }
 
-    /// Saves state to the repository storage directory.
+    /// Saves state to TAXC `WKFL` when `repo.txc` is present, or `BISECT_STATE` otherwise.
     pub fn save(&self, dir: &Path) -> Result<(), FractalError> {
+        let container = fg_native::container_path(dir);
+        if container.is_file() {
+            let serialized_bytes = serde_json::to_vec(self)?;
+            return RepoDocument::mutate_sections_atomic(&container, |txn| {
+                if txn.wkfl()?.bisect_state.as_deref() == Some(serialized_bytes.as_slice()) {
+                    return Ok(MutationOutcome::Unchanged(()));
+                }
+                txn.wkfl_mut()?.bisect_state = Some(serialized_bytes);
+                Ok(MutationOutcome::Commit(()))
+            })
+            .map_err(map_native_bisect_err);
+        }
         let path = dir.join(BISECT_STATE_FILE);
         let serialized_bytes = serde_json::to_vec_pretty(self)?;
         fg_core::write_file_atomic(&path, &serialized_bytes, false)?;
         Ok(())
     }
 
-    /// Loads active state if present.
+    /// Loads active state from TAXC `WKFL` or `BISECT_STATE` if present.
     pub fn load(dir: &Path) -> Result<Option<Self>, FractalError> {
+        let container = fg_native::container_path(dir);
+        if container.is_file() {
+            let wkfl =
+                RepoDocument::load_wkfl_section(&container).map_err(map_native_bisect_err)?;
+            return match wkfl.bisect_state {
+                Some(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+                None => Ok(None),
+            };
+        }
         let path = dir.join(BISECT_STATE_FILE);
         if !path.exists() {
             return Ok(None);
@@ -67,13 +89,31 @@ impl BisectState {
         Ok(Some(state))
     }
 
-    /// Clears any persisted bisect state.
+    /// Clears any persisted bisect state from TAXC `WKFL` or `BISECT_STATE`.
     pub fn clear(dir: &Path) -> Result<(), FractalError> {
+        let container = fg_native::container_path(dir);
+        if container.is_file() {
+            return RepoDocument::mutate_sections_atomic(&container, |txn| {
+                if txn.wkfl()?.bisect_state.is_none() {
+                    return Ok(MutationOutcome::Unchanged(()));
+                }
+                txn.wkfl_mut()?.clear_bisect();
+                Ok(MutationOutcome::Commit(()))
+            })
+            .map_err(map_native_bisect_err);
+        }
         let path = dir.join(BISECT_STATE_FILE);
         if path.exists() {
             std::fs::remove_file(&path)?;
         }
         Ok(())
+    }
+}
+
+fn map_native_bisect_err(err: fg_native::NativeError) -> FractalError {
+    match err {
+        fg_native::NativeError::Io(io_err) => FractalError::Io(io_err),
+        other => FractalError::CorruptStore(format!("bisect WKFL codec error: {other}")),
     }
 }
 
@@ -131,7 +171,7 @@ impl BisectEngine {
         }
 
         // 3. Compute candidate weights (number of ancestors of c within the candidate set)
-        let skipped_set: HashSet<Oid> = skipped.iter().copied().collect();
+        let skipped_set: FastOidSet = skipped.iter().copied().collect();
         let total_candidates = candidates.len();
         let target_weight = total_candidates / 2;
 
@@ -175,11 +215,11 @@ fn collect_ancestors<F>(
     seeds: &[Oid],
     allowed: Option<&BTreeSet<Oid>>,
     parent_fn: &mut F,
-) -> HashSet<Oid>
+) -> FastOidSet
 where
     F: FnMut(&Oid) -> Option<Vec<Oid>>,
 {
-    let mut ancestors = HashSet::new();
+    let mut ancestors = FastOidSet::default();
     let mut queue = VecDeque::new();
     for seed in seeds {
         if ancestors.insert(*seed) {

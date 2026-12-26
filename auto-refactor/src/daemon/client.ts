@@ -92,43 +92,28 @@ export interface DaemonScanDiffOptions extends DaemonScanOptions {
     delta: boolean;
 }
 
-/**
- * Client-side connection to one warm-scan daemon: registry lookup, socket and hello handshake,
- * per-request reply correlation, and rejection of in-flight work when the socket errors or
- * closes. Instances are single-connection and are not safe for concurrent requests, since each
- * request kind has one pending slot; create one client per warm attempt, call connect(), then
- * await scan()/scanDiff()/ping(), and finish with close() or shutdown().
- */
+type DaemonScanReply = Pick<ScanDoneMessage, 'report' | 'stats'>;
+
+interface PendingScan {
+    requestId: string;
+    resolve: (reply: DaemonScanReply) => void;
+    reject: (error: Error) => void;
+}
+
+/** Connect to one warm-scan daemon and dispatch scan replies to their originating requests. */
 export class DaemonClient {
     private socket: net.Socket | null = null;
     private registry: RegistryInfo | null = null;
     private buffer = '';
     private nextId = 0;
     private pendingHello: {
+        id: number;
         resolve: (ack: HelloAckMessage) => void;
         reject: (error: Error) => void;
     } | null = null;
-    private pendingScan: {
-        resolve: (scanResult: WarmScanResult) => void;
-        reject: (error: Error) => void;
-    } | null = null;
-    private pendingScanDiff: {
-        resolve: (diffResult: { report: unknown; stats: unknown }) => void;
-        reject: (error: Error) => void;
-    } | null = null;
-    private pendingExtended: {
-        resolve: (result: { report: unknown; stats: unknown }) => void;
-        reject: (error: Error) => void;
-    } | null = null;
+    private readonly pendingScans = new Map<number, PendingScan>();
     private pendingPong: { resolve: () => void; reject: (error: Error) => void } | null = null;
-    private caps: {
-        cache: boolean;
-        stream: boolean;
-        maxWorkers: number;
-        diff?: boolean;
-        snapshot?: boolean;
-        slice?: boolean;
-    } | null = null;
+    private caps: HelloAckMessage['caps'] | null = null;
     private dataListener: ((chunk: Buffer) => void) | null = null;
 
     constructor(
@@ -137,17 +122,8 @@ export class DaemonClient {
     ) {}
 
     private handleInFlightRejections(error: Error): void {
-        if (this.pendingScan) {
-            this.pendingScan.reject(error);
-            this.pendingScan = null;
-        }
-        if (this.pendingScanDiff) {
-            this.pendingScanDiff.reject(error);
-            this.pendingScanDiff = null;
-        }
-        if (this.pendingExtended) {
-            this.pendingExtended.reject(error);
-            this.pendingExtended = null;
+        for (const pending of this.pendingScans.values()) {
+            pending.reject(error);
         }
         if (this.pendingPong) {
             this.pendingPong.reject(error);
@@ -176,7 +152,9 @@ export class DaemonClient {
         };
 
         socket.on(MSG_TYPE_CONNECT, () => {
+            const id = ++this.nextId;
             this.pendingHello = {
+                id,
                 resolve: (_ack) => {
                     if (settled) return;
                     settled = true;
@@ -188,7 +166,7 @@ export class DaemonClient {
             };
             this.sendDaemonMessage({
                 v: 1,
-                id: ++this.nextId,
+                id,
                 type: MSG_TYPE_HELLO,
                 version: PROTOCOL_SOFTWARE_VERSION,
                 protocol: PROTOCOL_VERSION,
@@ -244,68 +222,59 @@ export class DaemonClient {
         });
     }
 
-    private executeTimedRequest<T>(
-        timeoutMs: number,
-        timeoutMessage: string,
-        registerPending: (pending: {
-            resolve: (payload: T) => void;
-            reject: (err: Error) => void;
-        }) => void,
+    private executeTimedRequest(
         dispatchSend: (messageId: number, requestId: string) => void,
-    ): Promise<T> {
-        return new Promise<T>((resolve, reject) => {
+    ): Promise<DaemonScanReply> {
+        return new Promise((resolve, reject) => {
             if (!this.socket || this.socket.destroyed) {
                 reject(new Error(NOT_CONNECTED_ERROR));
                 return;
             }
-            const requestId = `r${++this.nextId}`;
-            const messageId = this.nextId;
-            let settled = false;
-            const timer = setTimeout(() => {
-                if (!settled) {
-                    settled = true;
-                    reject(new Error(timeoutMessage));
-                }
-            }, timeoutMs);
-            registerPending({
-                resolve: (resultPayload: T) => {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(timer);
-                    resolve(resultPayload);
+            const messageId = ++this.nextId;
+            const requestId = `r${messageId}`;
+            const release = (): void => {
+                clearTimeout(timer);
+                this.pendingScans.delete(messageId);
+            };
+            const rejectScan = (error: Error): void => {
+                release();
+                reject(error);
+            };
+            const timer = setTimeout(() => rejectScan(new Error('SCAN_TIMEOUT')), SCAN_TIMEOUT_MS);
+            this.pendingScans.set(messageId, {
+                requestId,
+                resolve: (reply) => {
+                    release();
+                    resolve(reply);
                 },
-                reject: (err: Error) => {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(timer);
-                    reject(err);
-                },
+                reject: rejectScan,
             });
-            dispatchSend(messageId, requestId);
+            try {
+                dispatchSend(messageId, requestId);
+            } catch (error) {
+                rejectScan(error instanceof Error ? error : new Error(String(error)));
+            }
         });
     }
 
     /** Run one warm scan. Must be connected first. Rejects on daemon error/timeout/close. */
-    scan(config: ScanConfig, options: DaemonScanOptions): Promise<WarmScanResult> {
-        return this.executeTimedRequest<WarmScanResult>(
-            SCAN_TIMEOUT_MS,
-            'SCAN_TIMEOUT',
-            (pending) => {
-                this.pendingScan = pending;
-            },
-            (messageId, requestId) => {
-                this.sendDaemonMessage({
-                    v: 1,
-                    id: messageId,
-                    type: MSG_TYPE_SCAN,
-                    params: {
-                        requestId,
-                        config: config as unknown as Record<string, unknown>,
-                        options: formatDaemonOptions(options),
-                    },
-                });
-            },
-        );
+    async scan(config: ScanConfig, options: DaemonScanOptions): Promise<WarmScanResult> {
+        const reply = await this.executeTimedRequest((messageId, requestId) => {
+            this.sendDaemonMessage({
+                v: 1,
+                id: messageId,
+                type: MSG_TYPE_SCAN,
+                params: {
+                    requestId,
+                    config: config as unknown as Record<string, unknown>,
+                    options: formatDaemonOptions(options),
+                },
+            });
+        });
+        return {
+            report: reply.report as unknown as ScanReport,
+            stats: reply.stats as unknown as WarmStats,
+        };
     }
 
     /** Whether the connected daemon advertised the `diff` capability (old daemons don't). */
@@ -323,51 +292,41 @@ export class DaemonClient {
         return !!(this.caps && this.caps.slice === true);
     }
 
+    /** Whether the daemon advertised the double-pass scan capability. */
+    hasAsymmetricCap(): boolean {
+        return this.caps?.asymmetric === true;
+    }
+
     /** Run one diff scan (scanDiff / scanDiffDelta). Must be connected first. */
     scanDiff(
         config: ScanConfig,
         diffs: Array<Record<string, unknown>>,
         options: DaemonScanDiffOptions,
     ): Promise<{ report: unknown; stats: unknown }> {
-        return this.executeTimedRequest<{ report: unknown; stats: unknown }>(
-            SCAN_TIMEOUT_MS,
-            'SCAN_TIMEOUT',
-            (pending) => {
-                this.pendingScanDiff = pending;
-            },
-            (messageId, requestId) => {
-                this.sendDaemonMessage({
-                    v: 1,
-                    id: messageId,
-                    type: MSG_TYPE_SCAN_DIFF,
-                    params: {
-                        requestId,
-                        config: config as unknown as Record<string, unknown>,
-                        diffs,
-                        options: formatDaemonDiffOptions(options),
-                    },
-                });
-            },
-        );
+        return this.executeTimedRequest((messageId, requestId) => {
+            this.sendDaemonMessage({
+                v: 1,
+                id: messageId,
+                type: MSG_TYPE_SCAN_DIFF,
+                params: {
+                    requestId,
+                    config: config as unknown as Record<string, unknown>,
+                    diffs,
+                    options: formatDaemonDiffOptions(options),
+                },
+            });
+        });
     }
 
     /**
-     * Send one extended request (`scan_asymmetric`, `scan_snapshot`, or `slice_audit`) via the
-     * shared extended slot. Must be connected first.
+     * Send a `scan_asymmetric`, `scan_snapshot`, or `slice_audit` request on the connected daemon.
      */
     requestExtended(
         buildFrame: (messageId: number, requestId: string) => DaemonMessage,
     ): Promise<{ report: unknown; stats: unknown }> {
-        return this.executeTimedRequest<{ report: unknown; stats: unknown }>(
-            SCAN_TIMEOUT_MS,
-            'SCAN_TIMEOUT',
-            (pending) => {
-                this.pendingExtended = pending;
-            },
-            (messageId, requestId) => {
-                this.sendDaemonMessage(buildFrame(messageId, requestId));
-            },
-        );
+        return this.executeTimedRequest((messageId, requestId) => {
+            this.sendDaemonMessage(buildFrame(messageId, requestId));
+        });
     }
 
     /** Run an asymmetric prefill/decode scan on changed inputs. */
@@ -489,6 +448,7 @@ export class DaemonClient {
     }
 
     private handleHelloAck(msg: HelloAckMessage): void {
+        if (this.pendingHello?.id !== msg.id) return;
         if (msg.protocol !== PROTOCOL_VERSION || msg.version !== PROTOCOL_SOFTWARE_VERSION) {
             this.pendingHello?.reject(
                 new Error(
@@ -503,40 +463,23 @@ export class DaemonClient {
     }
 
     private handleScanDone(msg: ScanDoneMessage): void {
-        if (this.pendingScanDiff) {
-            this.pendingScanDiff.resolve({ report: msg.report, stats: msg.stats });
-            this.pendingScanDiff = null;
-            return;
-        }
-        if (this.pendingExtended) {
-            this.pendingExtended.resolve({ report: msg.report, stats: msg.stats });
-            this.pendingExtended = null;
-            return;
-        }
-        if (this.pendingScan) {
-            this.pendingScan.resolve({
-                report: msg.report as unknown as ScanReport,
-                stats: msg.stats as unknown as WarmStats,
-            });
-            this.pendingScan = null;
+        const pending = this.pendingScans.get(msg.id);
+        if (pending?.requestId === msg.requestId) {
+            pending.resolve({ report: msg.report, stats: msg.stats });
         }
     }
 
     private handleError(msg: ErrorMessage): void {
-        if (msg.requestId) {
-            if (this.pendingScanDiff) {
-                this.pendingScanDiff.reject(new Error(`DAEMON_ERROR(${msg.code}): ${msg.message}`));
-            }
-            if (this.pendingExtended) {
-                this.pendingExtended.reject(new Error(`DAEMON_ERROR(${msg.code}): ${msg.message}`));
-            }
-            if (this.pendingScan) {
-                this.pendingScan.reject(new Error(`DAEMON_ERROR(${msg.code}): ${msg.message}`));
-            }
+        const handshake = this.pendingHello;
+        if (handshake?.id === msg.id && msg.requestId === undefined) {
+            this.pendingHello = null;
+            handshake.reject(new Error(`${msg.code}: ${msg.message}`));
+            return;
         }
-        this.pendingScanDiff = null;
-        this.pendingExtended = null;
-        this.pendingScan = null;
+        const pending = this.pendingScans.get(msg.id);
+        if (pending && (msg.requestId === undefined || pending.requestId === msg.requestId)) {
+            pending.reject(new Error(`DAEMON_ERROR(${msg.code}): ${msg.message}`));
+        }
     }
 
     private handlePong(_msg: PongMessage): void {

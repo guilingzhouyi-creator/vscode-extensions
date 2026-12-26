@@ -1,7 +1,7 @@
 ---
 name: praxis-vfs-and-trajectory-learning
 description: >-
-  【触发：isolate/test/dirty/gaming/LayerVFS/MCTS/recipe/plugin】Govern LayerVFS CAS forks, 3-ply MCTS exploration, AAS auto-fix transforms, and preset trajectory plugins.
+  【触发：isolate/dirty/gaming/LayerVFS/MCTS/plugin】LayerVFS CAS forks, 3-ply MCTS search, AAS fixes & trajectory plugins.
 ---
 
 # praxis-vfs-and-trajectory-learning — Praxis Review Gate Chain, LayerVFS & Trajectory Recipes
@@ -9,14 +9,8 @@ description: >-
 Governs `PraxisReviewClient` SDK, `ReviewGateChain` (`GAT-*`), LayerVFS CAS sandbox + 3-ply MCTS tournament, and `TrajectoryLearningService` recipe extraction.
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[sparse-moe-and-ast-routing](../sparse-moe-and-ast-routing/SKILL.md) → **本技能** → [rust-engineering](../rust-engineering/SKILL.md)；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：Auto-Refactor Engine（链上第 3 步）
-- **协作专员**：原型 `cli-engine`：`ar-construct`、`ar-review`、`ar-refactor`、`ar-explore`
-- **何时联动**：Debug LayerVFS forks, 3-ply MCTS, or preset recipe plugins → `praxis-vfs-and-trajectory-learning` + `auto-refactor-dev` + `test-benchmark-engineering`
+- **联动**：[sparse-moe-and-ast-routing](../sparse-moe-and-ast-routing/SKILL.md) → **本技能** → [rust-engineering](../rust-engineering/SKILL.md)（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；Auto-Refactor Engine（链上第 3 步））
+- **专员**：原型 `cli-engine`：`ar-construct`、`ar-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Praxis SDK, Dual-Surface Diff & `ReviewGateChain` (`GAT-*`)
@@ -33,15 +27,15 @@ Governs `PraxisReviewClient` SDK, `ReviewGateChain` (`GAT-*`), LayerVFS CAS sand
 
 ## 3. Trajectory Recipes, Auto-Fix Ops & Telemetry (`src/core/trajectory/`)
 
-- **Preset Plugins & `GOV-GAM-001`**: Extract `BeforeAST -> AfterAST` recipes via `PraxisTrajectoryLearningService` + `loadTrajectoryPluginsFromPresets` (`presets/godot-game.config.json`); `ChangeQualityArbiter` + `PatchArbiter` (`live newIssues`, `antiGaming.ts`) reject `BLOCK_GAMING_DETECTED`.
+- **Preset Plugins & `GOV-GAM-001`**: Extract `BeforeAST -> AfterAST` recipes via `PraxisTrajectoryLearningService` + `loadTrajectoryPluginsFromPresets` (`presets/godot-game.config.json`); `ChangeQualityArbiter` + `PatchArbiter` (`live newIssues`, `anti-gaming.ts`) reject `BLOCK_GAMING_DETECTED`.
 - **Auto-Fix (`fix-dispatcher.ts`, `diagnostic-catalog.ts`)**: Run `PatchEngine` `insertAnchor` (`after_imports`) & AAS patches (`SIM-TRN-001`, `HYG-WRAP-001`, `HYG-DED-001`, `HYG-STB-002`) with 377/377 catalog coverage.
-- **Compact Ledger (`.refactor-trajectory/`, `baselines/`)**: Entries $<350$B, `*Ms` timestamps, PID-salted atomic `rename` (`GOV-PRF-004`), calibrated via `harvest-calibration-outcomes.js`.
+- **Compact Ledger (`.refactor-trajectory/`, `baselines/`)**: Entries $<350$B, `*Ms` timestamps, PID-salted atomic `rename` (`GOV-PRF-004`), calibrated via `dist/cli/harvest-calibration-outcomes.js`.
 
 ## 4. Verification & JIT Assets
 
 ```bash
 cd auto-refactor && npm run build && npm run validate-praxis
-node auto-refactor/scripts/validate-trajectory-learning.js && node auto-refactor/scripts/validate-compact-ledger.js
+npm --prefix auto-refactor run validate-trajectory-learning && npm --prefix auto-refactor run test:unit -- tests/unit/trajectory/compact-ledger.test.ts
 ```
 
 - [layervfs-cas-and-mcts-tournament.md](references/layervfs-cas-and-mcts-tournament.md): FastCDC, SQLite WAL CAS, sandbox lifecycle & MCTS UCT pruning.

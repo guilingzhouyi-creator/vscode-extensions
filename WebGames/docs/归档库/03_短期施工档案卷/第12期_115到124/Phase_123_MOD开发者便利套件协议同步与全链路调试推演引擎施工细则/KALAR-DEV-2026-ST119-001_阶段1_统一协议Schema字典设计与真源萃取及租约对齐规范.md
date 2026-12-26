@@ -30,8 +30,8 @@
 ## 📌 第一性原理溯源指针
 
 * **精准上游规范指针**：
-  * [`ClientRequestEnvelopeDTO`](../../../../../backend/domains/world_state/dto/client_request_envelope_dto.gd)：统一前端客户端请求信封定义
-  * [`UnifiedResponseEnvelopeDTO`](../../../../../backend/domains/world_state/dto/unified_response_envelope_dto.gd)：统一服务端响应信封定义
+  * [`ClientRequestEnvelopeDTO`](../../../../../backend/contracts/envelopes/client_request_envelope_dto.gd)：统一前端客户端请求信封定义
+  * [`UnifiedResponseEnvelopeDTO`](../../../../../backend/contracts/envelopes/unified_response_envelope_dto.gd)：统一服务端响应信封定义
   * [`HumanControlLeaseManager`](../../../../../backend/domains/world_state/services/human_control_lease_manager.gd)：人类控制租约管理器（`DEFAULT_LEASE_WINDOW_MS = 3000`）
   * [`EscMenuBackendService`](../../../../../backend/domains/world_state/services/esc_menu_backend_service.gd)：ESC 系统菜单 5 大指令与参数规范
   * [`sync_mod_sdk.py`](../../../../../scripts/py/sync_mod_sdk.py)：MOD SDK 权威真源静态萃取引擎

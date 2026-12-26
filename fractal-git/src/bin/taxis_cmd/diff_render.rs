@@ -20,9 +20,12 @@ use fg_algorithms::{
 };
 
 use super::common::print_json;
-use super::diff::{DiffRequest, DiffScope, FileComparison};
+use super::diff::{DiffRenderMode, DiffRequest, DiffScope, FileComparison};
 use super::repo_view::RepoView;
 use super::tree_view::write_record;
+
+#[path = "diff_advanced_render.rs"]
+mod advanced_render;
 
 /// Label Git prints for a side that does not exist.
 const DEV_NULL: &str = "/dev/null";
@@ -53,16 +56,41 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
     comparisons: &[FileComparison],
     width: usize,
 ) {
+    render_text_with_mode(
+        sink,
+        request,
+        DiffRenderMode::default(),
+        (comparisons, width),
+    );
+}
+
+/// Renders the text patch to an arbitrary writer with optional advanced diff modes.
+pub(crate) fn render_text_with_mode<W: std::io::Write>(
+    sink: &mut W,
+    request: &DiffRequest,
+    mode: DiffRenderMode,
+    target: (&[FileComparison], usize),
+) {
+    let (comparisons, width) = target;
     let layout = measure_stat_layout(comparisons, terminal_columns());
+    let mut scratch = String::with_capacity(128);
     for comparison in comparisons {
+        use std::fmt::Write as _;
+
         if request.name_only {
             let _ = write_record(sink, comparison.path(), request.nul_terminated);
             continue;
         }
 
         if request.name_status {
-            let line = format!("{}\t{}", comparison.status_code(), comparison.path());
-            let _ = write_record(sink, &line, request.nul_terminated);
+            scratch.clear();
+            let _ = write!(
+                scratch,
+                "{}\t{}",
+                comparison.status_code(),
+                comparison.path()
+            );
+            let _ = write_record(sink, &scratch, request.nul_terminated);
             continue;
         }
 
@@ -74,17 +102,45 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
             continue;
         }
 
+        if mode.agent_compact {
+            if comparison.is_binary() {
+                scratch.clear();
+                let _ = write!(scratch, "=== {} (binary) ===", comparison.path());
+                let _ = write_record(sink, &scratch, false);
+                continue;
+            }
+            if comparison.mode_changed()
+                && comparison.old_text == comparison.new_text
+                && comparison.score.is_none()
+            {
+                scratch.clear();
+                let _ = write!(scratch, "=== {} (+0/-0, moves=0) ===", comparison.path());
+                let _ = write_record(sink, &scratch, false);
+                write_mode_only_header(sink, comparison, false);
+                continue;
+            }
+            advanced_render::render_advanced_comparison(sink, (request, mode), (comparison, width));
+            continue;
+        }
+
         // --no-prefix drops the a/ and b/ components from every path the patch prints.
-        let header = match request.no_prefix {
-            true => format!("diff --git {} {}", comparison.old_path, comparison.new_path),
-            false => format!(
+        scratch.clear();
+        if request.no_prefix {
+            let _ = write!(
+                scratch,
+                "diff --git {} {}",
+                comparison.old_path, comparison.new_path
+            );
+        } else {
+            let _ = write!(
+                scratch,
                 "diff --git a/{} b/{}",
                 comparison.old_path, comparison.new_path
-            ),
-        };
+            );
+        }
         // -z terminates path lists with NUL for --name-only and --name-status only. Git keeps
         // newlines in the patch body, so a patch consumer can still read it line by line.
-        let _ = write_record(sink, &header, false);
+        let _ = write_record(sink, &scratch, false);
 
         // A pure mode change has no content difference, so Git prints the metadata and stops.
         if comparison.mode_changed()
@@ -97,15 +153,19 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
 
         if comparison.is_binary() {
             write_file_header(sink, comparison, width, request.nul_terminated);
-            let _ = write_record(
-                sink,
-                &format!(
-                    "Binary files {} and {} differ",
-                    side_label(comparison, true, request.no_prefix),
-                    side_label(comparison, false, request.no_prefix)
-                ),
-                request.nul_terminated,
+            scratch.clear();
+            let _ = write!(
+                scratch,
+                "Binary files {} and {} differ",
+                side_label(comparison, true, request.no_prefix),
+                side_label(comparison, false, request.no_prefix)
             );
+            let _ = write_record(sink, &scratch, request.nul_terminated);
+            continue;
+        }
+
+        if mode.word_diff || mode.detect_moves {
+            advanced_render::render_advanced_comparison(sink, (request, mode), (comparison, width));
             continue;
         }
 
@@ -128,15 +188,19 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
         write_path_lines(sink, comparison, request.no_prefix);
         render_patch(sink, &patch, &old_text, &new_text, false);
     }
-    if request.stat_only && !comparisons.is_empty() {
+    if request.stat_only && !request.name_only && !request.name_status && !comparisons.is_empty() {
         write_stat_summary(sink, comparisons, false);
     }
 }
 
-/// Renders the text patch to standard output.
-pub(crate) fn report_text(request: &DiffRequest, comparisons: &[FileComparison], width: usize) {
+/// Renders the text patch to standard output with optional advanced diff modes.
+pub(crate) fn report_text_with_mode(
+    request: &DiffRequest,
+    mode: DiffRenderMode,
+    target: (&[FileComparison], usize),
+) {
     let mut sink = std::io::stdout();
-    render_text_to_writer(&mut sink, request, comparisons, width);
+    render_text_with_mode(&mut sink, request, mode, target);
 }
 /// Writes the metadata of a comparison whose only change is the recorded mode.
 fn write_mode_only_header(
@@ -321,7 +385,10 @@ fn render_patch(
     // at `-1` is what lets the first hunk search all the way to the top of the file.
     let mut funclineprev: isize = -1;
     let mut heading: Option<&str> = None;
+    let mut scratch = String::with_capacity(128);
     for hunk in &patch.hunks {
+        use std::fmt::Write as _;
+
         // Git searches from `s1 - 1`, one line above the hunk's first old line, and remembers that
         // same value as the next hunk's exclusive lower bound.
         let search_start = heading_search_start(hunk.old_start, hunk.old_count) - 1;
@@ -334,32 +401,38 @@ fn render_patch(
         // every single-line change, which is most of them.
         let old_range = render_range(hunk.old_start, hunk.old_count);
         let new_range = render_range(hunk.new_start, hunk.new_count);
-        let header = format!(
-            "@@ -{old_range} +{new_range} @@{}",
-            heading.map(|text| format!(" {text}")).unwrap_or_default()
-        );
-        let _ = write_record(sink, &header, nul_terminated);
+        scratch.clear();
+        let _ = write!(scratch, "@@ -{old_range} +{new_range} @@");
+        if let Some(text) = heading {
+            scratch.push(' ');
+            scratch.push_str(text);
+        }
+        let _ = write_record(sink, &scratch, nul_terminated);
         let mut old_cursor = hunk.old_start;
         let mut new_cursor = hunk.new_start;
         for line in &hunk.lines {
-            let (rendered, missing_old, missing_new) = match line {
-                PatchLineRef::Context(text) => (
-                    format!(" {text}"),
-                    old_cursor == old_total && !old_terminated,
-                    new_cursor == new_total && !new_terminated,
-                ),
-                PatchLineRef::Addition(text) => (
-                    format!("+{text}"),
-                    false,
-                    new_cursor == new_total && !new_terminated,
-                ),
-                PatchLineRef::Deletion(text) => (
-                    format!("-{text}"),
-                    old_cursor == old_total && !old_terminated,
-                    false,
-                ),
+            scratch.clear();
+            let (missing_old, missing_new) = match line {
+                PatchLineRef::Context(text) => {
+                    scratch.push(' ');
+                    scratch.push_str(text);
+                    (
+                        old_cursor == old_total && !old_terminated,
+                        new_cursor == new_total && !new_terminated,
+                    )
+                }
+                PatchLineRef::Addition(text) => {
+                    scratch.push('+');
+                    scratch.push_str(text);
+                    (false, new_cursor == new_total && !new_terminated)
+                }
+                PatchLineRef::Deletion(text) => {
+                    scratch.push('-');
+                    scratch.push_str(text);
+                    (old_cursor == old_total && !old_terminated, false)
+                }
             };
-            let _ = write_record(sink, &rendered, nul_terminated);
+            let _ = write_record(sink, &scratch, nul_terminated);
             // A context line at the end of both files satisfies both conditions at once, and Git
             // prints the marker once. Emitting it per side would duplicate the line.
             if missing_old || missing_new {
@@ -792,5 +865,89 @@ mod tests {
             ),
             ".../references/praxis-client-and-diff-topology.md"
         );
+    }
+
+    #[test]
+    fn agent_compact_reduces_moved_60_line_function_by_at_least_60_percent() {
+        let mut moved_old = String::new();
+        let mut moved_new = String::new();
+        for idx in 0..58usize {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                moved_old,
+                "    let step_{idx} = compute_step(input, {idx});"
+            );
+            let val = match idx {
+                15 => 7777,
+                42 => 8888,
+                _ => idx,
+            };
+            let _ = writeln!(
+                moved_new,
+                "    let step_{idx} = compute_step(input, {val});"
+            );
+        }
+        let anchor = "fn anchor_fn(x: usize) -> usize {\n    x + 1\n} // anchor\n".repeat(25);
+        let old_src = format!("fn big_moved(input: usize) {{\n{moved_old}}}\n{anchor}");
+        let new_src = format!("{anchor}fn big_moved(input: usize) {{\n{moved_new}}}\n");
+        let comparison = super::FileComparison {
+            old_path: "src/lib.rs".to_string(),
+            new_path: "src/lib.rs".to_string(),
+            old_text: Some(old_src.into_bytes()),
+            new_text: Some(new_src.into_bytes()),
+            old_mode: Some(fg_core::models::FileMode::RegularFile),
+            new_mode: Some(fg_core::models::FileMode::RegularFile),
+            score: None,
+        };
+
+        let mut unified_out = Vec::new();
+        super::render_text_to_writer(
+            &mut unified_out,
+            &super::DiffRequest::default(),
+            std::slice::from_ref(&comparison),
+            7,
+        );
+
+        let mut compact_out = Vec::new();
+        let compact_mode = super::DiffRenderMode {
+            agent_compact: true,
+            ..super::DiffRenderMode::default()
+        };
+        super::render_text_with_mode(
+            &mut compact_out,
+            &super::DiffRequest::default(),
+            compact_mode,
+            (std::slice::from_ref(&comparison), 7),
+        );
+        let compact_text = String::from_utf8(compact_out).expect("utf8");
+        assert!(compact_text.contains("=== src/lib.rs ("), "{compact_text}");
+        assert!(compact_text.contains("moves=1) ==="), "{compact_text}");
+        assert!(compact_text.contains("~ MOVE L1-L60 -> "), "{compact_text}");
+        assert!(compact_text.contains("2 inline edits)"), "{compact_text}");
+        assert!(compact_text.contains("[-15-]{+7777+}"), "{compact_text}");
+        assert!(compact_text.contains("[-42-]{+8888+}"), "{compact_text}");
+        assert!(!compact_text.contains("let step_10"), "{compact_text}");
+        assert!(
+            compact_text.len() * 100 <= unified_out.len() * 40,
+            "expected >=60% reduction: compact={} unified={}",
+            compact_text.len(),
+            unified_out.len()
+        );
+
+        let mut word_out = Vec::new();
+        let word_mode = super::DiffRenderMode {
+            word_diff: true,
+            detect_moves: true,
+            ..super::DiffRenderMode::default()
+        };
+        super::render_text_with_mode(
+            &mut word_out,
+            &super::DiffRequest::default(),
+            word_mode,
+            (std::slice::from_ref(&comparison), 7),
+        );
+        let word_text = String::from_utf8(word_out).expect("utf8");
+        assert!(word_text.contains("diff --git a/src/lib.rs b/src/lib.rs"));
+        assert!(word_text.contains("~ MOVE L1-L60 -> "));
     }
 }

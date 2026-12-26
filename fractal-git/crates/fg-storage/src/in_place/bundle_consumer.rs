@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
+use sha1::{Digest, Sha1};
 
 use crate::backends::idx_writer::IdxWriter;
 use crate::backends::pack_file::{DeltaBaseSource, PackFile};
@@ -26,6 +27,10 @@ use crate::in_place::tail_truncator::TailTruncator;
 
 /// Bytes copied per streaming read while materializing the embedded packfile.
 const PACK_COPY_CHUNK_LEN: usize = 64 * 1024;
+
+/// Embedded packs up to 16 MiB are parsed directly from the staged in-memory buffer,
+/// avoiding closing and re-reading the packfile from disk.
+pub const SMALL_PACK_IN_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Maximum symbolic-reference hops followed before declaring a corrupt reference chain.
 const MAX_SYMBOLIC_HOPS: usize = 8;
@@ -89,6 +94,22 @@ impl InPlaceBundleConsumer {
         git_dir: G,
         options: &BundleConsumeOptions,
     ) -> FractalResult<BundleConsumeReport> {
+        Self::consume_bundle_with_threshold(
+            bundle_path,
+            git_dir,
+            options,
+            SMALL_PACK_IN_MEMORY_LIMIT,
+        )
+    }
+
+    /// Ingests an embedded packfile from a bundle using `in_memory_pack_limit` as the ceiling
+    /// for single-buffer in-memory pack parsing instead of streaming to disk and reloading.
+    pub fn consume_bundle_with_threshold<P: AsRef<Path>, G: AsRef<Path>>(
+        bundle_path: P,
+        git_dir: G,
+        options: &BundleConsumeOptions,
+        in_memory_pack_limit: usize,
+    ) -> FractalResult<BundleConsumeReport> {
         let source_path = bundle_path.as_ref();
         let resolved_git_dir = git_dir.as_ref();
         let pack_dir = resolved_git_dir.join("objects").join("pack");
@@ -112,49 +133,34 @@ impl InPlaceBundleConsumer {
             "staging_bundle_{process_id}_{staging_sequence}.idx"
         ));
 
-        stage_embedded_pack(source.file_mut(), header.pack_offset, &staging_pack_path)?;
+        let expected_pack_len = original_bundle_len.saturating_sub(header.pack_offset);
+        let (verified_checksum, loaded_pack, staged_pack_written) = stage_embedded_pack_and_verify(
+            source.file_mut(),
+            header.pack_offset,
+            expected_pack_len,
+            in_memory_pack_limit,
+            &pack_dir,
+            &staging_pack_path,
+        )?;
 
-        let loaded_pack = PackFile::load(&staging_pack_path)?;
         let object_count = loaded_pack.object_count();
-        let (pack_checksum, entry_metas) = loaded_pack.index_objects(&BundleNoBase)?;
+        let index_result = loaded_pack.index_objects(&BundleNoBase);
         drop(loaded_pack);
+        let (pack_checksum, entry_metas) = match index_result {
+            Ok(indexed) => indexed,
+            Err(index_err) => {
+                if staged_pack_written {
+                    let _ = fs::remove_file(&staging_pack_path);
+                }
+                return Err(index_err);
+            }
+        };
 
         let checksum_hex = pack_checksum.to_hex();
-        let final_pack_path = pack_dir.join(format!("pack-{checksum_hex}.pack"));
-        let final_idx_path = pack_dir.join(format!("pack-{checksum_hex}.idx"));
-        let pack_preexisted = final_pack_path.exists();
-        let idx_preexisted = final_idx_path.exists();
-
-        let staging_idx = File::create(&staging_idx_path).map_err(FractalError::Io)?;
-        IdxWriter::write_idx(entry_metas, &pack_checksum, &staging_idx)?;
-        staging_idx.sync_all().map_err(FractalError::Io)?;
-        drop(staging_idx);
-
-        fs::rename(&staging_pack_path, &final_pack_path).map_err(FractalError::Io)?;
-        fs::rename(&staging_idx_path, &final_idx_path).map_err(FractalError::Io)?;
-
-        // Recompute the trailer hash over the bundle's own pack bytes and reject any mismatch
-        // before a single reference can move.
-        let verified_checksum =
-            match BundleEngine::verify_pack_checksum(source.file_mut(), header.pack_offset) {
-                Ok(checksum) => checksum,
-                Err(verification_error) => {
-                    discard_published_pack(
-                        &final_pack_path,
-                        &final_idx_path,
-                        pack_preexisted,
-                        idx_preexisted,
-                    );
-                    return Err(verification_error);
-                }
-            };
         if verified_checksum != pack_checksum {
-            discard_published_pack(
-                &final_pack_path,
-                &final_idx_path,
-                pack_preexisted,
-                idx_preexisted,
-            );
+            if staged_pack_written {
+                let _ = fs::remove_file(&staging_pack_path);
+            }
             return Err(FractalError::CorruptStore(format!(
                 "bundle pack trailer {verified} does not match the indexed pack checksum {pack_checksum}",
                 verified = verified_checksum.to_hex(),
@@ -162,19 +168,39 @@ impl InPlaceBundleConsumer {
             )));
         }
 
-        for planned_ref_update in &planned_ref_updates {
-            cas_write_ref(resolved_git_dir, planned_ref_update)?;
+        let final_pack_path = pack_dir.join(format!("pack-{checksum_hex}.pack"));
+        let final_idx_path = pack_dir.join(format!("pack-{checksum_hex}.idx"));
+        let idx_preexisted = final_idx_path.exists();
+
+        if !idx_preexisted {
+            let staging_idx = File::create(&staging_idx_path).map_err(FractalError::Io)?;
+            IdxWriter::write_idx(entry_metas, &pack_checksum, &staging_idx)?;
+            staging_idx.sync_all().map_err(FractalError::Io)?;
+            drop(staging_idx);
         }
 
-        let bundle_bytes_reclaimed = if options.truncate_source {
-            source.truncate_to_zero()?
+        if staged_pack_written && !final_pack_path.exists() {
+            fs::rename(&staging_pack_path, &final_pack_path).map_err(FractalError::Io)?;
+        } else if staged_pack_written {
+            let _ = fs::remove_file(&staging_pack_path);
+        }
+        if !idx_preexisted {
+            fs::rename(&staging_idx_path, &final_idx_path).map_err(FractalError::Io)?;
+        }
+
+        let native_container = fg_native::container_path(resolved_git_dir);
+        if native_container.is_file() {
+            cas_write_native_refs_batch(&native_container, &planned_ref_updates)?;
         } else {
-            0
-        };
-        let source_retained_bytes = if options.truncate_source {
-            0
+            for planned_ref_update in &planned_ref_updates {
+                cas_write_ref(resolved_git_dir, planned_ref_update)?;
+            }
+        }
+
+        let (bundle_bytes_reclaimed, source_retained_bytes) = if options.truncate_source {
+            (source.truncate_to_zero()?, 0)
         } else {
-            original_bundle_len
+            (0, original_bundle_len)
         };
 
         Ok(BundleConsumeReport {
@@ -185,20 +211,6 @@ impl InPlaceBundleConsumer {
             source_truncated: options.truncate_source,
             source_retained_bytes,
         })
-    }
-
-    /// Ingests a bundle and truncates it in place, preserving the historical destructive entry point.
-    pub fn consume_bundle_in_place<P: AsRef<Path>, G: AsRef<Path>>(
-        bundle_path: P,
-        git_dir: G,
-    ) -> FractalResult<BundleConsumeReport> {
-        Self::consume_bundle(
-            bundle_path,
-            git_dir,
-            &BundleConsumeOptions {
-                truncate_source: true,
-            },
-        )
     }
 }
 
@@ -268,44 +280,150 @@ enum HeadState {
     Detached(Oid),
 }
 
-/// Copies the embedded pack stream from `pack_offset` to the end of the bundle into a staging file.
-fn stage_embedded_pack(
+/// Copies and verifies the embedded pack stream in a single pass.
+///
+/// Packs within `in_memory_pack_limit` are read once into memory, SHA-1 verified, written to
+/// staging (unless the content-addressed final pack already exists), and handed straight to
+/// [`PackFile::parse`] without re-reading from disk. Larger packs stream through a 20-byte tail
+/// window so SHA-1 verification completes during the copy pass without seeking back.
+fn stage_embedded_pack_and_verify(
     source: &mut File,
     pack_offset: u64,
+    expected_pack_len: u64,
+    in_memory_pack_limit: usize,
+    pack_dir: &Path,
     staging_pack_path: &Path,
-) -> FractalResult<()> {
+) -> FractalResult<(Oid, PackFile, bool)> {
+    if expected_pack_len < 32 {
+        return Err(FractalError::CorruptStore(
+            "Bundle file too short for valid packfile payload".into(),
+        ));
+    }
     source
         .seek(SeekFrom::Start(pack_offset))
         .map_err(FractalError::Io)?;
+
+    if expected_pack_len <= in_memory_pack_limit as u64 {
+        let mut pack_bytes = Vec::with_capacity(expected_pack_len as usize);
+        source
+            .read_to_end(&mut pack_bytes)
+            .map_err(FractalError::Io)?;
+        if pack_bytes.len() < 32 {
+            return Err(FractalError::CorruptStore(
+                "Bundle file too short for valid packfile payload".into(),
+            ));
+        }
+        let payload_end = pack_bytes.len() - 20;
+        let calc_bytes: [u8; 20] = Sha1::digest(&pack_bytes[..payload_end]).into();
+        let mut recorded_hash = [0u8; 20];
+        recorded_hash.copy_from_slice(&pack_bytes[payload_end..]);
+        if calc_bytes != recorded_hash {
+            return Err(FractalError::HashMismatch {
+                expected: Oid::from_bytes(recorded_hash).to_hex(),
+                actual: Oid::from_bytes(calc_bytes).to_hex(),
+            });
+        }
+        let verified_oid = Oid::from_bytes(recorded_hash);
+        let final_pack_path = pack_dir.join(format!("pack-{}.pack", verified_oid.to_hex()));
+        let staged_written = if !final_pack_path.exists() {
+            let mut staging_pack = File::create(staging_pack_path).map_err(FractalError::Io)?;
+            staging_pack
+                .write_all(&pack_bytes)
+                .map_err(FractalError::Io)?;
+            staging_pack.sync_all().map_err(FractalError::Io)?;
+            true
+        } else {
+            false
+        };
+        let loaded = PackFile::parse(staging_pack_path.to_path_buf(), pack_bytes)?;
+        return Ok((verified_oid, loaded, staged_written));
+    }
+
+    let verified_oid = stage_streaming_with_sha1(source, staging_pack_path)?;
+    let loaded = match PackFile::load(staging_pack_path) {
+        Ok(pack) => pack,
+        Err(load_err) => {
+            let _ = fs::remove_file(staging_pack_path);
+            return Err(load_err);
+        }
+    };
+    Ok((verified_oid, loaded, true))
+}
+
+/// Streams an embedded packfile to `staging_pack_path` while computing its SHA-1 trailer in one pass.
+fn stage_streaming_with_sha1(source: &mut File, staging_pack_path: &Path) -> FractalResult<Oid> {
     let mut staging_pack = File::create(staging_pack_path).map_err(FractalError::Io)?;
     let mut buffer = vec![0u8; PACK_COPY_CHUNK_LEN];
+    let mut hasher = Sha1::new();
+    let mut tail = [0u8; 20];
+    let mut tail_len = 0usize;
+    let mut total_bytes = 0u64;
+
     loop {
-        let bytes_read = source.read(&mut buffer).map_err(FractalError::Io)?;
+        let bytes_read = match source.read(&mut buffer) {
+            Ok(count) => count,
+            Err(read_err) => {
+                drop(staging_pack);
+                let _ = fs::remove_file(staging_pack_path);
+                return Err(FractalError::Io(read_err));
+            }
+        };
         if bytes_read == 0 {
             break;
         }
-        staging_pack
-            .write_all(&buffer[..bytes_read])
-            .map_err(FractalError::Io)?;
+        let chunk = &buffer[..bytes_read];
+        if let Err(write_err) = staging_pack.write_all(chunk) {
+            drop(staging_pack);
+            let _ = fs::remove_file(staging_pack_path);
+            return Err(FractalError::Io(write_err));
+        }
+        total_bytes += bytes_read as u64;
+        if bytes_read >= 20 {
+            hasher.update(&tail[..tail_len]);
+            let prefix_len = bytes_read - 20;
+            hasher.update(&chunk[..prefix_len]);
+            tail.copy_from_slice(&chunk[prefix_len..]);
+            tail_len = 20;
+        } else {
+            let combined = tail_len + bytes_read;
+            if combined <= 20 {
+                tail[tail_len..combined].copy_from_slice(chunk);
+                tail_len = combined;
+            } else {
+                let flush_len = combined - 20;
+                hasher.update(&tail[..flush_len]);
+                let keep_from_tail = tail_len - flush_len;
+                tail.copy_within(flush_len..tail_len, 0);
+                tail[keep_from_tail..keep_from_tail + bytes_read].copy_from_slice(chunk);
+                tail_len = 20;
+            }
+        }
     }
-    staging_pack.sync_all().map_err(FractalError::Io)
-}
 
-/// Removes freshly published pack files after a trailer rejection, leaving pre-existing ones alone.
-fn discard_published_pack(
-    pack_path: &Path,
-    idx_path: &Path,
-    pack_preexisted: bool,
-    idx_preexisted: bool,
-) {
-    // Best-effort cleanup: the checksum error is the diagnosis, and a stray pack file stays inert
-    // for as long as no reference points at it.
-    if !pack_preexisted {
-        let _ = fs::remove_file(pack_path);
+    if total_bytes < 32 || tail_len != 20 {
+        drop(staging_pack);
+        let _ = fs::remove_file(staging_pack_path);
+        return Err(FractalError::CorruptStore(
+            "Bundle file too short for valid packfile payload".into(),
+        ));
     }
-    if !idx_preexisted {
-        let _ = fs::remove_file(idx_path);
+
+    let calc_bytes: [u8; 20] = hasher.finalize().into();
+    if calc_bytes != tail {
+        drop(staging_pack);
+        let _ = fs::remove_file(staging_pack_path);
+        return Err(FractalError::HashMismatch {
+            expected: Oid::from_bytes(tail).to_hex(),
+            actual: Oid::from_bytes(calc_bytes).to_hex(),
+        });
     }
+
+    if let Err(sync_err) = staging_pack.sync_all() {
+        drop(staging_pack);
+        let _ = fs::remove_file(staging_pack_path);
+        return Err(FractalError::Io(sync_err));
+    }
+    Ok(Oid::from_bytes(tail))
 }
 
 /// Compare-and-swap plan paired with the public projection of the references it advances.
@@ -374,8 +492,17 @@ fn record_reference_update(
     }
 }
 
-/// Reads the repository HEAD into a typed state.
+/// Reads the repository HEAD into a typed state, routing native TAXC containers through `repo.txc`.
 fn read_head_state(git_dir: &Path) -> FractalResult<HeadState> {
+    let container = fg_native::container_path(git_dir);
+    if container.is_file() {
+        let (head, _) = fg_native::RepoDocument::load_head_and_refs(&container)
+            .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
+        return Ok(match head {
+            fg_native::HeadState::Symbolic { target } => HeadState::Symbolic(target),
+            fg_native::HeadState::Detached { oid } => HeadState::Detached(oid),
+        });
+    }
     let head_path = git_dir.join("HEAD");
     match fs::read_to_string(&head_path) {
         Ok(body) => {
@@ -399,10 +526,22 @@ fn read_head_state(git_dir: &Path) -> FractalResult<HeadState> {
     }
 }
 
-/// Resolves a reference to its object id, preferring loose refs over `packed-refs`.
+/// Resolves a reference to its object id, using `repo.txc` when present or loose/`packed-refs`.
 fn read_ref_oid(git_dir: &Path, name: &str) -> FractalResult<Option<Oid>> {
     validate_ref_name_like(name)?;
-    let mut current_name = name.to_string();
+    let container = fg_native::container_path(git_dir);
+    if container.is_file() {
+        let (head, refs) = fg_native::RepoDocument::load_head_and_refs(&container)
+            .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
+        if name == "HEAD" {
+            return Ok(match head {
+                fg_native::HeadState::Detached { oid } => Some(oid),
+                fg_native::HeadState::Symbolic { target } => refs.get(&target).map(|r| r.oid),
+            });
+        }
+        return Ok(refs.get(name).map(|r| r.oid));
+    }
+    let mut current_name = String::from(name);
     for _ in 0..MAX_SYMBOLIC_HOPS {
         let loose_path = ref_path_inside(git_dir, &current_name)?;
         match fs::read_to_string(&loose_path) {
@@ -411,7 +550,8 @@ fn read_ref_oid(git_dir: &Path, name: &str) -> FractalResult<Option<Oid>> {
                 if let Some(target) = trimmed.strip_prefix("ref:") {
                     let target_name = target.trim();
                     validate_ref_name_like(target_name)?;
-                    current_name = target_name.to_string();
+                    current_name.clear();
+                    current_name.push_str(target_name);
                     continue;
                 }
                 let oid = Oid::from_hex(trimmed).map_err(|_| {
@@ -506,8 +646,12 @@ fn ref_path_inside(git_dir: &Path, name: &str) -> FractalResult<PathBuf> {
     Ok(joined)
 }
 
-/// Publishes one reference update with compare-and-swap semantics under a `<name>.lock` file.
+/// Publishes one reference update with compare-and-swap semantics inside `repo.txc` or `<name>.lock`.
 fn cas_write_ref(git_dir: &Path, update: &BundleRefUpdate) -> FractalResult<()> {
+    let container = fg_native::container_path(git_dir);
+    if container.is_file() {
+        return cas_write_native_refs_batch(&container, std::slice::from_ref(update));
+    }
     let name = update.target.as_str();
     let lock_path = ref_path_inside(git_dir, &format!("{name}{REF_LOCK_SUFFIX}"))?;
     if let Some(parent) = lock_path.parent() {
@@ -544,6 +688,79 @@ fn cas_write_ref(git_dir: &Path, update: &BundleRefUpdate) -> FractalResult<()> 
     Ok(())
 }
 
+fn cas_conflict_err(name: &str, expected: Option<Oid>, current: Option<Oid>) -> FractalError {
+    FractalError::RefConflict(format!(
+        "CAS ref update conflict on {name}: expected {:?}, got {:?}",
+        expected.map(|oid| oid.to_hex()),
+        current.map(|oid| oid.to_hex()),
+    ))
+}
+
+fn check_native_ref_precondition(
+    head_detached: Option<Oid>,
+    refs: &fg_native::RefsSection,
+    update: &BundleRefUpdate,
+) -> FractalResult<()> {
+    let current = if update.target == "HEAD" {
+        if head_detached.is_none() {
+            return Err(FractalError::RefConflict(
+                "HEAD became symbolic while the bundle ingest held its lock".into(),
+            ));
+        }
+        head_detached
+    } else {
+        refs.get(&update.target).map(|rec| rec.oid)
+    };
+    if current != update.expected_old {
+        return Err(cas_conflict_err(
+            &update.target,
+            update.expected_old,
+            current,
+        ));
+    }
+    Ok(())
+}
+
+/// Applies all CAS reference updates atomically inside `repo.txc` with zero write on conflict.
+fn cas_write_native_refs_batch(container: &Path, updates: &[BundleRefUpdate]) -> FractalResult<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let mut cas_conflict: Option<FractalError> = None;
+    fg_native::RepoDocument::mutate_sections_atomic(container, |txn| {
+        let head_detached = match txn.head()? {
+            fg_native::HeadState::Detached { oid } => Some(*oid),
+            fg_native::HeadState::Symbolic { .. } => None,
+        };
+        let conflict = {
+            let refs = txn.refs()?;
+            updates
+                .iter()
+                .find_map(|upd| check_native_ref_precondition(head_detached, refs, upd).err())
+        };
+        if let Some(err) = conflict {
+            cas_conflict = Some(err);
+            return Ok(fg_native::MutationOutcome::Unchanged(()));
+        }
+        for update in updates {
+            if update.target == "HEAD" {
+                *txn.head_mut()? = fg_native::HeadState::Detached {
+                    oid: update.new_oid,
+                };
+            } else {
+                txn.refs_mut()?.upsert(fg_native::RefRecord {
+                    name: update.target.clone(),
+                    oid: update.new_oid,
+                    peeled: None,
+                })?;
+            }
+        }
+        Ok(fg_native::MutationOutcome::Commit(()))
+    })
+    .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
+    cas_conflict.map_or(Ok(()), Err)
+}
+
 /// Verifies the expected old value under the lock and writes the new object id into the lock file.
 fn write_locked_ref(
     git_dir: &Path,
@@ -553,11 +770,7 @@ fn write_locked_ref(
     let name = update.target.as_str();
     let current = current_target_oid(git_dir, name)?;
     if current != update.expected_old {
-        return Err(FractalError::RefConflict(format!(
-            "CAS ref update conflict on {name}: expected {:?}, got {:?}",
-            update.expected_old.map(|oid| oid.to_hex()),
-            current.map(|oid| oid.to_hex()),
-        )));
+        return Err(cas_conflict_err(name, update.expected_old, current));
     }
     lock_file
         .write_all(format!("{}\n", update.new_oid.to_hex()).as_bytes())
@@ -600,12 +813,8 @@ mod tests {
 
     /// Writes a one-object bundle and returns its on-disk length.
     fn write_synthetic_bundle(bundle_path: &Path, oid: Oid, ref_name: &str) -> u64 {
-        let delta_item = PackDeltaItem::new(
-            oid,
-            ObjectKind::Blob,
-            b"Sample blob inside bundle".to_vec(),
-            None,
-        );
+        let delta_item =
+            PackDeltaItem::new(oid, ObjectKind::Blob, b"Sample blob inside bundle".to_vec());
         let chains = fg_algorithms::pack::find_pack_deltas(vec![delta_item], 10, 50);
         let mut bundle_file = File::create(bundle_path).expect("create bundle");
         let references = vec![(oid, ref_name.to_string())];
@@ -630,8 +839,14 @@ mod tests {
         assert!(initial_bundle_size > 0);
 
         // 2. Consume bundle in-place into repository
-        let report = InPlaceBundleConsumer::consume_bundle_in_place(&bundle_path, &git_dir)
-            .expect("consume in place");
+        let report = InPlaceBundleConsumer::consume_bundle(
+            &bundle_path,
+            &git_dir,
+            &BundleConsumeOptions {
+                truncate_source: true,
+            },
+        )
+        .expect("consume in place");
 
         assert_eq!(report.object_count, 1);
         assert_eq!(report.references_advanced.len(), 1);
@@ -772,5 +987,86 @@ mod tests {
             !git_dir.join("refs/heads/main.lock").exists(),
             "a refused compare-and-swap must release its lock file"
         );
+    }
+
+    #[test]
+    fn test_consume_bundle_streaming_threshold_verifies_sha1_single_pass() {
+        let dir = test_temp_dir("bnd_stream_");
+        let bundle_path = dir.path().join("source.bundle");
+        let git_dir = dir.path().join("repo.git");
+        fs::create_dir_all(&git_dir).expect("create repo git");
+
+        let oid = Oid::from_bytes([5u8; 20]);
+        write_synthetic_bundle(&bundle_path, oid, "refs/heads/main");
+
+        // Force the streaming >threshold path with a 32-byte limit.
+        let report = InPlaceBundleConsumer::consume_bundle_with_threshold(
+            &bundle_path,
+            &git_dir,
+            &BundleConsumeOptions::default(),
+            32,
+        )
+        .expect("consume streaming");
+        assert_eq!(report.object_count, 1);
+        assert_eq!(
+            fs::read_to_string(git_dir.join("refs/heads/main"))
+                .expect("read ref")
+                .trim(),
+            oid.to_hex()
+        );
+
+        // Corrupted trailer must also fail in streaming mode without advancing a second ref.
+        let bad_bundle = dir.path().join("bad.bundle");
+        let bad_git = dir.path().join("bad_repo.git");
+        fs::create_dir_all(&bad_git).expect("create bad git");
+        write_synthetic_bundle(&bad_bundle, oid, "refs/heads/main");
+        let mut bytes = fs::read(&bad_bundle).expect("read");
+        if let Some(last) = bytes.last_mut() {
+            *last ^= 0x55;
+        }
+        fs::write(&bad_bundle, &bytes).expect("write");
+        assert!(InPlaceBundleConsumer::consume_bundle_with_threshold(
+            &bad_bundle,
+            &bad_git,
+            &BundleConsumeOptions::default(),
+            32,
+        )
+        .is_err());
+        assert!(!bad_git.join("refs/heads/main").exists());
+    }
+
+    #[test]
+    fn test_native_batch_cas_aborts_atomically_with_zero_disk_write() {
+        let dir = test_temp_dir("bnd_native_cas_");
+        let git_dir = dir.path().join(".taxis");
+        let container = fg_native::RepoLayout::release(dir.path(), &git_dir)
+            .initialize()
+            .expect("init")
+            .container_path;
+        let (oid_a, oid_b) = (Oid::from_bytes([0x11; 20]), Oid::from_bytes([0x22; 20]));
+        let upd = |target: &str, expected_old, new_oid| BundleRefUpdate {
+            target: target.to_owned(),
+            expected_old,
+            new_oid,
+        };
+        let before = fs::read(&container).expect("read");
+        let conflict = [
+            upd("refs/heads/a", None, oid_a),
+            upd("refs/heads/b", Some(oid_a), oid_b),
+        ];
+        assert!(matches!(
+            cas_write_native_refs_batch(&container, &conflict),
+            Err(FractalError::RefConflict(_))
+        ));
+        assert_eq!(fs::read(&container).expect("read"), before);
+
+        let clean = [
+            upd("refs/heads/a", None, oid_a),
+            upd("refs/heads/b", None, oid_b),
+        ];
+        cas_write_native_refs_batch(&container, &clean).expect("clean batch");
+        let (_, refs) = fg_native::RepoDocument::load_head_and_refs(&container).expect("reload");
+        assert_eq!(refs.get("refs/heads/a").map(|r| r.oid), Some(oid_a));
+        assert_eq!(refs.get("refs/heads/b").map(|r| r.oid), Some(oid_b));
     }
 }

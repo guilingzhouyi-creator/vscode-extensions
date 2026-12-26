@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/monster_ecology/monster_ecology_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/monster.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/monster.json | 信号: EventBus 领域广播
 # 职责说明: 独立部位受击破坏 AP 惩罚判定、异兽吞噬过载爆体律。 容纳系数/爆体阈值/核心部位 ID 与状态字面量由 config/domains/monster.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -16,6 +17,7 @@ static func apply_part_damage(
 	part_id: String,
 	damage: float
 ) -> Dictionary:
+	# 1. 校验部位存在性与已断肢态（已破坏部位不重复扣除耐久与 AP）
 	if not monster.body_parts.has(part_id):
 		return { "success": false, "broken": false, "ap_penalty": 0 }
 
@@ -23,6 +25,7 @@ static func apply_part_damage(
 	if part.is_severed:
 		return { "success": true, "broken": true, "already_broken": true, "ap_penalty": 0 }
 
+	# 2. 扣减耐久并在归零时置位断肢状态，若为核心器官则清零核心完整度
 	part.durability_current = max(0.0, part.durability_current - damage)
 	var is_broken := false
 	var penalty := 0

@@ -7,18 +7,34 @@
 //! Responsibilities: Define [`PolyglotAstAnalysis`] and dispatch `analyze_polyglot_slice`.
 //! Exit Semantics & Design Rationale: Zero filesystem mutation and zero child processes.
 
+mod gdscript_expert;
+mod go_expert;
+mod go_rules;
 mod python_expert;
+mod python_trampoline;
+#[cfg(feature = "ast-gate")]
 mod rust_expert;
+#[cfg(feature = "ast-gate")]
 mod rust_visit_impl;
+#[cfg(feature = "ast-gate")]
 mod rust_visitor;
 mod shell_gdscript_experts;
+pub mod shell_taint;
+mod shell_taint_operands;
+#[cfg(test)]
+mod shell_taint_tests;
 
 #[cfg(test)]
 mod unit_tests;
 
+pub use shell_taint::scan_destructive_taint;
+
+#[cfg(not(feature = "ast-gate"))]
+use fg_core::error::FractalError;
 use fg_core::error::FractalResult;
 
 use crate::audit_engine::rule_registry::{AuditFinding, SnapshotFileSlice, SourceLanguage};
+use crate::audit_engine::source_mask::MaskedSource;
 
 /// Structural metrics and findings emitted by polyglot experts.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +49,12 @@ pub struct PolyglotAstAnalysis {
     pub internal_imports: Vec<String>,
     /// External crate/package dependencies.
     pub external_packages: Vec<String>,
+    /// Count of active pass-through forwarding wrapper functions.
+    pub trivial_forwarders: usize,
+    /// Physical lines spanned by active trampoline jump wrappers.
+    pub trampoline_lines: usize,
+    /// Maximum intra-file trampoline jump-call chain depth.
+    pub max_trampoline_chain_depth: usize,
     /// Verified SSOT findings.
     pub findings: Vec<AuditFinding>,
 }
@@ -41,23 +63,54 @@ pub struct PolyglotAstAnalysis {
 ///
 /// # Errors
 ///
-/// Propagates [`fg_core::error::FractalError::Gate`] if a rule ID fails registry validation.
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if a rule ID fails registry
+/// validation or if Rust AST evaluation is requested without the `ast-gate` feature.
 pub fn analyze_polyglot_slice(
     slice: &SnapshotFileSlice<'_>,
     language: SourceLanguage,
 ) -> FractalResult<PolyglotAstAnalysis> {
     let source = std::str::from_utf8(slice.content).unwrap_or("");
+    analyze_polyglot_source_with_masked((slice.rel_path, source), language, None)
+}
+
+pub(crate) fn analyze_polyglot_source_with_masked(
+    input: (&str, &str),
+    language: SourceLanguage,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
+    let (rel_path, source) = input;
     match language {
-        SourceLanguage::Rust => rust_expert::analyze_rust_syn_ast(slice.rel_path, source),
-        SourceLanguage::Python => python_expert::analyze_python_slice(slice.rel_path, source),
+        SourceLanguage::Rust => analyze_rust_slice(rel_path, source, pre_masked),
+        SourceLanguage::Go => go_expert::analyze_go_slice(rel_path, source, pre_masked),
+        SourceLanguage::Python => python_expert::analyze_python_slice(rel_path, source, pre_masked),
         SourceLanguage::Shell => {
-            shell_gdscript_experts::analyze_shell_slice(slice.rel_path, source)
+            shell_gdscript_experts::analyze_shell_slice(rel_path, source, pre_masked)
         }
         SourceLanguage::GdScript => {
-            shell_gdscript_experts::analyze_gdscript_slice(slice.rel_path, source)
+            gdscript_expert::analyze_gdscript_slice(rel_path, source, pre_masked)
         }
         _ => Ok(empty_polyglot_analysis()),
     }
+}
+
+#[cfg(feature = "ast-gate")]
+fn analyze_rust_slice(
+    rel_path: &str,
+    source: &str,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
+    rust_expert::analyze_rust_syn_ast(rel_path, source, pre_masked)
+}
+
+#[cfg(not(feature = "ast-gate"))]
+fn analyze_rust_slice(
+    rel_path: &str,
+    _source: &str,
+    _pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
+    Err(FractalError::PolicyViolation(format!(
+        "Rust AST audit for '{rel_path}' requires the 'ast-gate' Cargo feature"
+    )))
 }
 
 pub(super) fn empty_polyglot_analysis() -> PolyglotAstAnalysis {
@@ -67,6 +120,9 @@ pub(super) fn empty_polyglot_analysis() -> PolyglotAstAnalysis {
         function_complexities: Vec::new(),
         internal_imports: Vec::new(),
         external_packages: Vec::new(),
+        trivial_forwarders: 0,
+        trampoline_lines: 0,
+        max_trampoline_chain_depth: 0,
         findings: Vec::new(),
     }
 }

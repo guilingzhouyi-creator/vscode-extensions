@@ -22,7 +22,7 @@
  *     rules are marked fixable.
  */
 import type { GovernanceRule, GovernanceViolation, RuleEvaluationContext } from '../types';
-import { isToolOrTestScript } from '../pathScope';
+import { isToolOrTestScript } from '../path-scope';
 import { getRule, RULE_REGISTRY } from '../../rules/registry';
 import { canonicalRuleId, toCanonicalRuleId, areAliasForms } from '../../rules/aliases';
 import { isRegisteredWorkspaceRule, isBenignIdentifierToken } from '../rule-catalog-ssot';
@@ -57,14 +57,14 @@ const CANDIDATE_RULE_RE =
     /(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]{1,5}(?:-[A-Z0-9_]{2,10}){1,3}-\d{3}|L[0-5](?:-[A-Z0-9_]+)+)(?![A-Za-z0-9_-])/g;
 
 const EXEMPT_RULE_CATALOG_RE =
-    /(?:standardization|registry|dimensionLiterals|rule-catalog|builtin-rules|DOCS|dictionaries|def-use-chain|src\/core\/types)/i;
+    /(?:standardization|registry|dimension-literals|rule-catalog|builtin-rules|DOCS|dictionaries|def-use-chain|src\/core\/types)/i;
 const EXEMPT_DIR_RE = /(?:^|\/)(?:rules|reports)(?:\/|$)/i;
 
 /** Path segments and tokens that exempt a source file from rule ID catalog verification. */
 const EXEMPT_PATH_TOKENS: ReadonlySet<string> = new Set([
     'standardization',
     'registry',
-    'dimensionLiterals',
+    'dimension-literals',
     'rule-catalog',
     'builtin-rules',
     'DOCS',
@@ -439,7 +439,9 @@ export const RuleCatalogIntegrityRule: GovernanceRule = {
         const lines = ctx.lines;
 
         for (let i = 0; i < lines.length; i++) {
-            inspectRuleCatalogLine(lines[i], i, violations);
+            const line = lines[i];
+            if (!line.includes(TOKEN_HYPHEN)) continue;
+            inspectRuleCatalogLine(line, i, violations);
         }
 
         return violations.length > 0 ? violations : null;

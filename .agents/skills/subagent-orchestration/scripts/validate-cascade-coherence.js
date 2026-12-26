@@ -95,9 +95,7 @@ function diffSkillClosure(domain, arch) {
  */
 const LEGACY_NAMESPACE_COLLISIONS = Object.freeze([
   'wg-construct',
-  'wg-refactor',
   'wg-review',
-  'wg-explore',
 ]);
 
 /**

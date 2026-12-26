@@ -51,7 +51,7 @@ const MIN_ASSERTION_CHARS: usize = 8;
 
 /// Extracts bullet items from the verification content, falling back to prose lines.
 pub fn extract_assertions(verification_content: &str) -> Vec<String> {
-    let mut bullets = Vec::new();
+    let mut bullets: Vec<&str> = Vec::new();
     let mut prose = Vec::new();
     for line in verification_content.lines() {
         let trimmed = line.trim();
@@ -61,16 +61,16 @@ pub fn extract_assertions(verification_content: &str) -> Vec<String> {
         if trimmed.starts_with('-') {
             let bullet = trimmed.trim_start_matches(['-', ' ']).trim();
             if !bullet.is_empty() {
-                bullets.push(bullet.to_string());
+                bullets.push(bullet);
             }
         } else {
             prose.push(trimmed);
         }
     }
     if bullets.is_empty() && !prose.is_empty() {
-        bullets.push(prose.join(" "));
+        return vec![prose.join(" ")];
     }
-    bullets
+    bullets.into_iter().map(str::to_owned).collect()
 }
 
 /// Whether the section contains at least one falsifiable assertion.

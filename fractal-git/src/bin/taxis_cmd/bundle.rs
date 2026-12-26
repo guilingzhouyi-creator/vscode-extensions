@@ -9,17 +9,16 @@
 //!   - Git Bundle v2 specification compliance: interoperable with Git CLI (`git bundle verify`).
 //!   - Supports `create`, `verify`, and `list-heads` subcommands.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::PathBuf;
 
 use fg_algorithms::pack::{compute_basename_hash, find_pack_deltas, PackDeltaItem};
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{FileMode, ObjectKind, Oid};
+use fg_core::models::{FastOidSet, FileMode, ObjectKind, Oid};
 use fg_object::GitTreeRef;
 use fg_storage::bundle::BundleEngine;
 use fg_storage::in_place::{BundleConsumeOptions, InPlaceBundleConsumer};
-use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
 
 use super::commit_walk::parse_commit_record;
@@ -108,6 +107,14 @@ fn handle_bundle_unbundle(ctx: &CliContext, args: &[String]) {
         Ok(repo_view) => repo_view,
         Err(err) => reject(CliTag::ERROR, format!("open repository: {err}")),
     };
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreExchange,
+        "HEAD",
+        &[],
+        false,
+    );
 
     let consume_options = BundleConsumeOptions {
         truncate_source: options.truncate_source,
@@ -177,10 +184,7 @@ fn parse_bundle_unbundle_options(args: &[String]) -> Result<BundleUnbundleOption
             }
             other => {
                 if bundle_file.is_some() {
-                    return Err(
-                        "taxis bundle unbundle <file> [--in-place]: exactly one bundle file is accepted"
-                            .to_string(),
-                    );
+                    return Err(duplicate_bundle_arg_err());
                 }
                 bundle_file = Some(PathBuf::from(other));
             }
@@ -194,6 +198,11 @@ fn parse_bundle_unbundle_options(args: &[String]) -> Result<BundleUnbundleOption
         bundle_file,
         truncate_source,
     })
+}
+
+#[cold]
+fn duplicate_bundle_arg_err() -> String {
+    "taxis bundle unbundle <file> [--in-place]: exactly one bundle file is accepted".to_owned()
 }
 
 fn handle_bundle_create(ctx: &CliContext, args: &[String]) {
@@ -217,6 +226,17 @@ fn handle_bundle_create(ctx: &CliContext, args: &[String]) {
     };
 
     let (positive_refs, negative_oids) = parse_bundle_revisions(&view, rev_args);
+    let exchange_ref = positive_refs
+        .first()
+        .map_or("HEAD", |(_, ref_name)| ref_name.as_str());
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreExchange,
+        exchange_ref,
+        &[],
+        false,
+    );
     let prerequisites = match prerequisite_entries(&view, &negative_oids) {
         Ok(entries) => entries,
         Err(err) => reject(CliTag::ERROR, format!("resolve prerequisites: {err}")),
@@ -267,26 +287,17 @@ fn parse_bundle_revisions(view: &RepoView, rev_args: &[String]) -> (Vec<(Oid, St
         if let Some(neg) = rev.strip_prefix('^') {
             match view.resolve(neg) {
                 Ok(oid) => negative_oids.push(oid),
-                Err(err) => reject(
-                    CliTag::ERROR,
-                    format!("resolve prerequisite revision '{neg}': {err}"),
-                ),
+                Err(err) => reject_bundle_rev("resolve prerequisite revision", neg, &err),
             }
             continue;
         }
         let oid = match view.resolve(rev) {
             Ok(oid) => oid,
-            Err(err) => reject(
-                CliTag::ERROR,
-                format!("resolve target revision '{rev}': {err}"),
-            ),
+            Err(err) => reject_bundle_rev("resolve target revision", rev, &err),
         };
         let ref_name = match canonical_bundle_ref_name(view, rev) {
             Ok(name) => name,
-            Err(err) => reject(
-                CliTag::ERROR,
-                format!("resolve target reference '{rev}': {err}"),
-            ),
+            Err(err) => reject_bundle_rev("resolve target reference", rev, &err),
         };
         positive_refs.push((oid, ref_name));
     }
@@ -295,6 +306,11 @@ fn parse_bundle_revisions(view: &RepoView, rev_args: &[String]) -> (Vec<(Oid, St
         reject(CliTag::ERROR, "no positive revisions specified for bundle");
     }
     (positive_refs, negative_oids)
+}
+
+#[cold]
+fn reject_bundle_rev(action: &str, rev: &str, err: &dyn std::fmt::Display) -> ! {
+    reject(CliTag::ERROR, format!("{action} '{rev}': {err}"));
 }
 
 type BundleCreateMeta<'a> = (
@@ -436,7 +452,7 @@ fn canonical_bundle_ref_name(view: &RepoView, revision: &str) -> FractalResult<S
     if revision == "HEAD" {
         return Ok("HEAD".to_string());
     }
-    let references = DiskRefStore::new(view.git_dir()).list_all()?;
+    let references = view.list_all_refs()?;
     if revision.starts_with("refs/") {
         if references.iter().any(|(name, _)| name == revision) {
             return Ok(revision.to_string());
@@ -466,18 +482,22 @@ fn prerequisite_entries(
 ) -> FractalResult<Vec<(Oid, String)>> {
     let mut entries = Vec::with_capacity(negative_oids.len());
     for oid in negative_oids {
-        let peeled = view.peel(oid)?;
-        let object = view.object(&peeled)?;
-        let subject = if object.kind == ObjectKind::Commit {
-            parse_commit_record(peeled, &object.payload)
-                .map(|record| record.subject().to_string())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        entries.push((peeled, subject));
+        entries.push(read_prerequisite_entry(view, oid)?);
     }
     Ok(entries)
+}
+
+fn read_prerequisite_entry(view: &RepoView, oid: &Oid) -> FractalResult<(Oid, String)> {
+    let peeled = view.peel(oid)?;
+    let object = view.object(&peeled)?;
+    let subject = if object.kind == ObjectKind::Commit {
+        parse_commit_record(peeled, &object.payload)
+            .map(|record| record.subject().to_owned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok((peeled, subject))
 }
 
 /// Upper bound on the annotated-tag chain a bundle ref may resolve through.
@@ -502,7 +522,7 @@ fn collect_reachable_objects(
     let prerequisite_oids: Vec<Oid> = prerequisites.iter().map(|(oid, _)| *oid).collect();
     let excluded = collect_excluded_objects(view, &prerequisite_oids)?;
 
-    let mut visited: HashSet<Oid> = HashSet::new();
+    let mut visited: FastOidSet = FastOidSet::default();
     let mut items: Vec<PackDeltaItem> = Vec::new();
     let mut commit_queue: VecDeque<Oid> = VecDeque::new();
 
@@ -515,7 +535,7 @@ fn collect_reachable_objects(
                 ObjectKind::Tag => {
                     let target = tag_target_oid(&object.payload)?;
                     if visited.insert(current) {
-                        items.push(pack_item(current, ObjectKind::Tag, object.payload, 0));
+                        items.push(pack_item((current, ObjectKind::Tag, 0), object.payload));
                     }
                     current = target;
                 }
@@ -546,7 +566,7 @@ fn collect_reachable_objects(
     while let Some(current) = commit_queue.pop_front() {
         let object = view.object(&current)?;
         let record = parse_commit_record(current, &object.payload)?;
-        items.push(pack_item(current, ObjectKind::Commit, object.payload, 0));
+        items.push(pack_item((current, ObjectKind::Commit, 0), object.payload));
         add_tree_closure(view, record.tree, &excluded, &mut visited, &mut items)?;
         for parent in record.parents {
             if !excluded.contains(&parent) && visited.insert(parent) {
@@ -559,8 +579,8 @@ fn collect_reachable_objects(
 }
 
 /// Collects the complete object closure of the prerequisite commits.
-fn collect_excluded_objects(view: &RepoView, prerequisites: &[Oid]) -> FractalResult<HashSet<Oid>> {
-    let mut excluded: HashSet<Oid> = HashSet::new();
+fn collect_excluded_objects(view: &RepoView, prerequisites: &[Oid]) -> FractalResult<FastOidSet> {
+    let mut excluded: FastOidSet = FastOidSet::default();
     let mut queue: VecDeque<Oid> = prerequisites.iter().copied().collect();
     while let Some(current) = queue.pop_front() {
         if !excluded.insert(current) {
@@ -580,7 +600,7 @@ fn collect_excluded_objects(view: &RepoView, prerequisites: &[Oid]) -> FractalRe
 }
 
 /// Inserts a tree and every object below it into `oids`.
-fn add_tree_oids(view: &RepoView, root: Oid, oids: &mut HashSet<Oid>) -> FractalResult<()> {
+fn add_tree_oids(view: &RepoView, root: Oid, oids: &mut FastOidSet) -> FractalResult<()> {
     let mut stack = vec![root];
     while let Some(tree_oid) = stack.pop() {
         if !oids.insert(tree_oid) {
@@ -610,14 +630,14 @@ fn add_tree_oids(view: &RepoView, root: Oid, oids: &mut HashSet<Oid>) -> Fractal
 fn add_tree_closure(
     view: &RepoView,
     root: Oid,
-    excluded: &HashSet<Oid>,
-    visited: &mut HashSet<Oid>,
+    excluded: &FastOidSet,
+    visited: &mut FastOidSet,
     items: &mut Vec<PackDeltaItem>,
 ) -> FractalResult<()> {
     let mut stack = vec![root];
     // Hoisted out of the walk so descending into a tree does not allocate a fresh child list on
     // every iteration; the buffer is reused and cleared instead.
-    let mut children: Vec<(FileMode, Oid, String)> = Vec::new();
+    let mut children: Vec<(FileMode, Oid, u32)> = Vec::new();
     while let Some(tree_oid) = stack.pop() {
         if excluded.contains(&tree_oid) || !visited.insert(tree_oid) {
             continue;
@@ -634,10 +654,15 @@ fn add_tree_closure(
         for entry in GitTreeRef::from_bytes(&object.payload).iter() {
             let entry = entry?;
             if entry.mode.is_tree() || entry.mode.has_blob() {
-                children.push((entry.mode, entry.oid, entry.name.to_string()));
+                let hash = if entry.mode.is_tree() {
+                    0
+                } else {
+                    compute_basename_hash(entry.name)
+                };
+                children.push((entry.mode, entry.oid, hash));
             }
         }
-        for (mode, child_oid, name) in children.drain(..) {
+        for (mode, child_oid, basename_hash) in children.drain(..) {
             if mode.is_tree() {
                 stack.push(child_oid);
                 continue;
@@ -647,13 +672,11 @@ fn add_tree_closure(
             }
             let payload = view.blob_payload(&child_oid)?;
             items.push(pack_item(
-                child_oid,
-                ObjectKind::Blob,
+                (child_oid, ObjectKind::Blob, basename_hash),
                 payload,
-                compute_basename_hash(&name),
             ));
         }
-        items.push(pack_item(tree_oid, ObjectKind::Tree, object.payload, 0));
+        items.push(pack_item((tree_oid, ObjectKind::Tree, 0), object.payload));
     }
     Ok(())
 }
@@ -676,7 +699,8 @@ fn tag_target_oid(payload: &[u8]) -> FractalResult<Oid> {
 }
 
 /// Builds one pack input item for the delta-chain planner.
-fn pack_item(oid: Oid, kind: ObjectKind, payload: Vec<u8>, basename_hash: u32) -> PackDeltaItem {
+fn pack_item(meta: (Oid, ObjectKind, u32), payload: Vec<u8>) -> PackDeltaItem {
+    let (oid, kind, basename_hash) = meta;
     PackDeltaItem {
         oid,
         kind,

@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/starter_loadout_dispatcher.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/starter_loadout/core.json | 信号: EventBus 领域广播
-# 职责说明: 配置与单机命途 MOD 联动驱动的新手初始物资发放与实体装配，含绝对幂等保护：优先按 origin_id 匹配 adapted_mod_manifest 自定义套件，未命中则回退按 race_id 从 starter_loadout 发放并装配注入 CharacterProfile。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/starter_loadout/core.json | 信号: EventBus 领域广播
+# 职责说明: 配置与单机命途 MOD 联动驱动的新手初始物资发放与实体装配，含绝对幂等保护：优先按 origin_id 匹配 adapted_mod_manifest 自定义套件，
+# 未命中则回退按 race_id 从 starter_loadout 发放并装配注入 CharacterProfile。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -28,10 +30,9 @@ static func dispatch_starter_kit(
         return {
             "success": true,
             "code": "ALREADY_GRANTED",
-            "message": "该角色已领取过新手装备，触发幂等跳过"
+            "message": GameConfig.resolve_i18n_text("protocol.character_creation.starter_already_granted")
         }
 
-    # 2. 读取配置或 MOD 清单决定套件 ID（禁止硬编码 Kalar 套件默认回退）
     var manifest: Dictionary = DestinyModManifestDTO.unwrap_adapted_manifest(adapted_mod_manifest)
     var kit_id := prologue_context.assigned_starter_kit_id
     if kit_id.is_empty():
@@ -39,22 +40,22 @@ static func dispatch_starter_kit(
         if mod_race_kits.has(prologue_context.race_id):
             kit_id = str(mod_race_kits.get(prologue_context.race_id, "")).strip_edges()
         if kit_id.is_empty():
-            kit_id = GameConfig.get_string("domains.starter_loadout", "race_kit_map/" + prologue_context.race_id, "")
+            kit_id = GameConfig.get_string(GameConfigTables.DOMAINS_STARTER_LOADOUT, "race_kit_map/" + prologue_context.race_id, "")
         if kit_id.is_empty():
             var creation_rules: Dictionary = manifest.get("creation_rules", {})
-            kit_id = str(creation_rules.get("fallback_kit", GameConfig.get_string("domains.starter_loadout", "defaults/fallback_kit", ""))).strip_edges()
+            kit_id = str(creation_rules.get("fallback_kit", GameConfig.get_string(GameConfigTables.DOMAINS_STARTER_LOADOUT, "defaults/fallback_kit", ""))).strip_edges()
         prologue_context.assigned_starter_kit_id = kit_id
 
     var kit_config: Dictionary = _lookup_kit_config_by_id(kit_id, manifest)
-    if kit_config.is_empty() and manifest.is_empty() and GameConfig.get_dict("domains.starter_loadout", "starter_kits", {}).is_empty():
+    if kit_config.is_empty() and manifest.is_empty() and GameConfig.get_dict(GameConfigTables.DOMAINS_STARTER_LOADOUT, "starter_kits", {}).is_empty():
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "No active content MOD or starter kit catalog mounted."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("errors.no_base_content_mod")
         }
     if kit_config.is_empty():
         kit_config = {
-            "initial_gold": GameConfig.get_int("domains.starter_loadout", "defaults/initial_gold", 0),
+            "initial_gold": GameConfig.get_int(GameConfigTables.DOMAINS_STARTER_LOADOUT, "defaults/initial_gold", 0),
             "initial_items": []
         }
 
@@ -85,9 +86,8 @@ static func hydrate_starter_loadout_into_profile(
     adapted_mod_manifest: Dictionary = {}
 ) -> Dictionary:
     if profile == null:
-        return { "success": false, "error_code": "INVALID_PROFILE", "message": "角色档案对象不可为空" }
+        return { "success": false, "error_code": "INVALID_PROFILE", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_profile") }
 
-    # 1. 优先按 origin_id 查找 adapted_mod_manifest 中的 origin_kit_map 或身世绑定的 starter_kit_id，未命中按 race_id 解析
     var resolved: Dictionary = _resolve_effective_kit(race_id, origin_id, adapted_mod_manifest)
     if resolved.has("error_code") and not String(resolved.get("error_code", "")).is_empty():
         return resolved
@@ -152,6 +152,7 @@ static func hydrate_starter_loadout_into_profile(
 # 三、套件多级路由解析与实体装配内部工具方法 (CC <= 15, Depth <= 3)
 # ==============================================================================
 
+## 按身世映射、种族映射与默认回退策略多级解析生效套件
 static func _resolve_effective_kit(
     race_id: String,
     origin_id: String,
@@ -193,6 +194,7 @@ static func _resolve_effective_kit(
         "kit_cfg": kit_config
     }
 
+## 从适配清单的映射表、目录与自定义身世数组中解析身世绑定的套件 ID
 static func _resolve_mod_kit_id_for_origin(origin_id: String, manifest: Dictionary) -> String:
     var clean_origin: String = origin_id.strip_edges()
     if clean_origin.is_empty() or manifest.is_empty():
@@ -220,6 +222,7 @@ static func _resolve_mod_kit_id_for_origin(origin_id: String, manifest: Dictiona
 
     return ""
 
+## 在 custom_origins 数组中按 origin_id 查找关联套件 ID
 static func _find_kit_id_in_origins_array(origin_id: String, custom_origins: Array) -> String:
     for origin_entry in custom_origins:
         if origin_entry is Dictionary:
@@ -228,6 +231,7 @@ static func _find_kit_id_in_origins_array(origin_id: String, custom_origins: Arr
                 return str(origin_map.get("starter_kit_id", "")).strip_edges()
     return ""
 
+## 按 kit_id 从适配清单或 starter_loadout 配置表读取套件定义
 static func _lookup_kit_config_by_id(kit_id: String, manifest: Dictionary) -> Dictionary:
     if kit_id.is_empty():
         return {}
@@ -237,6 +241,7 @@ static func _lookup_kit_config_by_id(kit_id: String, manifest: Dictionary) -> Di
             return mod_kits[kit_id] as Dictionary
     return GameConfig.get_dict("domains.starter_loadout", "starter_kits/" + kit_id, {})
 
+## 扫描全部 items.* 配置表构建 O(1) 物品元数据查找表
 static func _build_items_spec_lookup() -> Dictionary:
     var item_specification_map: Dictionary = {}
     var table_names: Array = GameConfig.get_table_names()
@@ -246,12 +251,14 @@ static func _build_items_spec_lookup() -> Dictionary:
             _merge_named_item_table(item_table_name, item_specification_map)
     return item_specification_map
 
+## 读取单个命名物品配置表并合入查找表
 static func _merge_named_item_table(item_table_name: String, item_specification_map: Dictionary) -> void:
     var table_payload: Variant = GameConfig.get_table(item_table_name, {})
     if table_payload is Dictionary and (table_payload as Dictionary).get("items") is Array:
         _merge_items_array_into_lookup((table_payload as Dictionary).get("items") as Array, item_specification_map)
 
 
+## 将物品条目数组按 canonical_id 写入查找字典
 static func _merge_items_array_into_lookup(items_array: Array, target_lookup: Dictionary) -> void:
     for item_entry in items_array:
         if item_entry is Dictionary:
@@ -259,6 +266,7 @@ static func _merge_items_array_into_lookup(items_array: Array, target_lookup: Di
             if not entry_canonical_id.is_empty():
                 target_lookup[entry_canonical_id] = item_entry
 
+## 按数量批量实例化并装配指定 canonical_id 的初始物品
 static func _equip_item_batch(
     inventory_aggregate: WearableInventoryAggregate,
     canonical_id: String,
@@ -284,6 +292,7 @@ static func _equip_item_batch(
             summary_entries
         )
 
+## 实例化单个物品实体，优先装备至主手槽位否则存入背包
 static func _instantiate_and_equip_or_store(
     inventory_aggregate: WearableInventoryAggregate,
     canonical_id: String,
@@ -327,6 +336,7 @@ static func _instantiate_and_equip_or_store(
         "slot": equipped_slot
     })
 
+## 根据物品元数据或 canonical_id 前缀推断物品分类
 static func _resolve_item_category(canonical_id: String, item_specification: Dictionary) -> String:
     var minor_category: String = str(item_specification.get("category_minor", ""))
     if not minor_category.is_empty():
@@ -343,6 +353,7 @@ static func _resolve_item_category(canonical_id: String, item_specification: Dic
         return ItemEntity.CATEGORY_CONSUMABLE_POTION
     return ItemEntity.CATEGORY_QUEST_MISC
 
+## 按展示名、别名、英文名与本地化键优先级解析物品显示名
 static func _resolve_item_name(canonical_id: String, item_specification: Dictionary) -> String:
     var display_name: String = str(item_specification.get("display_name", item_specification.get("name", ""))).strip_edges()
     if not display_name.is_empty():

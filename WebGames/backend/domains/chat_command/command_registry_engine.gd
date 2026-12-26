@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/chat_command/command_registry_engine.gd
 # 架构定位: Domain Registry / Specification Catalog
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/chat_command.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/chat_command.json | 信号: EventBus 领域广播
 # 职责说明: 注册全域聊天指令、权限拦截、执行分发与前缀自动补全 错误文案由 config/narratives/chat_command.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -56,12 +57,10 @@ static func dispatch_command(command_ast: ChatCommandParser.CommandAST, admin: A
 
 	var command_entry: Variant = registered_commands.get(command_ast.command_name, null)
 	if command_entry == null:
-		var template := GameConfig.get_string("narratives.chat_command", "unknown_chat_command", "Unknown command: /%s")
-		return {"success": false, "reason": template % command_ast.command_name}
+		return {"success": false, "reason": GameConfig.msg_fmt("chat_command", "unknown_chat_command", {"command": command_ast.command_name})}
 
 	if not admin.has_permission(command_entry.min_level):
-		var permission_template := GameConfig.get_string("narratives.chat_command", "permission_denied", "Permission denied for command: /%s")
-		return {"success": false, "reason": permission_template % command_ast.command_name}
+		return {"success": false, "reason": GameConfig.msg_fmt("chat_command", "permission_denied", {"command": command_ast.command_name})}
 
 	var handler: Callable = command_entry.handler
 	return handler.call(command_ast, context)

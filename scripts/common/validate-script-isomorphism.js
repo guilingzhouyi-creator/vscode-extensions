@@ -32,6 +32,7 @@ const REQUIRED_ISOMORPHIC_PAIRS = [
   'pre-commit-gate',
   'pre-push-gate',
   'release-tag',
+  'verify-formal',
   'version-bump',
 ];
 
@@ -45,6 +46,7 @@ const REQUIRED_FLAG_ALIGNMENTS = {
   'pre-commit-gate': ['Agent', 'Json', 'ViewLog', 'Fast', 'Help'],
   'pre-push-gate': ['Agent', 'Json', 'ViewLog', 'Help'],
   'release-tag': ['DryRun', 'NoPush'],
+  'verify-formal': ['Profile', 'Scope', 'Only', 'SkipMiri', 'SkipKani', 'Doctor', 'Json', 'Help'],
   'version-bump': ['DryRun'],
 };
 
@@ -75,7 +77,9 @@ const WEBGAMES_REQUIRED_ISOMORPHIC_PAIRS = [
 const FRACTAL_GIT_ISOMORPHIC_PAIRS = [
   'audit-taxis',
   'build',
+  'build-pgo-native',
   'gate-rust',
+  'verify-formal-gates',
 ];
 
 /**
@@ -83,7 +87,9 @@ const FRACTAL_GIT_ISOMORPHIC_PAIRS = [
  */
 const FRACTAL_GIT_FLAG_ALIGNMENTS = {
   'audit-taxis': ['Fast'],
+  'build-pgo-native': ['Install', 'SkipBench', 'NoPgo', 'Help'],
   'gate-rust': ['Fast'],
+  'verify-formal-gates': ['Profile', 'Only', 'SkipMiri', 'SkipKani', 'Doctor', 'Json', 'Help'],
   build: ['Fast', 'SkipRust'],
 };
 

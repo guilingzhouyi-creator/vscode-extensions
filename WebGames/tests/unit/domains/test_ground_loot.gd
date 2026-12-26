@@ -1,18 +1,22 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - Vol 33 地面掉落物系统单元测试
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_ground_loot.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - Vol 33 地面掉落物系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_ground_loot 测试契约
 # ==============================================================================
+## TestGroundLootDomain：卡拉尔世界引擎 (Kalar World Engine) - Vol 33 地面掉落物系统单元测试
 class_name TestGroundLootDomain
 extends RefCounted
 
 static func _test_pickup_add_item_and_statistics() -> Dictionary:
-	# 地面掉落验收（TC-GAP-S2-01~03 / TC-FINAL-LOOT-01/02）
 	var canonical := "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
-	var item := ItemEntity.new()
-	item.template_id = canonical
-	item.custom_name = "秘银长剑"
-	item.mass_kg = 2.0
-	var drop := GroundDroppedItemAggregate.new("DROP_GAP01", item, Vector2.ZERO, "ACC_HERO")
+	var entry_item := ItemEntity.new()
+	entry_item.template_id = canonical
+	entry_item.custom_name = "秘银长剑"
+	entry_item.mass_kg = 2.0
+	var drop := GroundDroppedItemAggregate.new("DROP_GAP01", entry_item, Vector2.ZERO, "ACC_HERO")
 	drop.protection_remain_seconds = 0.0
 
 	var inv := WearableInventoryAggregate.new()
@@ -21,27 +25,25 @@ static func _test_pickup_add_item_and_statistics() -> Dictionary:
 	chest.category = "ARMOR_EQUIPMENT"
 	chest.volume_slots = 6
 	inv.equip_item("CHEST", chest)
-	var lib := AccountItemLibrary.new("ACC_HERO")
-	var res = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2.ZERO, drop, inv, lib)
+	var library := AccountItemLibrary.new("ACC_HERO")
+	var call_outcome = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2.ZERO, drop, inv, library)
 
-	var stats_ok := false
-	var stats = ItemStatisticsSolver.query_account_item_stats(lib, canonical)
-	if res.success and stats.found:
-		stats_ok = int(stats.stats["current_quantity"]) == 1 and int(stats.stats["total_gained"]) == 1
+	var stats_passed := false
+	var stats = ItemStatisticsSolver.query_account_item_stats(library, canonical)
+	if call_outcome.success and stats.found:
+		stats_passed = int(stats.stats["current_quantity"]) == 1 and int(stats.stats["total_gained"]) == 1
 
-	# 不传 library 向后兼容（TC-GAP-S2-03）：拾取仍成功且不崩溃
 	var item2 := ItemEntity.new()
 	item2.template_id = canonical
 	item2.mass_kg = 2.0
-	var drop2 := GroundDroppedItemAggregate.new("DROP_GAP02", item2, Vector2.ZERO, "ACC_HERO")
+	var drop2 := GroundDroppedItemAggregate.new("DROP_OPT_LIB", item2, Vector2.ZERO, "ACC_HERO")
 	drop2.protection_remain_seconds = 0.0
-	var res_no_lib = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2.ZERO, drop2, null)
+	var outcome_no_library = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2.ZERO, drop2, null)
 
-	var passed = res.success and stats_ok and res_no_lib.success
-	return {"test": "TC-GAP-S2-01~03: 拾取 add_item 对齐 + 统计台账接入（含不传 library 兼容）", "passed": passed}
+	var passed: Variant = call_outcome.success and stats_passed and outcome_no_library.success
+	return {"test": "TC-GL-01: 拾取 add_item 对齐 + 统计台账接入（含可选 library 缺省路径）", "passed": passed}
 
 static func _test_ground_loot_event_listener() -> Dictionary:
-	# 掉落表生成验收（TC-GAP-S3-05/06 + TC-FINAL-DROP-01~04）
 	var catalog := ItemLoaderPipeline.build_catalog_from_config()
 	var listener := GroundLootEventListener.new(catalog)
 	var valid_id := "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
@@ -54,7 +56,7 @@ static func _test_ground_loot_event_listener() -> Dictionary:
 		]
 	})
 	var drops := listener.get_active_drops()
-	var ok_declared := drops.size() == 2
+	var passed_declared := drops.size() == 2
 
 	var cleaned := false
 	var linked := false
@@ -64,18 +66,19 @@ static func _test_ground_loot_event_listener() -> Dictionary:
 		cleaned = listener.get_active_drops().size() == 1
 		var survivor = listener.get_active_drops()[0]
 		survivor.protection_remain_seconds = 0.0
-		var res_pick = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2(3.0, 3.0), survivor, null)
-		linked = res_pick.success
+		var outcome_pick = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2(3.0, 3.0), survivor, null)
+		linked = outcome_pick.success
 
-	var passed = ok_declared and cleaned and linked
+	var passed: Variant = passed_declared and cleaned and linked
 	return {"test": "TC-GAP-S3-05/06+TC-FINAL-DROP-01~04: 掉落声明监听生成/无效跳过/衰变清理/拾取联动", "passed": passed}
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:
 		TestCase.mount_official_kalar_for_test()
 	var results: Array[Dictionary] = []
-	var domain_name = "Domain 33: 地面实体掉落物与生态衰变系统"
+	var domain_name: String = "Domain 33: 地面实体掉落物与生态衰变系统"
 
 	results.append(_test_spatial_pickup_and_proximity())
 	results.append(_test_killer_protection_window())
@@ -88,56 +91,56 @@ static func run_all_tests() -> Dictionary:
 	# cleanup_decayed 常态零分配
 	results.append(_test_cleanup_no_decay_zero_alloc())
 
-	var passed_cnt := 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count := 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
 static func _test_spatial_pickup_and_proximity() -> Dictionary:
-	var item := ItemEntity.new()
-	item.item_id = "SWORD_IRON"
-	item.custom_name = "铁剑"
-	item.mass_kg = 3.0
-	var drop := GroundDroppedItemAggregate.new("DROP_01", item, Vector2(10, 10), "ACC_KILLER")
+	var entry_item := ItemEntity.new()
+	entry_item.item_id = "SWORD_IRON"
+	entry_item.custom_name = "铁剑"
+	entry_item.mass_kg = 3.0
+	var drop := GroundDroppedItemAggregate.new("DROP_01", entry_item, Vector2(10, 10), "ACC_KILLER")
 	drop.protection_remain_seconds = 0.0 # 无保护
 
 	# 玩家在 (20, 20)，距离 14 米 -> 拦截 (OUT_OF_PICKUP_RANGE)
-	var res_far = GroundLootPickupSolver.attempt_pickup("ACC_PASSER", Vector2(20, 20), drop, null)
+	var outcome_far = GroundLootPickupSolver.attempt_pickup("ACC_PASSER", Vector2(20, 20), drop, null)
 
 	# 玩家在 (11, 10)，距离 1 米 -> 成功拾取
-	var res_near = GroundLootPickupSolver.attempt_pickup("ACC_PASSER", Vector2(11, 10), drop, null)
+	var outcome_near = GroundLootPickupSolver.attempt_pickup("ACC_PASSER", Vector2(11, 10), drop, null)
 
-	var passed = (not res_far.success) and (res_far.error_code == "OUT_OF_PICKUP_RANGE") and res_near.success and (drop.item_entity == null)
+	var passed: Variant = (not outcome_far.success) and (outcome_far.error_code == "OUT_OF_PICKUP_RANGE") and outcome_near.success and (drop.item_entity == null)
 	return {
 		"test": "TC-LOOT-01: 地面掉落物物理空间拾取半径检定",
 		"passed": passed
 	}
 
 static func _test_killer_protection_window() -> Dictionary:
-	var item := ItemEntity.new()
-	item.item_id = "RING_GOLD"
-	item.custom_name = "金戒指"
-	item.mass_kg = 0.1
-	var drop := GroundDroppedItemAggregate.new("DROP_02", item, Vector2(0, 0), "ACC_HERO")
+	var entry_item := ItemEntity.new()
+	entry_item.item_id = "RING_GOLD"
+	entry_item.custom_name = "金戒指"
+	entry_item.mass_kg = 0.1
+	var drop := GroundDroppedItemAggregate.new("DROP_02", entry_item, Vector2(0, 0), "ACC_HERO")
 	drop.protection_remain_seconds = 60.0 # 60 秒专属保护
 
 	# 路人抢夺 -> 拦截 (PROTECTED_BY_KILLER)
-	var res_thief = GroundLootPickupSolver.attempt_pickup("ACC_THIEF", Vector2(0, 0), drop, null)
+	var outcome_thief = GroundLootPickupSolver.attempt_pickup("ACC_THIEF", Vector2(0, 0), drop, null)
 
 	# 英雄本人拾取 -> 成功
-	var res_hero = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2(0, 0), drop, null)
+	var outcome_hero = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2(0, 0), drop, null)
 
-	var passed = (not res_thief.success) and (res_thief.error_code == "PROTECTED_BY_KILLER") and res_hero.success
+	var passed: Variant = (not outcome_thief.success) and (outcome_thief.error_code == "PROTECTED_BY_KILLER") and outcome_hero.success
 	return {
 		"test": "TC-LOOT-02: 击杀者专属保护期防抢夺机制",
 		"passed": passed
@@ -153,8 +156,8 @@ static func _test_ecological_decay_lifecycle() -> Dictionary:
 	# 模拟经过 1900 秒 (寿命为 1800 秒)
 	GroundLootDecayFSM.tick_ground_loot(drop, 1900.0)
 
-	var res_decayed = GroundLootPickupSolver.attempt_pickup("ACC_ANY", Vector2.ZERO, drop, null)
-	var passed = drop.is_decayed and (not res_decayed.success) and (res_decayed.error_code == "ITEM_DECAYED")
+	var outcome_decayed = GroundLootPickupSolver.attempt_pickup("ACC_ANY", Vector2.ZERO, drop, null)
+	var passed: Variant = drop.is_decayed and (not outcome_decayed.success) and (outcome_decayed.error_code == "ITEM_DECAYED")
 	return {
 		"test": "TC-LOOT-03: 生鲜材质自然生态衰变与自动销蚀垃圾回收",
 		"passed": passed
@@ -167,10 +170,10 @@ static func _test_drop_declaration_registry_closed_loop() -> Dictionary:
 		"EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "mithril_longsword"
 	)
 	ItemRegistrySolver.register_prototype(catalog, proto)
-	var ok_res := GroundDroppedItemAggregate.create_from_declaration("KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD", catalog)
-	var bad_res := GroundDroppedItemAggregate.create_from_declaration("KALAR:EQUIP:WEAPON_BLADE:NOT_REGISTERED", catalog)
-	var passed: bool = ok_res.success and ok_res.item_entity.item_uid.begins_with("DRP_") \
-		and (not bad_res.success) and bad_res.error_code == "ITEM_NOT_REGISTERED"
+	var passed_outcome := GroundDroppedItemAggregate.create_from_declaration("KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD", catalog)
+	var bad_outcome := GroundDroppedItemAggregate.create_from_declaration("KALAR:EQUIP:WEAPON_BLADE:NOT_REGISTERED", catalog)
+	var passed: bool = passed_outcome.success and passed_outcome.item_entity.item_uid.begins_with("DRP_") \
+		and (not bad_outcome.success) and bad_outcome.error_code == "ITEM_NOT_REGISTERED"
 	return {"test": "TC-LOOT-DECL-01: 掉落声明统一事实源（已登记成功 + UID，未登记拒绝）", "passed": passed}
 
 ## 战斗击杀→监听器登记流程与拾取出队：
@@ -195,8 +198,8 @@ static func _test_monster_kill_to_pickup_closed_loop() -> Dictionary:
 	CombatPipelineFSM.execute_action_round(attacker, "SLASH", defender, "BLOCK")
 
 	var after_kill := listener.get_active_drops().size()
-	var kill_ok: bool = after_kill == baseline + 2 # 两件在册默认掉落均登记为活跃
-	if not kill_ok:
+	var kill_passed: bool = after_kill == baseline + 2 # 两件在册默认掉落均登记为活跃
+	if not kill_passed:
 		return {"test": "TC-LOOT-KILL-01: 击杀发射→监听器登记验证（kill +2）", "passed": false, "baseline": baseline, "after_kill": after_kill}
 
 	# 拾取流程：按首个 drop_id 拾取（击杀归属人即玩家 → 无保护期拦截）
@@ -205,19 +208,19 @@ static func _test_monster_kill_to_pickup_closed_loop() -> Dictionary:
 	chest.category = "ARMOR_EQUIPMENT"
 	chest.volume_slots = 10
 	inv.equip_item("CHEST", chest)
-	var lib := AccountItemLibrary.new("ACC_HERO")
+	var library := AccountItemLibrary.new("ACC_HERO")
 	var first: GroundDroppedItemAggregate = listener.get_active_drops()[baseline]
-	var pickup = listener.attempt_pickup_from_ground("ACC_HERO", Vector2.ZERO, first.drop_id, inv, lib)
-	var picked_ok: bool = pickup.get("success", false) \
+	var pickup = listener.attempt_pickup_from_ground("ACC_HERO", Vector2.ZERO, first.drop_id, inv, library)
+	var picked_passed: bool = pickup.get("success", false) \
 		and listener.get_active_drops().size() == after_kill - 1
 	# 统计 GRANTED +1
-	var stats_ok := false
-	if picked_ok:
+	var stats_passed := false
+	if picked_passed:
 		var picked_item: ItemEntity = pickup.get("picked_item", null)
 		if picked_item != null and not picked_item.template_id.is_empty():
-			var stats = ItemStatisticsSolver.query_account_item_stats(lib, picked_item.template_id)
-			stats_ok = stats.found and int(stats.stats["total_gained"]) >= 1
-	var passed = kill_ok and picked_ok and stats_ok
+			var stats = ItemStatisticsSolver.query_account_item_stats(library, picked_item.template_id)
+			stats_passed = stats.found and int(stats.stats["total_gained"]) >= 1
+	var passed: Variant = kill_passed and picked_passed and stats_passed
 	return {"test": "TC-LOOT-KILL-01: 击杀→掉落→按 id 拾取出队流程（活跃减一 + GRANTED +1）", "passed": passed}
 
 ## cleanup_decayed 常态零分配——无衰变项时直接返回
@@ -235,13 +238,13 @@ static func _test_cleanup_no_decay_zero_alloc() -> Dictionary:
 	var before := listener.get_active_drops().size()
 	# 无衰变：cleanup 早退零重建——数量与集合身份均不变
 	listener.cleanup_decayed()
-	var noop_ok: bool = listener.get_active_drops().size() == before and before == 2
+	var noop_passed: bool = listener.get_active_drops().size() == before and before == 2
 	# 标记一件衰变：cleanup 单遍过滤——衰变项出列、存活项保留
 	var drops := listener.get_active_drops()
 	if drops.size() == 2:
 		drops[0].is_decayed = true
 	listener.cleanup_decayed()
 	var after := listener.get_active_drops()
-	var cleaned_ok: bool = after.size() == 1 and after[0].drop_id == drops[1].drop_id
-	var passed = noop_ok and cleaned_ok
+	var cleaned_passed: bool = after.size() == 1 and after[0].drop_id == drops[1].drop_id
+	var passed: Variant = noop_passed and cleaned_passed
 	return {"test": "TC-LOOT-CLEANUP-01: cleanup 常态零分配（无衰变早退 + 有衰变单遍过滤）", "passed": passed}

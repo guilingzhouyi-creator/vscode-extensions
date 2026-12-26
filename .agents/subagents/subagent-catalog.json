@@ -1,20 +1,17 @@
 {
   "$schema": "./schemas/catalog.schema.json",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "defaultModel": "inherit",
   "archetypes": {
     "vs-extension": "./archetypes/vs-extension.json",
     "cli-engine": "./archetypes/cli-engine.json",
     "game-engine": "./archetypes/game-engine.json",
-    "infra-tool": "./archetypes/infra-tool.json",
     "workspace-meta": "./archetypes/workspace-meta.json",
-    "skill-governance": "./archetypes/skill-governance.json",
     "git-kernel": "./archetypes/git-kernel.json"
   },
   "postures": {
     "construct": "./postures/construct.json",
     "review": "./postures/review.json",
-    "refactor": "./postures/refactor.json",
     "explore": "./postures/explore.json",
     "guardian": "./postures/guardian.json"
   },
@@ -26,8 +23,8 @@
       "terminal": true
     },
     "wg-refactor": {
-      "posture": "refactor",
-      "name": "Governance Refactor",
+      "posture": "guardian",
+      "name": "Governance Guardian",
       "order": 11,
       "terminal": false
     },
@@ -48,7 +45,7 @@
     "wt-construct": {
       "archetype": "vs-extension",
       "posture": "construct",
-      "description": "workspace-timing feature development",
+      "description": "workspace-timing build, refactor & tests",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-construct"
@@ -56,31 +53,15 @@
     "wt-review": {
       "archetype": "vs-extension",
       "posture": "review",
-      "description": "workspace-timing review & boundary analysis",
+      "description": "workspace-timing read-only audit & trace",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-review"
     },
-    "wt-refactor": {
-      "archetype": "vs-extension",
-      "posture": "refactor",
-      "description": "workspace-timing refactoring & hardening",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "wt-explore": {
-      "archetype": "vs-extension",
-      "posture": "explore",
-      "description": "workspace-timing context & design exploration",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-explore"
-    },
     "ar-construct": {
       "archetype": "cli-engine",
       "posture": "construct",
-      "description": "auto-refactor analyzer & native ops development",
+      "description": "auto-refactor analyzers, Rust/TS parity & ops",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-construct"
@@ -88,31 +69,15 @@
     "ar-review": {
       "archetype": "cli-engine",
       "posture": "review",
-      "description": "auto-refactor rules & model review",
+      "description": "auto-refactor read-only rules, AST & model audit",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-review"
     },
-    "ar-refactor": {
-      "archetype": "cli-engine",
-      "posture": "refactor",
-      "description": "auto-refactor operator optimization & size control",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "ar-explore": {
-      "archetype": "cli-engine",
-      "posture": "explore",
-      "description": "auto-refactor AST operator & topology survey",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-explore"
-    },
     "wg-construct": {
       "archetype": "game-engine",
       "posture": "construct",
-      "description": "WebGames GDScript gameplay & system implementation",
+      "description": "WebGames GDScript, config & gameplay build",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-construct"
@@ -120,63 +85,31 @@
     "wg-review": {
       "archetype": "game-engine",
       "posture": "review",
-      "description": "WebGames logic & GameConfig architecture review",
+      "description": "WebGames read-only logic & config review",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-review"
     },
-    "wg-refactor": {
-      "archetype": "game-engine",
-      "posture": "refactor",
-      "description": "WebGames zero-allocation & script decoupling",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "wg-explore": {
-      "archetype": "game-engine",
-      "posture": "explore",
-      "description": "WebGames module topology & design exploration",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-explore"
-    },
-    "infra-construct": {
-      "archetype": "infra-tool",
+    "fg-construct": {
+      "archetype": "git-kernel",
       "posture": "construct",
-      "description": "Workspace scripts & CI gate pipeline engineering",
+      "description": "fractal-git crates, taxis CLI & perf build",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-construct"
     },
-    "infra-review": {
-      "archetype": "infra-tool",
-      "posture": "review",
-      "description": "Build script, taint safety & directory isolation review",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-review"
-    },
-    "infra-refactor": {
-      "archetype": "infra-tool",
-      "posture": "refactor",
-      "description": "Script complexity reduction & platform hardening",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "infra-explore": {
-      "archetype": "infra-tool",
+    "fg-explore": {
+      "archetype": "git-kernel",
       "posture": "explore",
-      "description": "Toolchain, compatibility & gate baseline research",
+      "description": "fractal-git read-only safety & parity survey",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-explore"
     },
-    "infra-guardian": {
-      "archetype": "infra-tool",
+    "workspace-guardian": {
+      "archetype": "workspace-meta",
       "posture": "guardian",
-      "description": "Cross-platform gatekeeper & directory defense",
+      "description": "root rules, scripts, skills & hygiene gatekeeper",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-refactor"
@@ -184,82 +117,10 @@
     "workspace-review": {
       "archetype": "workspace-meta",
       "posture": "review",
-      "description": "Cross-project 6-pillar consistency & rule review",
+      "description": "root read-only gate, shell & skill audit",
       "model": "inherit",
       "workspaceMode": "inherit",
       "dshMode": "wg-review"
-    },
-    "workspace-refactor": {
-      "archetype": "workspace-meta",
-      "posture": "refactor",
-      "description": "Workspace rules deduplication & metadata refactoring",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "workspace-guardian": {
-      "archetype": "workspace-meta",
-      "posture": "guardian",
-      "description": "Workspace 6-pillar audit & physical hygiene guardian",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "skill-construct": {
-      "archetype": "skill-governance",
-      "posture": "construct",
-      "description": "Skills authoring & template implementation",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-construct"
-    },
-    "skill-review": {
-      "archetype": "skill-governance",
-      "posture": "review",
-      "description": "Skills metadata, links & rule consistency review",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-review"
-    },
-    "skill-refactor": {
-      "archetype": "skill-governance",
-      "posture": "refactor",
-      "description": "Skills structure deduplication & parity refactoring",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "fg-construct": {
-      "archetype": "git-kernel",
-      "posture": "construct",
-      "description": "fractal-git crate evolution & Rust plumbing coding",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-construct"
-    },
-    "fg-review": {
-      "archetype": "git-kernel",
-      "posture": "review",
-      "description": "fractal-git zero-panic, unsafe & lock-free review",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-review"
-    },
-    "fg-refactor": {
-      "archetype": "git-kernel",
-      "posture": "refactor",
-      "description": "fractal-git transient allocation removal & CAS decoupling",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-refactor"
-    },
-    "fg-explore": {
-      "archetype": "git-kernel",
-      "posture": "explore",
-      "description": "fractal-git topology & plumbing semantics survey",
-      "model": "inherit",
-      "workspaceMode": "inherit",
-      "dshMode": "wg-explore"
     }
   }
 }

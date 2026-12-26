@@ -5,16 +5,12 @@
 //! Responsibilities: Reject malformed evidence before it reaches semantic or authority verification.
 //! Exit Semantics & Design Rationale: Structural validity never establishes approval or issuer trust.
 
-use std::sync::OnceLock;
-
-use jsonschema::Validator;
 use serde_json::Value;
 
 use crate::error::{FractalError, FractalResult};
 use crate::models::quality_contracts::QualityDocument;
 use crate::models::quality_encoding::canonical_review_json;
-
-static VALIDATOR: OnceLock<Result<Validator, String>> = OnceLock::new();
+use crate::models::quality_validator::validate_quality_document;
 
 /// A structurally validated wire document. This type conveys no issuer trust or gate authority.
 ///
@@ -61,34 +57,22 @@ fn invalid(reason: &str) -> FractalError {
     }
 }
 
-fn schema_validator() -> FractalResult<&'static Validator> {
-    VALIDATOR
-        .get_or_init(|| {
-            let schema: Value =
-                serde_json::from_str(include_str!("../../../../quality-evidence.schema.json"))
-                    .map_err(|error| error.to_string())?;
-            jsonschema::validator_for(&schema).map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|_| invalid("embedded quality evidence schema could not be compiled"))
-}
-
-/// Parse bounded strict JSON, validate the shared v1 schema, and freeze the typed result.
+/// Parse bounded strict JSON, validate the shared v1 schema constraints, and freeze the typed result.
 ///
-/// Runs in O(input size + schema validation); retains the DTO and canonical bytes.
-/// Network and file schema resolution are disabled in the jsonschema dependency features.
-/// Semantic completion, binding, signature integrity, and trust require separate verification.
+/// Runs in O(input size) with zero external schema-engine dependencies; retains the DTO and
+/// canonical bytes. Semantic completion, binding, signature integrity, and trust require
+/// separate verification.
 pub fn parse_quality_document(input: &[u8]) -> FractalResult<StructuralQualityDocument> {
     let canonical = canonical_review_json(input)?;
     let value: Value = serde_json::from_slice(&canonical)
         .map_err(|_| invalid("canonical quality document could not be decoded"))?;
-    if !schema_validator()?.is_valid(&value) {
+    let document: QualityDocument = serde_json::from_value(value.clone())
+        .map_err(|_| invalid("document does not match the quality evidence v1 schema"))?;
+    if !validate_quality_document(&value, &document) {
         return Err(invalid(
             "document does not match the quality evidence v1 schema",
         ));
     }
-    let document = serde_json::from_value(value)
-        .map_err(|_| invalid("quality evidence schema and generated DTO disagree"))?;
     Ok(StructuralQualityDocument {
         document,
         canonical,
@@ -179,12 +163,7 @@ mod tests {
         let secret = AuthoritySecret::from_hex(vector["testKeyHex"].as_str().expect("test key"))
             .expect("public interoperability key");
         let signature = sign_canonical_review(&bytes, &secret).expect("MAC");
-        let hex = |value: &[u8]| {
-            value
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        };
+        let hex = crate::models::hex::encode_hex;
         assert_eq!(hex(&signature), vector["receipt"]["signature"]);
         assert_eq!(
             hex(&canonical_review_sm3(&bytes).expect("digest")),
@@ -268,6 +247,40 @@ mod tests {
         bad_score["measurements"]["tenDimensions"]["codeSecurity"] = serde_json::json!(101.0);
         assert!(
             parse_quality_document(&serde_json::to_vec(&bad_score).expect("encode bad")).is_err()
+        );
+    }
+
+    #[test]
+    fn validator_rejects_null_optionals_missing_previous_digest_and_duplicate_merge_parents() {
+        let fixtures = vectors();
+        let mut null_actor = fixtures["documents"]["request"].clone();
+        null_actor["actorContext"] = Value::Null;
+        assert!(parse_quality_document(&serde_json::to_vec(&null_actor).expect("encode")).is_err());
+
+        let mut dup_merge = fixtures["documents"]["request"].clone();
+        let parent_oid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        dup_merge["binding"]["baseline"] = serde_json::json!({
+            "strategy": "merge",
+            "parents": [
+                { "algorithm": "git-sha1", "value": parent_oid },
+                { "algorithm": "git-sha1", "value": parent_oid }
+            ]
+        });
+        assert!(parse_quality_document(&serde_json::to_vec(&dup_merge).expect("encode")).is_err());
+
+        let mut missing_prev = fixtures["documents"]["receipt"].clone();
+        missing_prev["payload"]
+            .as_object_mut()
+            .expect("payload obj")
+            .remove("previousEvidenceDigest");
+        assert!(
+            parse_quality_document(&serde_json::to_vec(&missing_prev).expect("encode")).is_err()
+        );
+
+        let mut float_deadline = fixtures["documents"]["request"].clone();
+        float_deadline["deadlineAtMs"] = serde_json::json!(1000.5);
+        assert!(
+            parse_quality_document(&serde_json::to_vec(&float_deadline).expect("encode")).is_err()
         );
     }
 }

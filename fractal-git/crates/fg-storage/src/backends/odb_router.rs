@@ -1,15 +1,13 @@
 //! Module: fg-storage — Git Object Database Router
 //! File Path: crates/fg-storage/src/backends/odb_router.rs
 //! Architecture Role: The single object-reading entry point for a Git repository. Resolves an id
-//!   through loose objects, then the multi-pack index, then each pack index in turn, and returns
-//!   `(kind, payload)` for every backend.
+//!   through midx, then each pack index, then loose objects, returning `(kind, payload)`.
 //! Dependencies & Triggers: Built by `Repo::open` and by every read command (`cat-file`,
 //!   `ls-tree`, `rev-list`, `status`); replaces decentralized per-command object access.
 //! Responsibilities: Backend selection, delta base resolution across packs, and a bounded object
 //!   cache keyed by id.
 //! Exit Semantics & Design Rationale:
-//!   - Lookup order is loose → midx → each idx. Loose is one `stat`; the midx covers all packs in one
-//!     binary search; the per-pack scan exists only for a repository whose midx is stale or absent.
+//!   - Lookup order is midx → idx → loose (`has_loose_shard` avoids unnecessary loose stats).
 //!   - `REF_DELTA` bases may live in a different pack than the delta that names them. The router is
 //!     therefore the [`DeltaBaseSource`] for every pack it owns; letting a pack resolve its own bases
 //!     alone would fail exactly on the objects that were packed together across a repack boundary.
@@ -22,21 +20,26 @@
 //!
 //! Domain Governance Rules: FGT-STO-001 (storage hierarchy), FGT-PRF-001.
 
+use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use flate2::read::ZlibDecoder;
+use flate2::Decompress;
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{compute_object_oid, parse_loose_header, ObjectKind, Oid};
-use fg_pools::ByteLruCache;
+use fg_core::models::{compute_object_oid, ObjectKind, Oid};
+use fg_pools::{PageBufferPool, ShardedSieveCache};
 
 use crate::backends::idx_file::PackIndex;
 use crate::backends::midx_file::MultiPackIndex;
+use crate::backends::odb_loose_codec::{
+    inflate_loose_header, inflate_loose_into, parse_loose_header_prefix, split_object_header,
+    LOOSE_DECOMPRESSOR,
+};
 use crate::backends::pack_bitmap::PackBitmap;
-use crate::backends::pack_file::{DeltaBaseSource, PackFile, PackedObject};
+use crate::backends::pack_file::{DeltaBaseSource, PackFile, PackedObject, MAX_CHAIN_DEPTH};
 
 /// Default in-memory object cache capacity for the router (64 MiB).
 pub const DEFAULT_ROUTER_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -53,20 +56,77 @@ const BITMAP_SUFFIX: &str = ".bitmap";
 /// Name of the multi-pack index inside `objects/pack`.
 const MIDX_NAME: &str = "multi-pack-index";
 
+/// Tri-state cache entries for lazy per-shard loose object directory probing.
+const SHARD_UNKNOWN: u8 = 0;
+const SHARD_ABSENT: u8 = 1;
+const SHARD_PRESENT: u8 = 2;
+
 /// Reads Git objects from a repository's object store.
 pub struct OdbRouter {
     objects_dir: PathBuf,
     midx: Option<MultiPackIndex>,
+    midx_pack_to_slot: Vec<Option<usize>>,
     packs: Vec<LoadedPack>,
-    cache: Option<ByteLruCache<Oid, CachedObject>>,
+    uncovered_packs: Vec<usize>,
+    cache: Option<ShardedSieveCache<Oid, CachedObject>>,
+    loose_shards: [AtomicU8; 256],
+    pool: PageBufferPool,
 }
 
-/// One packfile together with its index.
+/// One packfile handle whose index, pack reader, and bitmap open lazily on demand.
 struct LoadedPack {
+    pack_dir: PathBuf,
+    stem: String,
     name: String,
-    index: PackIndex,
-    pack: PackFile,
-    bitmap: Option<PackBitmap>,
+    index: OnceLock<Result<PackIndex, String>>,
+    pack: OnceLock<Result<PackFile, String>>,
+    bitmap: OnceLock<Option<PackBitmap>>,
+}
+
+impl LoadedPack {
+    fn new(pack_dir: PathBuf, stem: String) -> Self {
+        let name = format!("{stem}{PACK_SUFFIX}");
+        Self {
+            pack_dir,
+            stem,
+            name,
+            index: OnceLock::new(),
+            pack: OnceLock::new(),
+            bitmap: OnceLock::new(),
+        }
+    }
+
+    fn index(&self) -> FractalResult<&PackIndex> {
+        let loaded = self.index.get_or_init(|| {
+            PackIndex::load(self.pack_dir.join(format!("{}{IDX_SUFFIX}", self.stem)))
+                .map_err(|err| err.to_string())
+        });
+        loaded
+            .as_ref()
+            .map_err(|msg| FractalError::CorruptStore(msg.clone()))
+    }
+
+    fn pack(&self) -> FractalResult<&PackFile> {
+        let loaded = self.pack.get_or_init(|| {
+            PackFile::load(self.pack_dir.join(format!("{}{PACK_SUFFIX}", self.stem)))
+                .map_err(|err| err.to_string())
+        });
+        loaded
+            .as_ref()
+            .map_err(|msg| FractalError::CorruptStore(msg.clone()))
+    }
+
+    fn bitmap(&self) -> Option<&PackBitmap> {
+        self.bitmap
+            .get_or_init(|| {
+                let bitmap_path = self.pack_dir.join(format!("{}{BITMAP_SUFFIX}", self.stem));
+                bitmap_path
+                    .is_file()
+                    .then(|| PackBitmap::open_fast(&bitmap_path).ok())
+                    .flatten()
+            })
+            .as_ref()
+    }
 }
 
 /// A cached object: kind plus reference-counted immutable payload (`FGT-PRF-001`).
@@ -90,6 +150,16 @@ impl OdbRouter {
         Self::with_cache_budget(objects_dir, DEFAULT_ROUTER_CACHE_BYTES)
     }
 
+    /// Opens the object store for `git_dir` (resolving linked worktree `commondir` to `objects/`).
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Self::open`] directory and pack-index loading errors.
+    pub fn open_for_repo(git_dir: impl AsRef<Path>) -> FractalResult<Self> {
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir.as_ref());
+        Self::open(common_dir.join("objects"))
+    }
+
     /// Opens the object store with an explicit cache budget; zero disables caching.
     ///
     /// # Errors
@@ -108,9 +178,9 @@ impl OdbRouter {
             Ok(meta) if meta.is_dir() => {
                 let midx_path = pack_dir.join(MIDX_NAME);
                 if midx_path.is_file() {
-                    midx = Some(MultiPackIndex::load(&midx_path)?);
+                    midx = Some(MultiPackIndex::load_fast(&midx_path)?);
                 }
-                packs = Self::load_packs(&pack_dir)?;
+                packs = Self::discover_packs(&pack_dir)?;
             }
             Ok(_) => {
                 return Err(FractalError::CorruptStore(format!(
@@ -122,24 +192,102 @@ impl OdbRouter {
             Err(io_err) => return Err(FractalError::Io(io_err)),
         }
 
+        let pack_slot_by_stem: HashMap<&str, usize> = packs
+            .iter()
+            .enumerate()
+            .map(|(slot, pack)| (pack.stem.as_str(), slot))
+            .collect();
+        let midx_pack_to_slot: Vec<Option<usize>> = match midx.as_ref() {
+            Some(index) => index
+                .pack_names()
+                .iter()
+                .map(|midx_name| pack_slot_by_stem.get(pack_stem(midx_name)).copied())
+                .collect(),
+            None => Vec::new(),
+        };
+        let uncovered_packs: Vec<usize> = if midx.is_some() {
+            let mut covered = vec![false; packs.len()];
+            for slot in midx_pack_to_slot.iter().flatten() {
+                if let Some(flag) = covered.get_mut(*slot) {
+                    *flag = true;
+                }
+            }
+            let uncovered: Vec<usize> = covered
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, is_cov)| (!is_cov).then_some(idx))
+                .collect();
+            for &idx in &uncovered {
+                if let Some(pack) = packs.get(idx) {
+                    let _ = pack.index()?;
+                }
+            }
+            uncovered
+        } else {
+            for pack in &packs {
+                let _ = pack.index()?;
+            }
+            if packs.len() <= 2 {
+                for pack in &packs {
+                    let _ = pack.pack()?;
+                }
+            }
+            Vec::new()
+        };
+
         Ok(Self {
             objects_dir,
             midx,
+            midx_pack_to_slot,
             packs,
+            uncovered_packs,
             cache: if max_cache_bytes > 0 {
-                Some(ByteLruCache::new(max_cache_bytes))
+                Some(ShardedSieveCache::new(max_cache_bytes))
             } else {
                 None
             },
+            loose_shards: [const { AtomicU8::new(SHARD_UNKNOWN) }; 256],
+            pool: PageBufferPool::default(),
         })
     }
 
-    /// Loads every `*.idx` that has a matching `*.pack`.
-    ///
-    /// An index without its pack is ignored rather than reported: a half-written repack can leave
-    /// one behind, and the objects it describes are still reachable while the repack finishes.
-    fn load_packs(pack_dir: &Path) -> FractalResult<Vec<LoadedPack>> {
+    /// Probes a single loose object fanout directory `objects/{xx}` using a stack hex buffer.
+    fn probe_loose_shard(objects_dir: &Path, first_byte: u8) -> bool {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let hex = [
+            DIGITS[usize::from(first_byte >> 4)],
+            DIGITS[usize::from(first_byte & 0x0f)],
+        ];
+        let Ok(shard_name) = std::str::from_utf8(&hex) else {
+            return false;
+        };
+        let shard_dir = objects_dir.join(shard_name);
+        fs::read_dir(&shard_dir)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+    }
+
+    /// Lazily probes and caches whether `objects/{first_byte:02x}` contains any entries.
+    #[inline]
+    fn has_loose_shard(&self, first_byte: u8) -> bool {
+        let slot = &self.loose_shards[usize::from(first_byte)];
+        match slot.load(Ordering::Acquire) {
+            SHARD_PRESENT => return true,
+            SHARD_ABSENT => return false,
+            _ => {}
+        }
+        let present = Self::probe_loose_shard(&self.objects_dir, first_byte);
+        let next = if present { SHARD_PRESENT } else { SHARD_ABSENT };
+        match slot.compare_exchange(SHARD_UNKNOWN, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => present,
+            Err(existing) => existing == SHARD_PRESENT,
+        }
+    }
+
+    /// Discovers every `*.idx` that has a matching `*.pack` without eagerly mapping them.
+    fn discover_packs(pack_dir: &Path) -> FractalResult<Vec<LoadedPack>> {
         let mut names: Vec<String> = Vec::new();
+        let mut probe = String::with_capacity(64);
         for entry in fs::read_dir(pack_dir)? {
             let entry = entry?;
             let file_name = entry.file_name().to_string_lossy().into_owned();
@@ -147,28 +295,18 @@ impl OdbRouter {
                 continue;
             }
             let stem = &file_name[..file_name.len() - IDX_SUFFIX.len()];
-            if pack_dir.join(format!("{stem}{PACK_SUFFIX}")).is_file() {
-                names.push(stem.to_string());
+            probe.clear();
+            probe.push_str(stem);
+            probe.push_str(PACK_SUFFIX);
+            if pack_dir.join(&probe).is_file() {
+                names.push(stem.to_owned());
             }
         }
         names.sort();
 
         let mut packs = Vec::with_capacity(names.len());
         for stem in names {
-            let index = PackIndex::load(pack_dir.join(format!("{stem}{IDX_SUFFIX}")))?;
-            let pack = PackFile::load(pack_dir.join(format!("{stem}{PACK_SUFFIX}")))?;
-            let bitmap_path = pack_dir.join(format!("{stem}{BITMAP_SUFFIX}"));
-            let bitmap = if bitmap_path.is_file() {
-                PackBitmap::open(&bitmap_path).ok()
-            } else {
-                None
-            };
-            packs.push(LoadedPack {
-                name: format!("{stem}{PACK_SUFFIX}"),
-                index,
-                pack,
-                bitmap,
-            });
+            packs.push(LoadedPack::new(pack_dir.to_path_buf(), stem));
         }
         Ok(packs)
     }
@@ -178,23 +316,21 @@ impl OdbRouter {
         &self.objects_dir
     }
 
-    /// Number of packs currently open.
+    /// Number of packs currently discovered.
     pub fn pack_count(&self) -> usize {
         self.packs.len()
     }
 
-    /// Returns the pack bitmap for the given open pack, if present.
+    /// Returns the pack bitmap for the given pack, lazily loading it on first request.
     pub fn pack_bitmap(&self, pack_index: usize) -> Option<&PackBitmap> {
-        self.packs
-            .get(pack_index)
-            .and_then(|pack| pack.bitmap.as_ref())
+        self.packs.get(pack_index).and_then(LoadedPack::bitmap)
     }
 
-    /// Total number of objects the loaded indexes list.
+    /// Total number of objects the pack indexes list.
     pub fn indexed_object_count(&self) -> usize {
         self.packs
             .iter()
-            .map(|pack| pack.index.object_count())
+            .filter_map(|pack| pack.index().ok().map(PackIndex::object_count))
             .sum()
     }
 
@@ -225,10 +361,11 @@ impl OdbRouter {
     ///
     /// Returns [`FractalError::Io`] on read failure.
     pub fn all_oids(&self) -> FractalResult<Vec<Oid>> {
-        let mut oids = Vec::with_capacity(self.approximate_object_count());
+        let mut oids = Vec::with_capacity(self.approximate_object_count().min(65_536));
         for pack in &self.packs {
-            for i in 0..pack.index.object_count() {
-                if let Some(oid) = pack.index.oid_at(i) {
+            let index = pack.index()?;
+            for i in 0..index.object_count() {
+                if let Some(oid) = index.oid_at(i) {
                     oids.push(oid);
                 }
             }
@@ -257,10 +394,14 @@ impl OdbRouter {
                 let file_entry = file_entry?;
                 let file_name = file_entry.file_name();
                 let file_str = file_name.to_string_lossy();
-                if file_str.len() == 38 {
-                    let full_hex = format!("{dir_str}{file_str}");
-                    if let Ok(oid) = Oid::from_hex(&full_hex) {
-                        oids.push(oid);
+                if file_str.len() == 38 && dir_str.is_ascii() && file_str.is_ascii() {
+                    let mut hex_buf = [0u8; 40];
+                    hex_buf[..2].copy_from_slice(dir_str.as_bytes());
+                    hex_buf[2..].copy_from_slice(file_str.as_bytes());
+                    if let Ok(full_hex) = std::str::from_utf8(&hex_buf) {
+                        if let Ok(oid) = Oid::from_hex(full_hex) {
+                            oids.push(oid);
+                        }
                     }
                 }
             }
@@ -283,7 +424,7 @@ impl OdbRouter {
         };
         let mut matches = Vec::new();
         for pack in &self.packs {
-            pack.index.match_prefix(first_byte, &lower, &mut matches);
+            pack.index()?.match_prefix(first_byte, &lower, &mut matches);
         }
         let bucket_dir = self.objects_dir.join(&lower[..2]);
         if bucket_dir.is_dir() {
@@ -294,10 +435,17 @@ impl OdbRouter {
                     .file_name()
                     .to_string_lossy()
                     .to_ascii_lowercase();
-                if file_str.len() == 38 && file_str.starts_with(suffix_prefix) {
-                    let full_hex = format!("{}{file_str}", &lower[..2]);
-                    if let Ok(oid) = Oid::from_hex(&full_hex) {
-                        matches.push(oid);
+                if file_str.len() == 38
+                    && file_str.starts_with(suffix_prefix)
+                    && file_str.is_ascii()
+                {
+                    let mut hex_buf = [0u8; 40];
+                    hex_buf[..2].copy_from_slice(&lower.as_bytes()[..2]);
+                    hex_buf[2..].copy_from_slice(file_str.as_bytes());
+                    if let Ok(full_hex) = std::str::from_utf8(&hex_buf) {
+                        if let Ok(oid) = Oid::from_hex(full_hex) {
+                            matches.push(oid);
+                        }
                     }
                 }
             }
@@ -307,6 +455,36 @@ impl OdbRouter {
         Ok(matches)
     }
 
+    /// Reports whether `oid` exists in the in-memory pack indexes or loose shard directory without
+    /// inflating pack entries or resolving delta chains.
+    pub fn contains(&self, oid: &Oid) -> bool {
+        if let Some(cache) = self.cache.as_ref() {
+            if cache.contains(oid) {
+                return true;
+            }
+        }
+        if let Some(midx) = self.midx.as_ref() {
+            if midx.lookup(oid).is_some() {
+                return true;
+            }
+            if self
+                .uncovered_packs
+                .iter()
+                .filter_map(|&idx| self.packs.get(idx))
+                .any(|pack| pack.index().is_ok_and(|idx| idx.lookup(oid).is_some()))
+            {
+                return true;
+            }
+        } else if self
+            .packs
+            .iter()
+            .any(|pack| pack.index().is_ok_and(|idx| idx.lookup(oid).is_some()))
+        {
+            return true;
+        }
+        self.has_loose_shard(oid.as_bytes()[0]) && self.loose_object_path(oid).is_file()
+    }
+
     /// Returns `(kind, payload)` for `oid`, or `None` when the object is absent.
     ///
     /// # Errors
@@ -314,27 +492,137 @@ impl OdbRouter {
     /// Returns [`FractalError::CorruptStore`] when a pack that should contain the object cannot be
     /// decoded, and [`FractalError::Io`] when the loose object cannot be read.
     pub fn read(&self, oid: &Oid) -> FractalResult<Option<PackedObject>> {
-        if let Some(cached) = self.cached(oid) {
-            return Ok(Some(cached));
+        self.read_with_depth(oid, MAX_CHAIN_DEPTH)
+    }
+
+    /// Reads the uncompressed payload byte size for `oid` without inflating non-delta pack blobs
+    /// or loose payloads.
+    ///
+    /// Returns `None` when `oid` is not stored in packs or loose shards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`], [`FractalError::ObjectCodec`], or
+    /// [`FractalError::Io`] when a matching pack or loose object header cannot be decoded.
+    pub fn read_object_size(&self, oid: &Oid) -> FractalResult<Option<u64>> {
+        if let Some(cached) = self.cache.as_ref().and_then(|cache| cache.get(oid)) {
+            return Ok(Some(cached.payload.len() as u64));
         }
-        if let Some(found) = self.read_loose(oid)? {
-            self.remember(oid, &found);
-            return Ok(Some(found));
+        if let Some(size) =
+            self.lookup_packed(oid, |pack, offset| pack.read_object_size_at(offset))?
+        {
+            return Ok(Some(size));
         }
-        if let Some(found) = self.read_packed(oid)? {
-            self.remember(oid, &found);
-            return Ok(Some(found));
+        if self.has_loose_shard(oid.as_bytes()[0]) {
+            return self.read_loose_header_size(oid);
         }
         Ok(None)
     }
 
-    /// Reads a loose object, distinguishing absence from failure.
+    /// Returns a zero-copy reference-counted `(kind, Arc<[u8]>)` handle for `oid`, or `None` when absent.
     ///
-    /// The loose path is computed here from `objects_dir` rather than delegated to `LooseOdb`:
-    /// `LooseOdb` anchors its own paths at a *git directory* and appends `objects/` itself, so
-    /// handing it the objects directory would make it read `<objects>/objects/<xx>/<rest>`. That
-    /// path never exists, and the router would report every loose object as absent while packed
-    /// objects still resolved — a partial failure that looks like a repository with gaps.
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`] when a pack entry is invalid and [`FractalError::Io`]
+    /// on loose object read failure.
+    pub fn read_shared(&self, oid: &Oid) -> FractalResult<Option<(ObjectKind, Arc<[u8]>)>> {
+        self.read_shared_with_depth(oid, MAX_CHAIN_DEPTH)
+    }
+
+    /// Resolves `oid` as a shared `(ObjectKind, Arc<[u8]>)`, returning an error when absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] when the id is absent.
+    pub fn read_shared_required(&self, oid: &Oid) -> FractalResult<(ObjectKind, Arc<[u8]>)> {
+        match self.read_shared(oid)? {
+            Some(pair) => Ok(pair),
+            None => Err(FractalError::ObjectCodec(format!(
+                "object {} is not present in '{}'",
+                oid.to_hex(),
+                self.objects_dir.display()
+            ))),
+        }
+    }
+
+    /// Reads `(kind, Arc<[u8]>)` for `oid` with an explicit remaining delta-chain depth budget.
+    fn read_shared_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<(ObjectKind, Arc<[u8]>)>> {
+        if let Some(cache) = self.cache.as_ref() {
+            if let Some(hit) = cache.get(oid) {
+                return Ok(Some((hit.kind, hit.payload)));
+            }
+        }
+        let resolved = self.resolve_uncached_shared_with_depth(oid, remaining_depth)?;
+        let Some((kind, payload)) = resolved else {
+            return Ok(None);
+        };
+        if let Some(cache) = self.cache.as_ref() {
+            cache.insert(
+                *oid,
+                CachedObject {
+                    kind,
+                    payload: Arc::clone(&payload),
+                },
+                payload.len(),
+            );
+        }
+        Ok(Some((kind, payload)))
+    }
+
+    /// Reads `(kind, payload)` for `oid` with an explicit remaining delta-chain depth budget.
+    fn read_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<PackedObject>> {
+        if self.cache.is_some() {
+            return Ok(self.read_shared_with_depth(oid, remaining_depth)?.map(
+                |(kind, payload)| PackedObject {
+                    kind,
+                    payload: payload.as_ref().to_vec(),
+                },
+            ));
+        }
+        self.resolve_uncached_with_depth(oid, remaining_depth)
+    }
+
+    /// Resolves `oid` into an immutable `Arc<[u8]>` with zero clone across packed objects.
+    fn resolve_uncached_shared_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<(ObjectKind, Arc<[u8]>)>> {
+        if let Some(found) = self.read_packed_shared_with_depth(oid, remaining_depth)? {
+            return Ok(Some(found));
+        }
+        if self.has_loose_shard(oid.as_bytes()[0]) {
+            if let Some(loose) = self.read_loose(oid)? {
+                return Ok(Some((loose.kind, Arc::from(loose.payload))));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolves `oid` from in-memory packs/MIDX first, then loose objects if the shard exists.
+    fn resolve_uncached_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<PackedObject>> {
+        if let Some(found) = self.read_packed_with_depth(oid, remaining_depth)? {
+            return Ok(Some(found));
+        }
+        if self.has_loose_shard(oid.as_bytes()[0]) {
+            return self.read_loose(oid);
+        }
+        Ok(None)
+    }
+
+    /// Reads a loose object using a pooled inflate buffer and reused zlib state (`FGT-PRF-001`).
     fn read_loose(&self, oid: &Oid) -> FractalResult<Option<PackedObject>> {
         let path = self.loose_object_path(oid);
         let raw = match fs::read(&path) {
@@ -342,62 +630,122 @@ impl OdbRouter {
             Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(io_err) => return Err(FractalError::Io(io_err)),
         };
-        let mut decoder = ZlibDecoder::new(&raw[..]);
-        let mut inflated = Vec::new();
-        decoder.read_to_end(&mut inflated).map_err(|io_err| {
-            FractalError::CorruptStore(format!(
-                "loose object '{}' failed to inflate: {io_err}",
-                path.display()
-            ))
-        })?;
+        let mut inflated = self.pool.acquire_guard();
+        inflate_loose_into(&raw, &mut inflated, &path)?;
         let (kind, payload) = split_object_header(&inflated, oid)?;
         Ok(Some(PackedObject { kind, payload }))
     }
 
-    /// Reads an object through the multi-pack index, then through each pack index.
-    fn read_packed(&self, oid: &Oid) -> FractalResult<Option<PackedObject>> {
-        if let Some(midx) = self.midx.as_ref() {
-            if let Some(location) = midx.lookup(oid) {
-                let position = location.pack_id as usize;
-                if let Some(pack) = self.packs.get(position) {
-                    return pack.pack.read_at(location.offset, self).map(Some);
-                }
-            }
-        }
-        for pack in &self.packs {
-            if let Some(offset) = pack.index.lookup(oid) {
-                return pack.pack.read_at(offset, self).map(Some);
-            }
-        }
-        Ok(None)
-    }
-
-    /// Path of the loose object file for `oid`, matching Git's two-level fan-out.
-    fn loose_object_path(&self, oid: &Oid) -> PathBuf {
-        let hex = oid.to_hex();
-        self.objects_dir.join(&hex[..2]).join(&hex[2..])
-    }
-
-    /// Returns the cached entry for `oid`, if present.
-    fn cached(&self, oid: &Oid) -> Option<PackedObject> {
-        let cache = self.cache.as_ref()?;
-        let hit = cache.get(oid)?;
-        Some(PackedObject {
-            kind: hit.kind,
-            payload: hit.payload.as_ref().to_vec(),
+    /// Reads an object through the multi-pack index, then through each pack index, propagating `remaining_depth`.
+    pub(crate) fn read_packed_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<PackedObject>> {
+        self.lookup_packed(oid, |pack, offset| {
+            pack.read_at_with_depth(offset, self, remaining_depth)
         })
     }
 
-    /// Stores `object` in the cache under `oid`.
-    fn remember(&self, oid: &Oid, object: &PackedObject) {
-        if let Some(cache) = self.cache.as_ref() {
-            let size = object.payload.len();
-            let entry = CachedObject {
-                kind: object.kind,
-                payload: Arc::<[u8]>::from(object.payload.as_slice()),
-            };
-            cache.insert(*oid, entry, size);
+    /// Reads `(ObjectKind, Arc<[u8]>)` via MIDX/pack indexes without extra byte clones.
+    pub(crate) fn read_packed_shared_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<(ObjectKind, Arc<[u8]>)>> {
+        self.lookup_packed(oid, |pack, offset| {
+            pack.read_shared_at_with_depth(offset, self, remaining_depth)
+        })
+    }
+
+    fn lookup_packed<T>(
+        &self,
+        oid: &Oid,
+        read_at: impl Fn(&crate::backends::pack_file::PackFile, u64) -> FractalResult<T>,
+    ) -> FractalResult<Option<T>> {
+        let mut midx_err = None;
+        if let Some(midx) = self.midx.as_ref() {
+            if let Some(location) = midx.lookup(oid) {
+                let slot = self
+                    .midx_pack_to_slot
+                    .get(location.pack_id as usize)
+                    .copied()
+                    .flatten();
+                if let Some(pack_entry) = slot.and_then(|idx| self.packs.get(idx)) {
+                    match pack_entry.pack().and_then(|p| read_at(p, location.offset)) {
+                        Ok(result) => return Ok(Some(result)),
+                        Err(err) => midx_err = Some(err),
+                    }
+                }
+            }
         }
+        if self.midx.is_some() && midx_err.is_none() {
+            for &idx in &self.uncovered_packs {
+                let Some(pack_entry) = self.packs.get(idx) else {
+                    continue;
+                };
+                if let Some(offset) = pack_entry.index()?.lookup(oid) {
+                    return read_at(pack_entry.pack()?, offset).map(Some);
+                }
+            }
+        } else {
+            for pack_entry in &self.packs {
+                if let Some(offset) = pack_entry.index()?.lookup(oid) {
+                    return read_at(pack_entry.pack()?, offset).map(Some);
+                }
+            }
+        }
+        match midx_err {
+            Some(err) => Err(err),
+            None => Ok(None),
+        }
+    }
+
+    /// Reads only `<kind> <decimal-size>\0` for a loose object using a stack-allocated buffer.
+    fn read_loose_header_size(&self, oid: &Oid) -> FractalResult<Option<u64>> {
+        let path = self.loose_object_path(oid);
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(io_err) => return Err(FractalError::Io(io_err)),
+        };
+        let header = LOOSE_DECOMPRESSOR.with(|cell| {
+            if let Ok(mut decomp) = cell.try_borrow_mut() {
+                inflate_loose_header(&mut decomp, &mut file, &path)
+            } else {
+                let mut decomp = Decompress::new(true);
+                inflate_loose_header(&mut decomp, &mut file, &path)
+            }
+        })?;
+        let Some((nul_pos, buf)) = header else {
+            return self
+                .read_loose(oid)
+                .map(|opt| opt.map(|obj| obj.payload.len() as u64));
+        };
+        parse_loose_header_prefix(&buf[..nul_pos], oid).map(Some)
+    }
+
+    /// Resolves `oid` through the object store with an explicit remaining delta-chain budget.
+    fn read_required_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<PackedObject> {
+        match self.read_with_depth(oid, remaining_depth)? {
+            Some(object) => Ok(object),
+            None => Err(FractalError::ObjectCodec(format!(
+                "object {} is not present in '{}'",
+                oid.to_hex(),
+                self.objects_dir.display()
+            ))),
+        }
+    }
+
+    /// Path of the loose object file for `oid`, formatted on the stack without heap allocation.
+    fn loose_object_path(&self, oid: &Oid) -> PathBuf {
+        let mut hex = [0u8; 64];
+        let hex_str = oid.to_hex_buf(&mut hex);
+        self.objects_dir.join(&hex_str[..2]).join(&hex_str[2..])
     }
 
     /// Pack file names currently open, in the order `OOFF` pack positions refer to.
@@ -445,95 +793,69 @@ impl DeltaBaseSource for OdbRouter {
         let object = self.read_required(oid)?;
         Ok((object.kind, object.payload))
     }
+
+    fn read_base_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Vec<u8>)> {
+        let object = self.read_required_with_depth(oid, remaining_depth)?;
+        Ok((object.kind, object.payload))
+    }
+
+    fn read_base_shared_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Arc<[u8]>)> {
+        self.read_shared_with_depth(oid, remaining_depth)?
+            .ok_or_else(|| {
+                FractalError::ObjectCodec(format!(
+                    "object {} is not present in '{}'",
+                    oid.to_hex(),
+                    self.objects_dir.display()
+                ))
+            })
+    }
 }
 
-/// Splits `"<type> <len>\0"` from a loose object's uncompressed bytes.
-///
-/// # Errors
-///
-/// Returns [`FractalError::ObjectCodec`] when the header is absent, names an unknown type, declares a
-/// length that disagrees with the payload, or is not NUL-terminated.
-fn split_object_header(raw: &[u8], oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)> {
-    let (kind, payload) = parse_loose_header(raw).map_err(|err| {
-        FractalError::ObjectCodec(format!("loose object {}: {err}", oid.to_hex()))
-    })?;
-    Ok((kind, payload.to_vec()))
+impl fg_core::traits::OdbStore for OdbRouter {
+    fn read_object(&self, oid: &Oid) -> FractalResult<Vec<u8>> {
+        use std::io::Write as _;
+        let object = self.read_required(oid)?;
+        let mut framed = Vec::with_capacity(32 + object.payload.len());
+        let _ = write!(
+            framed,
+            "{} {}\0",
+            object.kind.as_str(),
+            object.payload.len()
+        );
+        framed.extend_from_slice(&object.payload);
+        Ok(framed)
+    }
+
+    fn write_object(&self, _object_type: &str, _payload: &[u8]) -> FractalResult<Oid> {
+        Err(FractalError::AccessDenied(String::from(
+            "OdbRouter is read-only; use LooseOdb for writes",
+        )))
+    }
+
+    fn has_object(&self, oid: &Oid) -> bool {
+        self.contains(oid)
+    }
 }
 
-/// Maps a header type name to its kind.
+/// Extracts the bare pack stem from a `.idx` or `.pack` filename.
+fn pack_stem(name: &str) -> &str {
+    name.strip_suffix(IDX_SUFFIX)
+        .or_else(|| name.strip_suffix(PACK_SUFFIX))
+        .unwrap_or(name)
+}
+
 #[cfg(test)]
-fn parse_object_kind(name: &str) -> Option<ObjectKind> {
-    ObjectKind::from_header_name(name)
-}
+#[path = "odb_router_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod tests {
-    use super::{parse_object_kind, split_object_header, OdbRouter};
-    use fg_core::models::{ObjectKind, Oid};
-    use std::fs;
-    use std::path::PathBuf;
-
-    fn scratch_dir(label: &str) -> PathBuf {
-        let base = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("target")
-            .join("test_tmp")
-            .join("fg-odb-router");
-        let _ = fs::create_dir_all(&base);
-        let path = base.join(format!("{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create scratch");
-        path
-    }
-
-    #[test]
-    fn splits_a_blob_header() {
-        let raw = b"blob 5\0hello";
-        let (kind, payload) = split_object_header(raw, &Oid::ZERO).expect("split");
-        assert_eq!(kind, ObjectKind::Blob);
-        assert_eq!(payload, b"hello");
-    }
-
-    #[test]
-    fn rejects_a_header_without_a_nul() {
-        assert!(split_object_header(b"blob 5", &Oid::ZERO).is_err());
-    }
-
-    #[test]
-    fn rejects_an_unknown_type_name() {
-        assert!(split_object_header(b"widget 1\0x", &Oid::ZERO).is_err());
-    }
-
-    #[test]
-    fn rejects_a_length_that_disagrees_with_the_payload() {
-        assert!(split_object_header(b"blob 9\0hello", &Oid::ZERO).is_err());
-    }
-
-    #[test]
-    fn maps_every_known_type_name() {
-        assert_eq!(parse_object_kind("blob"), Some(ObjectKind::Blob));
-        assert_eq!(parse_object_kind("tree"), Some(ObjectKind::Tree));
-        assert_eq!(parse_object_kind("commit"), Some(ObjectKind::Commit));
-        assert_eq!(parse_object_kind("tag"), Some(ObjectKind::Tag));
-        assert_eq!(parse_object_kind("BLOB"), None);
-    }
-
-    #[test]
-    fn an_empty_object_store_reports_no_packs() {
-        let dir = scratch_dir("empty");
-        let router = OdbRouter::open(&dir).expect("open");
-        assert_eq!(router.pack_count(), 0);
-        assert_eq!(router.midx_object_count(), None);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_missing_object_reads_as_absence_not_failure() {
-        let dir = scratch_dir("absent");
-        let router = OdbRouter::open(&dir).expect("open");
-        let missing = Oid::from_bytes([0x7f; 20]);
-        assert!(matches!(router.read(&missing), Ok(None)));
-        assert!(router.read_required(&missing).is_err());
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "odb_router_lazy_tests.rs"]
+mod lazy_shard_tests;

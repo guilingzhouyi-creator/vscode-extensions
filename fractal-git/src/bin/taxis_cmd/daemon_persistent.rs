@@ -8,7 +8,9 @@
 //!   max-lifetime thresholds are reached.
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use fractal_git::constants::cli::CliTag;
@@ -19,8 +21,40 @@ use super::daemon_runtime::DaemonHotSession;
 use super::daemon_scheduler::{parse_archetype_flag, AsyncAuditScheduler, SchedulerConfig};
 use super::daemon_transport::{
     bind_persistent_listener, cleanup_stale_daemon_files, is_stop_requested, probe_daemon_alive,
-    resolve_taxis_runtime_dir, write_daemon_meta_atomic, PlatformListener, DAEMON_STOP_FILENAME,
+    read_daemon_meta, resolve_taxis_runtime_dir, write_daemon_meta_atomic, PlatformListener,
+    DAEMON_STOP_FILENAME,
 };
+
+const IPC_CONN_QUEUE_BOUND: usize = 64;
+
+pub(super) struct ShutdownSignal {
+    stopped: Mutex<bool>,
+    cvar: Condvar,
+}
+
+impl ShutdownSignal {
+    fn new() -> Self {
+        Self {
+            stopped: Mutex::new(false),
+            cvar: Condvar::new(),
+        }
+    }
+
+    pub(super) fn trigger(&self) {
+        if let Ok(mut guard) = self.stopped.lock() {
+            if !*guard {
+                *guard = true;
+                self.cvar.notify_all();
+            }
+        }
+    }
+}
+
+enum AcceptedStream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+}
 
 pub(super) fn handle_daemon_stop(ctx: &CliContext) {
     let runtime_dir = resolve_taxis_runtime_dir(&ctx.git_dir);
@@ -30,6 +64,9 @@ pub(super) fn handle_daemon_stop(ctx: &CliContext) {
     let stop_path = runtime_dir.join(DAEMON_STOP_FILENAME);
     if let Err(err) = std::fs::write(&stop_path, b"stop\n") {
         fail_io("write daemon stop sentinel", err);
+    }
+    if let Some(meta) = read_daemon_meta(&ctx.git_dir) {
+        wake_accept_loop(&meta.transport, &meta.endpoint);
     }
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -63,10 +100,10 @@ pub(super) fn run_persistent_daemon(ctx: &CliContext) {
     let _discovery_guard = write_daemon_meta_atomic(&ctx.git_dir, &meta)
         .unwrap_or_else(|err| reject(CliTag::ERROR, err.to_string()));
 
-    let session = Arc::new(Mutex::new(DaemonHotSession::open(&ctx.git_dir)));
+    let session = DaemonHotSession::open(&ctx.git_dir);
     let scheduler = AsyncAuditScheduler::spawn(
         ctx.git_dir.clone(),
-        Arc::clone(&session),
+        Arc::new(Mutex::new(session.clone())),
         parse_scheduler_config(&ctx.args),
     );
 
@@ -85,32 +122,189 @@ pub(super) fn run_persistent_daemon(ctx: &CliContext) {
     let max_lifetime_ms =
         find_arg_value(&ctx.args, &["--max-lifetime-ms"]).and_then(|val| val.parse::<u64>().ok());
     let started = Instant::now();
-    let mut handled = 0usize;
+    let handled_requests = AtomicUsize::new(0);
+    let stop_flag = AtomicBool::new(false);
+    let shutdown = ShutdownSignal::new();
     let stream_ctx = PersistentStreamContext {
         git_dir: &ctx.git_dir,
         token_hex: &meta.token_hex,
         session: &session,
         scheduler: &scheduler,
+        handled_requests: &handled_requests,
+        max_requests,
+        stop_flag: &stop_flag,
+        shutdown: &shutdown,
     };
 
-    loop {
-        if is_stop_requested(&ctx.git_dir) {
-            break;
-        }
-        if max_requests.is_some_and(|limit| handled >= limit) {
-            break;
-        }
-        if max_lifetime_ms.is_some_and(|ms| started.elapsed() >= Duration::from_millis(ms)) {
-            break;
-        }
-        if accept_next_connection(&listener, &stream_ctx) {
-            handled += 1;
-        } else {
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
+    serve_blocking_accept_pool(
+        &listener,
+        &meta.transport,
+        &meta.endpoint,
+        started,
+        max_lifetime_ms,
+        &stream_ctx,
+    );
 
     scheduler.shutdown();
+}
+
+fn serve_blocking_accept_pool(
+    listener: &PlatformListener,
+    transport: &str,
+    endpoint: &str,
+    started: Instant,
+    max_lifetime_ms: Option<u64>,
+    stream_ctx: &PersistentStreamContext<'_>,
+) {
+    let limits = fg_core::constants::DaemonRuntimeLimits::from_env();
+    let worker_count = limits.ipc_workers;
+    let (conn_tx, conn_rx) = mpsc::sync_channel::<AcceptedStream>(IPC_CONN_QUEUE_BOUND);
+    let shared_rx = Mutex::new(conn_rx);
+
+    std::thread::scope(|scope| {
+        spawn_shutdown_watchdog(
+            scope,
+            stream_ctx.git_dir,
+            transport,
+            endpoint,
+            started,
+            max_lifetime_ms,
+            stream_ctx.stop_flag,
+            stream_ctx.shutdown,
+        );
+        for _ in 0..worker_count {
+            let rx_ref = &shared_rx;
+            scope.spawn(move || {
+                run_worker_loop(rx_ref, transport, endpoint, stream_ctx);
+            });
+        }
+        run_blocking_accept_loop(listener, &conn_tx, stream_ctx);
+        stream_ctx.trigger_shutdown();
+        drop(conn_tx);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_shutdown_watchdog<'scope, 'env>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    git_dir: &'env std::path::Path,
+    transport: &'env str,
+    endpoint: &'env str,
+    started: Instant,
+    max_lifetime_ms: Option<u64>,
+    stop_flag: &'env AtomicBool,
+    shutdown: &'env ShutdownSignal,
+) {
+    scope.spawn(move || {
+        let Ok(mut guard) = shutdown.stopped.lock() else {
+            return;
+        };
+        while !*guard && !stop_flag.load(Ordering::Acquire) {
+            let lifetime_expired =
+                max_lifetime_ms.is_some_and(|ms| started.elapsed() >= Duration::from_millis(ms));
+            if is_stop_requested(git_dir) || lifetime_expired {
+                stop_flag.store(true, Ordering::Release);
+                *guard = true;
+                shutdown.cvar.notify_all();
+                drop(guard);
+                wake_accept_loop(transport, endpoint);
+                return;
+            }
+            let wait_for = max_lifetime_ms
+                .map(|ms| Duration::from_millis(ms).saturating_sub(started.elapsed()))
+                .unwrap_or(Duration::from_millis(250))
+                .clamp(Duration::from_millis(1), Duration::from_millis(250));
+            let Ok((next_guard, _)) = shutdown.cvar.wait_timeout(guard, wait_for) else {
+                return;
+            };
+            guard = next_guard;
+        }
+    });
+}
+
+fn run_worker_loop(
+    shared_rx: &Mutex<mpsc::Receiver<AcceptedStream>>,
+    transport: &str,
+    endpoint: &str,
+    ctx: &PersistentStreamContext<'_>,
+) {
+    loop {
+        let next_conn = {
+            let Ok(guard) = shared_rx.lock() else {
+                return;
+            };
+            guard.recv()
+        };
+        let Ok(accepted) = next_conn else {
+            return;
+        };
+        let should_wake = dispatch_accepted_stream(accepted, ctx);
+        if should_wake {
+            wake_accept_loop(transport, endpoint);
+        }
+    }
+}
+
+fn dispatch_accepted_stream(accepted: AcceptedStream, ctx: &PersistentStreamContext<'_>) -> bool {
+    let io_timeout = Some(Duration::from_millis(
+        fg_core::constants::DaemonRuntimeLimits::from_env().ipc_timeout_ms,
+    ));
+    match accepted {
+        AcceptedStream::Tcp(mut stream) => {
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(io_timeout);
+            let _ = stream.set_write_timeout(io_timeout);
+            handle_persistent_stream(&mut stream, true, ctx)
+        }
+        #[cfg(unix)]
+        AcceptedStream::Unix(mut stream) => {
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(io_timeout);
+            let _ = stream.set_write_timeout(io_timeout);
+            handle_persistent_stream(&mut stream, true, ctx)
+        }
+    }
+}
+
+fn run_blocking_accept_loop(
+    listener: &PlatformListener,
+    conn_tx: &mpsc::SyncSender<AcceptedStream>,
+    ctx: &PersistentStreamContext<'_>,
+) {
+    while !ctx.stop_flag.load(Ordering::Acquire) {
+        if is_stop_requested(ctx.git_dir)
+            || ctx
+                .max_requests
+                .is_some_and(|limit| ctx.handled_requests.load(Ordering::Acquire) >= limit)
+        {
+            ctx.trigger_shutdown();
+            break;
+        }
+        let Ok(conn) = accept_next_connection(listener) else {
+            continue;
+        };
+        if ctx.stop_flag.load(Ordering::Acquire) || is_stop_requested(ctx.git_dir) {
+            ctx.trigger_shutdown();
+            break;
+        }
+        if conn_tx.send(conn).is_err() {
+            break;
+        }
+    }
+}
+
+fn wake_accept_loop(transport: &str, endpoint: &str) {
+    #[cfg(unix)]
+    if transport == "unix" {
+        let _ = std::os::unix::net::UnixStream::connect(endpoint);
+        return;
+    }
+    let _ = transport;
+    if let Ok(addr) = endpoint.parse::<std::net::SocketAddr>() {
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
+    } else {
+        let _ = TcpStream::connect(endpoint);
+    }
 }
 
 fn parse_scheduler_config(args: &[String]) -> SchedulerConfig {
@@ -128,28 +322,14 @@ fn parse_scheduler_config(args: &[String]) -> SchedulerConfig {
     }
 }
 
-fn accept_next_connection(listener: &PlatformListener, ctx: &PersistentStreamContext<'_>) -> bool {
+fn accept_next_connection(listener: &PlatformListener) -> std::io::Result<AcceptedStream> {
     match listener {
-        PlatformListener::Tcp(tcp_listener) => match tcp_listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-                handle_persistent_stream(&mut stream, true, ctx);
-                true
-            }
-            Err(_) => false,
-        },
+        PlatformListener::Tcp(tcp_listener) => tcp_listener
+            .accept()
+            .map(|(stream, _)| AcceptedStream::Tcp(stream)),
         #[cfg(unix)]
-        PlatformListener::Unix(unix_listener) => match unix_listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-                handle_persistent_stream(&mut stream, false, ctx);
-                true
-            }
-            Err(_) => false,
-        },
+        PlatformListener::Unix(unix_listener) => unix_listener
+            .accept()
+            .map(|(stream, _)| AcceptedStream::Unix(stream)),
     }
 }

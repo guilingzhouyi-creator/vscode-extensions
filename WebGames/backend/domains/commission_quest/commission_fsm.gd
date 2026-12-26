@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/commission_quest/commission_fsm.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/commission_quest.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/commission_quest.json | 信号: EventBus 领域广播
 # 职责说明: 接取质押保证金、交付验收结算入账、违约没收保证金与信誉扣分
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -11,7 +12,7 @@
 class_name CommissionFSM
 extends RefCounted
 
-# GAP-03 修复：幂等保护（与 workshop/gacha/quest 奖励同模式）
+# 幂等保护：按事务键缓存已结算结果
 static var _completed_transactions: Dictionary = {}
 
 ## 有界保留：超容量按插入序裁剪最旧记录（内存有界，防无限增长）
@@ -52,7 +53,7 @@ static func accept_commission(
 		return {
 			"success": false,
 			"error_code": "INSUFFICIENT_DEPOSIT",
-			"error_message": _msg("deposit_insufficient") % commission.security_deposit_required
+			"error_message": GameConfig.msg_fmt("commission_quest", "deposit_insufficient", {"deposit": commission.security_deposit_required})
 		}
 
 	# 扣除保证金
@@ -94,7 +95,7 @@ static func settle_successful_commission(
 
 	# 返还保证金 + 净赏金
 	var total_payout_gold: Variant = payout_split["net_gold_to_adventurer"] + commission.security_deposit_required
-	assignee_wallet.apply_delta({
+	assignee_wallet.apply_transaction({
 		"gold": total_payout_gold,
 		"mana_monocrystals": payout_split["net_crystals_to_adventurer"]
 	})
@@ -150,5 +151,6 @@ static func handle_commission_breach(
 # 配置读取
 # ==============================================================================
 
+## 文案查表（narratives commission_quest 域，未登记时回传 key）
 static func _msg(key: String) -> String:
 	return GameConfig.msg("commission_quest", key)

@@ -9,10 +9,12 @@
 //! Domain Governance Rules: FGT-TRN-001 (transport protocol), FGT-COR-001.
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{ElevationAttestation, StagedPromotionRequest};
 use serde::{Deserialize, Serialize};
 
-use crate::{validate_ipc_frame_bounds, IPC_FRAME_HEADER_LEN};
+use crate::{
+    validate_ipc_frame_bounds, IPC_FRAME_HEADER_LEN, MAX_IPC_FRAME_PAYLOAD_BYTES,
+    MAX_IPC_FRAME_WIRE_BYTES,
+};
 
 /// File entry descriptor carried inside an IPC `Stage` or `Commit` command frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -67,44 +69,6 @@ pub struct IpcDaemonReceipt {
 pub enum IpcMessage {
     Ping {
         timestamp_ms: i64,
-    },
-    Pong {
-        timestamp_ms: i64,
-    },
-    RequestRefOid {
-        git_ref: String,
-    },
-    ResponseRefOid {
-        git_ref: String,
-        oid: Option<String>,
-    },
-    TriggerReclamation {
-        workspace_id: String,
-        git_ref: String,
-    },
-    ReclamationDone {
-        workspace_id: String,
-        success: bool,
-    },
-    RequestSystemPromotion {
-        request: StagedPromotionRequest,
-    },
-    QueryActivePromotion,
-    ResponseActivePromotion {
-        active: Option<StagedPromotionRequest>,
-    },
-    SubmitElevationApproval {
-        request_id: String,
-        proof: ElevationAttestation,
-    },
-    SubmitElevationRejection {
-        request_id: String,
-        reason: String,
-    },
-    PromotionResult {
-        request_id: String,
-        success: bool,
-        message: String,
     },
     Status {
         #[serde(default)]
@@ -187,6 +151,37 @@ pub enum IpcMessage {
         #[serde(default)]
         aas_json: Option<String>,
     },
+    /// Queries the daemon's OS-native FSMonitor for dirty paths since `since_epoch`.
+    QueryFsMonitorDirty {
+        #[serde(default)]
+        monitor_instance_id: u64,
+        since_epoch: u64,
+    },
+    /// Reports incremental worktree changes observed by the daemon's OS-native FSMonitor.
+    FsMonitorDirtyReply {
+        active: bool,
+        #[serde(default)]
+        monitor_instance_id: u64,
+        current_epoch: u64,
+        full_rescan_required: bool,
+        #[serde(default)]
+        dirty_paths: Vec<String>,
+        #[serde(default)]
+        dirty_dirs: Vec<String>,
+    },
+    /// Resolves a single revision expression against the daemon's warm ODB and ref tables.
+    RevParse {
+        rev: String,
+    },
+    /// Evaluates composable revset/fileset queries against the daemon's resident commit-graph and ODB.
+    ViewCommits {
+        revset: String,
+        #[serde(default)]
+        fileset: Option<String>,
+        limit: usize,
+        #[serde(default)]
+        ids_only: bool,
+    },
 }
 
 /// Length-prefixed binary frame encoder/decoder.
@@ -200,15 +195,15 @@ impl IpcCodec {
     /// Propagates JSON serialization errors and rejects frames exceeding
     /// [`crate::MAX_IPC_FRAME_PAYLOAD_BYTES`].
     pub fn encode(msg: &IpcMessage) -> FractalResult<Vec<u8>> {
-        let json_bytes = serde_json::to_vec(msg)?;
-        let validated_len = validate_ipc_frame_bounds(json_bytes.len())?;
+        let mut frame = Vec::with_capacity(256);
+        frame.extend_from_slice(&[0u8; IPC_FRAME_HEADER_LEN]);
+        serde_json::to_writer(&mut frame, msg)?;
+        let payload_len = frame.len() - IPC_FRAME_HEADER_LEN;
+        let validated_len = validate_ipc_frame_bounds(payload_len)?;
         let len_u32 = u32::try_from(validated_len).map_err(|_| {
             FractalError::ObjectCodec("IPC frame length overflowed u32 header".to_owned())
         })?;
-        let len_header = len_u32.to_be_bytes();
-        let mut frame = Vec::with_capacity(IPC_FRAME_HEADER_LEN + validated_len);
-        frame.extend_from_slice(&len_header);
-        frame.extend_from_slice(&json_bytes);
+        frame[..IPC_FRAME_HEADER_LEN].copy_from_slice(&len_u32.to_be_bytes());
         Ok(frame)
     }
 
@@ -256,6 +251,80 @@ impl IpcCodec {
         }
         Ok((decoded_frames, cursor))
     }
+
+    /// Reads and decodes one length-prefixed frame from `stream` into `buffer`, failing fast
+    /// on declared length bound violations (`> 16 MiB`) or malformed JSON payloads (`FGT-TRN-001`).
+    ///
+    /// Returns `Ok(None)` on clean EOF or idle socket read timeout when `buffer` has no partial
+    /// frame bytes buffered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] on truncated frames, invalid bounds, or invalid JSON,
+    /// and [`FractalError::Io`] on underlying stream read failures.
+    pub fn read_bounded_frame<R: std::io::Read>(
+        stream: &mut R,
+        buffer: &mut Vec<u8>,
+    ) -> FractalResult<Option<IpcMessage>> {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some((msg, consumed)) = Self::decode(buffer)? {
+                buffer.drain(..consumed);
+                return Ok(Some(msg));
+            }
+            let to_read = if buffer.len() >= IPC_FRAME_HEADER_LEN {
+                let mut len_bytes = [0u8; IPC_FRAME_HEADER_LEN];
+                len_bytes.copy_from_slice(&buffer[..IPC_FRAME_HEADER_LEN]);
+                let declared_total = IPC_FRAME_HEADER_LEN + u32::from_be_bytes(len_bytes) as usize;
+                let missing = declared_total.saturating_sub(buffer.len());
+                if missing > 0 && buffer.capacity() < declared_total {
+                    buffer.reserve(missing);
+                }
+                missing.clamp(1, chunk.len())
+            } else {
+                chunk.len()
+            };
+            match stream.read(&mut chunk[..to_read]) {
+                Ok(0) => {
+                    return if buffer.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(err_truncated_ipc_frame())
+                    };
+                }
+                Ok(count) => {
+                    if buffer.len().saturating_add(count) > MAX_IPC_FRAME_WIRE_BYTES {
+                        return Err(err_ipc_wire_ceiling());
+                    }
+                    buffer.extend_from_slice(&chunk[..count]);
+                }
+                Err(io_err) if io_err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(io_err)
+                    if matches!(
+                        io_err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return if buffer.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(FractalError::Io(io_err))
+                    };
+                }
+                Err(io_err) => return Err(FractalError::Io(io_err)),
+            }
+        }
+    }
+}
+
+fn err_truncated_ipc_frame() -> FractalError {
+    FractalError::ObjectCodec(String::from("truncated IPC frame before stream EOF"))
+}
+
+fn err_ipc_wire_ceiling() -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "IPC frame exceeded {MAX_IPC_FRAME_PAYLOAD_BYTES} byte payload ceiling"
+    ))
 }
 
 #[cfg(test)]
@@ -307,5 +376,136 @@ mod tests {
             assert_eq!(consumed, encoded.len());
             assert_eq!(&decoded, msg);
         }
+    }
+
+    #[test]
+    fn read_bounded_frame_fails_fast_on_oversized_header_and_bad_json() {
+        let oversized_len = u32::try_from(MAX_IPC_FRAME_PAYLOAD_BYTES + 1).expect("u32");
+        let mut oversized_wire = Vec::new();
+        oversized_wire.extend_from_slice(&oversized_len.to_be_bytes());
+        oversized_wire.extend_from_slice(b"{}");
+        let mut cursor_over = std::io::Cursor::new(oversized_wire);
+        let mut buf_over = Vec::new();
+        assert!(IpcCodec::read_bounded_frame(&mut cursor_over, &mut buf_over).is_err());
+
+        let mut bad_json_wire = Vec::new();
+        bad_json_wire.extend_from_slice(&4u32.to_be_bytes());
+        bad_json_wire.extend_from_slice(b"{bad");
+        let mut cursor_bad = std::io::Cursor::new(bad_json_wire);
+        let mut buf_bad = Vec::new();
+        assert!(IpcCodec::read_bounded_frame(&mut cursor_bad, &mut buf_bad).is_err());
+
+        let mut multi_wire = IpcCodec::encode(&IpcMessage::QueryAuditStatus).expect("encode 1");
+        multi_wire.extend_from_slice(
+            &IpcCodec::encode(&IpcMessage::Ping { timestamp_ms: 9 }).expect("encode 2"),
+        );
+        let mut cursor_ok = std::io::Cursor::new(multi_wire);
+        let mut buf_ok = Vec::new();
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("frame 1"),
+            Some(IpcMessage::QueryAuditStatus)
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("frame 2"),
+            Some(IpcMessage::Ping { timestamp_ms: 9 })
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("eof"),
+            None
+        );
+    }
+
+    #[test]
+    fn read_bounded_frame_handles_pipelined_frame_near_ceiling() {
+        let large_msg = IpcMessage::HelloAuth {
+            token: "a".repeat(MAX_IPC_FRAME_PAYLOAD_BYTES - 128),
+        };
+        let encoded_large = IpcCodec::encode(&large_msg).expect("encode large frame");
+        assert!(
+            encoded_large.len() > MAX_IPC_FRAME_WIRE_BYTES - 1024
+                && encoded_large.len() <= MAX_IPC_FRAME_WIRE_BYTES
+        );
+        let follow_msg = IpcMessage::Ping { timestamp_ms: 42 };
+        let encoded_follow = IpcCodec::encode(&follow_msg).expect("encode follow frame");
+
+        let mut wire = Vec::with_capacity(encoded_large.len() + encoded_follow.len());
+        wire.extend_from_slice(&encoded_large);
+        wire.extend_from_slice(&encoded_follow);
+
+        let mut cursor = std::io::Cursor::new(wire);
+        let mut buf = Vec::new();
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor, &mut buf).expect("decode large frame"),
+            Some(large_msg)
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor, &mut buf).expect("decode pipelined frame"),
+            Some(follow_msg)
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor, &mut buf).expect("eof"),
+            None
+        );
+    }
+
+    #[test]
+    fn ipc_fsmonitor_dirty_frames_round_trip() {
+        let frames = [
+            IpcMessage::QueryFsMonitorDirty {
+                monitor_instance_id: 9001,
+                since_epoch: 42,
+            },
+            IpcMessage::FsMonitorDirtyReply {
+                active: true,
+                monitor_instance_id: 9001,
+                current_epoch: 45,
+                full_rescan_required: false,
+                dirty_paths: vec![String::from("src/lib.rs"), String::from("README.md")],
+                dirty_dirs: vec![String::from("src")],
+            },
+            IpcMessage::FsMonitorDirtyReply {
+                active: false,
+                monitor_instance_id: 0,
+                current_epoch: 0,
+                full_rescan_required: true,
+                dirty_paths: Vec::new(),
+                dirty_dirs: Vec::new(),
+            },
+        ];
+
+        for msg in &frames {
+            let encoded = IpcCodec::encode(msg).expect("encode fsmonitor frame");
+            let (decoded, consumed) = IpcCodec::decode(&encoded)
+                .expect("decode fsmonitor frame")
+                .expect("complete fsmonitor frame");
+            assert_eq!(consumed, encoded.len());
+            assert_eq!(&decoded, msg);
+        }
+
+        let compact_query = br#"{"type":"QueryFsMonitorDirty","payload":{"since_epoch":7}}"#;
+        let parsed_query: IpcMessage =
+            serde_json::from_slice(compact_query).expect("deserialize default monitor_instance_id");
+        assert_eq!(
+            parsed_query,
+            IpcMessage::QueryFsMonitorDirty {
+                monitor_instance_id: 0,
+                since_epoch: 7,
+            }
+        );
+
+        let compact_json = br#"{"type":"FsMonitorDirtyReply","payload":{"active":true,"current_epoch":7,"full_rescan_required":false}}"#;
+        let parsed: IpcMessage =
+            serde_json::from_slice(compact_json).expect("deserialize default vec fields");
+        assert_eq!(
+            parsed,
+            IpcMessage::FsMonitorDirtyReply {
+                active: true,
+                monitor_instance_id: 0,
+                current_epoch: 7,
+                full_rescan_required: false,
+                dirty_paths: Vec::new(),
+                dirty_dirs: Vec::new(),
+            }
+        );
     }
 }

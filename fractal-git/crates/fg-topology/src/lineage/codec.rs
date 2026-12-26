@@ -20,12 +20,12 @@ use super::{
 
 pub(super) fn derive_lineage_mac_key(common_dir: &Path) -> [u8; 32] {
     let mut seed = Vec::with_capacity(64);
-    seed.extend_from_slice(b"txln-v1-lineage-mac-key:");
+    seed.extend_from_slice(fg_core::constants::runtime::CRYPTO_TAG_TXLN_MAC_PREFIX);
     match PolicyVaultStore::load_state(common_dir) {
         PolicyVaultState::Sealed(loaded) => seed.extend_from_slice(&loaded.payload.repo_id),
         _ => seed.extend_from_slice(common_dir.to_string_lossy().as_bytes()),
     }
-    hmac_sm3(b"taxis-fractal-lineage-root-v1", &seed)
+    hmac_sm3(fg_core::constants::runtime::CRYPTO_TAG_TXLN_ROOT, &seed)
 }
 
 pub(super) fn encode_receipt_body(

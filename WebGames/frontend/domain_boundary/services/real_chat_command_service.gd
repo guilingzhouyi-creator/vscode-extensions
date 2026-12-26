@@ -26,4 +26,8 @@ func create_session() -> IChatCommandSession:
 
 ## 分发执行一条聊天 / GM 控制台指令至后端命令引擎
 func execute_command(command_line: String) -> Dictionary:
-	return RealProtocolBridge.dispatch_flat("gm_command", "EXECUTE_GM_COMMAND", {"command": command_line})
+	return RealProtocolBridge.dispatch_flat(
+		GameplaySocialProtocol.DOMAIN_GM_COMMAND,
+		GameplaySocialProtocol.ACTION_EXECUTE_GM_COMMAND,
+		{"command": command_line}
+	)

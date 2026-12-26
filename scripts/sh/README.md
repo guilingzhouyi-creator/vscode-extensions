@@ -6,7 +6,7 @@
 
 ---
 
-## 一、同构脚本清单（<!-- METRICS:BEGIN iso-pairs-root -->**11 对同构脚本**<!-- METRICS:END iso-pairs-root -->）
+## 一、同构脚本清单（<!-- METRICS:BEGIN iso-pairs-root -->**12 对同构脚本**<!-- METRICS:END iso-pairs-root -->）
 
 | 脚本名 | 对应 PowerShell 脚本 | 职能域 | 核心职责 | 调用方 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -18,6 +18,9 @@
 | `pre-commit-gate.sh` | `scripts/ps1/pre-commit-gate.ps1` | gate / staged | 本地提交前置物理卫生、AST 切片圈复杂度与代码密度流式门禁 | `.githooks/pre-commit`、本地 CLI |
 | `pre-push-gate.sh` | `scripts/ps1/pre-push-gate.ps1` | gate / push | 本地推送前置全量多项前置检查、提交历史风格扫描与基线核验 | `.githooks/pre-push`、本地 CLI |
 | `release-tag.sh` | `scripts/ps1/release-tag.ps1` | release | 本地发布闭环（版本递增、构建验证、打包、提交、Tag 打标与推送） | 本地 CLI |
+| `remote-sandbox-test.sh` | `scripts/ps1/remote-sandbox-test.ps1` | tooling / gate | 云端预测试机切片预演的 POSIX Bash 薄入口 | 本地 CLI、CI |
+| `run-daily-staggered-push.sh` | `scripts/ps1/run-daily-staggered-push.ps1` | tooling / git | 每日错峰分批 Git 提交安全推送脚本（POSIX Bash 实现） | 本地 CLI、计划任务 |
+| `verify-formal.sh` | `scripts/ps1/verify-formal.ps1` | tooling / gate | 跨工作区形式化验证五阶段 Runner 的 POSIX Bash 入口 | 本地 CLI、CI |
 | `version-bump.sh` | `scripts/ps1/version-bump.ps1` | release | 语义化版本单调递增与 CHANGELOG `[Unreleased]` 段落原子迁移工具 | 本地 CLI |
 
 ---

@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · Logging & Diagnostics Base Text)
 # 文件路径: res://backend/infrastructure/logging/system_base_messages.gd
 # 架构定位: Compliant Standard English Base Text Library
-# 依赖与触发: 上游: GameBootstrap, GameConfig, ObjectPool, LogFileExporter, ContractRegistryIndex | 下游: TemplateFormatter, GameConfig | 配置: config/infrastructure/log.json | 信号: 无
+# 依赖与触发: 上游: GameBootstrap, GameConfig, ObjectPool, LogFileExporter, ContractRegistryIndex
+#           下游: TemplateFormatter, GameConfig | 配置: config/infrastructure/log.json | 信号: 无
 # 职责说明: 集中收口底层内核与基础设施合规标准英文基础诊断文本库（均以 {param} 命名占位符格式化），与配置驱动前端/业务多语言文案严格解耦。
 # 退出语义与设计依据: 英文基础文本纯洁性契约 (TC-ARCH-12) / 动态占位符统一注入规范
 # ==============================================================================

@@ -67,23 +67,6 @@ export function calculateBraceDelta(codeLine: string): number {
 }
 
 /**
- * Counts open and close braces in a code string without regex allocations.
- *
- * @param codeLine - Code string.
- * @returns Tuple of [openCount, closeCount].
- */
-export function countBraces(codeLine: string): [number, number] {
-    let open = 0;
-    let close = 0;
-    for (let i = 0; i < codeLine.length; i++) {
-        const code = codeLine.charCodeAt(i);
-        if (code === CHAR_OPEN_BRACE) open++;
-        else if (code === CHAR_CLOSE_BRACE) close++;
-    }
-    return [open, close];
-}
-
-/**
  * Calculates net delimiter depth change (open minus close for (), [], {}) without allocations.
  *
  * @param codeLine - Code segment.

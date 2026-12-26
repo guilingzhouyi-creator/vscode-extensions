@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/spatial_movement/multi_entity_trigger_registry.gd
 # 架构定位: Domain Entity / Aggregate Root
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/spatial_movement.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/spatial_movement.json | 信号: EventBus 领域广播
 # 职责说明: 依据 (trigger_id, entity_id) 复合键维护各实体在各触发区的独立状态，消除单实体串扰
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -67,5 +68,6 @@ func clear() -> int:
 func get_total_tracked_count() -> int:
 	return maxi(0, _total_count)
 
+## 生成触发器 ID 与实体 ID 的唯一组合键
 static func _make_key(trigger_id: String, entity_id: String) -> String:
 	return "%s::%s" % [trigger_id, entity_id]

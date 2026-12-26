@@ -45,6 +45,14 @@ export interface ProjectionOptions {
  * Structured outcome of executing an OS command inside a projected sandbox.
  */
 export interface SandboxExecutionResult {
+    /** Process completion reason, independent of its numeric exit code. */
+    outcome: 'exited' | 'signalled' | 'spawn-error' | 'timed-out' | 'cancelled';
+    /** Whether the executable started successfully. */
+    started: boolean;
+    /** Signal reported by the operating system on child close. */
+    signal: NodeJS.Signals | null;
+    /** Whether either output stream exceeded its capture budget. */
+    outputTruncated: boolean;
     /** OS process exit code (0 indicates success) */
     exitCode: number;
     /** Captured standard output string */
@@ -63,6 +71,10 @@ export interface SandboxExecutionResult {
  * Options for running a single command inside a sandbox.
  */
 export interface SandboxCommandOptions {
+    /** Maximum captured bytes per output stream. */
+    maxOutputBytes?: number;
+    /** Cancellation signal for the process. */
+    signal?: AbortSignal;
     /** Command execution timeout in milliseconds */
     timeoutMs?: number;
     /** Environment variables overrides */

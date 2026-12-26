@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · EventBus)
 # 文件路径: res://backend/infrastructure/event_bus/event_bus_core.gd
 # 架构定位: Event Broker / Decoupling Foundation
-# 依赖与触发: 上游: 全域 47 业务域服务、GM追缴、网络层 | 下游: EventChannel, EventSubscriberToken | 配置: config/infrastructure/event_bus_config.json | 信号: 全域领域事件中心分发
+# 依赖与触发: 上游: 全域 47 业务域服务、GM追缴、网络层 | 下游: EventChannel, EventSubscriberToken | 配置:
+# config/infrastructure/event_bus_config.json | 信号: 全域领域事件中心分发
 # 职责说明: 全域解耦事件中枢核心单例：提供强类型事件订阅、通道路由、同步即时派发与异步队列缓冲支持；包含强弱引用生命周期管理，彻底防范观察者内存泄漏与悬挂指针双重广播。
 # 退出语义与设计依据: 事件总线解耦规范 / 前后端通信隔离契约
 # ==============================================================================
@@ -12,6 +13,13 @@ class_name EventBusCore
 extends RefCounted
 
 const DYNAMIC_CHANNEL_ID_BASE: int = 0x10000
+const DEFAULT_CELL_SIZE_METERS: float = 16.0
+const DEFAULT_MAX_DISPATCH_RADIUS_METERS: float = 256.0
+const DEFAULT_RING_BUFFER_CAPACITY: int = 4096
+const DEFAULT_EVENT_POOL_CAPACITY: int = 4096
+const DEFAULT_MAX_DISPATCH_DEPTH: int = 16
+const DEFAULT_HIGH_FREQUENCY_THRESHOLD: int = 10000
+const MIN_HIGH_FREQUENCY_THRESHOLD: int = 100
 
 static var _instance: EventBusCore = null
 
@@ -28,14 +36,14 @@ var _ring_buffer: PingPongRingBuffer = null
 var _pool: EventPool = null
 var _sequence_counter: int = 0
 var _dispatch_depth: int = 0
-var _max_depth: int = 16
+var _max_depth: int = DEFAULT_MAX_DISPATCH_DEPTH
 var _target_scratch: Array = [] # 按递归深度索引的目标暂存池（复用免热路径堆分配）
 var _seen_scratch: Array = [] # 按递归深度索引的通配去重池（O(n) 去重，替代线性 has 扫描）
 var _dead_tokens_scratch: Array = [] # 失效订阅令牌回收暂存池（复用免热路径堆分配）
 
 # ---- 遥测指标 (Metrics & Profiling) ----
 var _is_profiling_enabled: bool = true
-var _high_frequency_threshold: int = 10000
+var _high_frequency_threshold: int = DEFAULT_HIGH_FREQUENCY_THRESHOLD
 var _dispatched_count: int = 0
 var _enqueued_count: int = 0
 var _dropped_count: int = 0
@@ -43,7 +51,6 @@ var _peak_dispatch_depth: int = 0
 var _current_window_operations: int = 0
 var _is_warning_high_frequency: bool = false
 
-# ---- 叙事表缓存（自旧总线迁正：域 id → 文案表名，按配置重载版本失效） ----
 static var _record_sequence_number: int = 0
 static var _narrative_table_cache: Dictionary = {}
 static var _narrative_cache_version: int = -1
@@ -51,12 +58,12 @@ static var _domain_event_key_cache: Dictionary = {}
 const MAX_DOMAIN_EVENT_KEY_CACHE: int = 1024
 
 func _init() -> void:
-	_spatial_grid = HeadlessSpatialHashGrid3D.new(16.0)
-	_ring_buffer = PingPongRingBuffer.new(4096)
-	_pool = EventPool.new(4096)
-	_max_depth = 16
+	_spatial_grid = HeadlessSpatialHashGrid3D.new(DEFAULT_CELL_SIZE_METERS)
+	_ring_buffer = PingPongRingBuffer.new(DEFAULT_RING_BUFFER_CAPACITY)
+	_pool = EventPool.new(DEFAULT_EVENT_POOL_CAPACITY)
+	_max_depth = DEFAULT_MAX_DISPATCH_DEPTH
 	_is_profiling_enabled = true
-	_high_frequency_threshold = 10000
+	_high_frequency_threshold = DEFAULT_HIGH_FREQUENCY_THRESHOLD
 	_ensure_channel_registry_loaded()
 
 ## 应用级单例（生产模式与 GameBootstrap 统一入口；单元测试建议 EventBusCore.new() 独立实例）
@@ -79,6 +86,7 @@ static func _category_name_to_mask(category_name: String) -> int:
 		_:
 			return EventCategoryMask.NARRATIVE_TEXT
 
+## 登记单条静态信道名称、编码、分类掩码与叙事标识到内存路由映射表
 func _register_static_channel_entry(
 	channel_id: int,
 	registry_code: String,
@@ -169,16 +177,16 @@ func resolve_channel_name(channel_id: int) -> String:
 
 ## 从 event_bus_config.json 驱动装配参数（单元尺寸/缓冲容量/池容量/熔断深度/遥测钩子）
 func initialize_from_config() -> void:
-	var cell_size: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/cell_size_meters", 16.0)
-	var max_dispatch_radius: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/max_dispatch_radius_meters", 256.0)
+	var cell_size: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/cell_size_meters", DEFAULT_CELL_SIZE_METERS)
+	var max_dispatch_radius: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/max_dispatch_radius_meters", DEFAULT_MAX_DISPATCH_RADIUS_METERS)
 	_spatial_grid = HeadlessSpatialHashGrid3D.new(maxf(1.0, cell_size), maxf(1.0, max_dispatch_radius))
-	var ring_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "frame_batching/ring_buffer_capacity", 4096)
+	var ring_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "frame_batching/ring_buffer_capacity", DEFAULT_RING_BUFFER_CAPACITY)
 	_ring_buffer = PingPongRingBuffer.new(maxi(1, ring_capacity))
-	var pool_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "pool/capacity", 4096)
+	var pool_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "pool/capacity", DEFAULT_EVENT_POOL_CAPACITY)
 	_pool = EventPool.new(maxi(1, pool_capacity))
-	_max_depth = maxi(1, GameConfig.get_int("infrastructure.event_bus_config", "circuit_breaker/max_dispatch_depth", 16))
+	_max_depth = maxi(1, GameConfig.get_int("infrastructure.event_bus_config", "circuit_breaker/max_dispatch_depth", DEFAULT_MAX_DISPATCH_DEPTH))
 	_is_profiling_enabled = GameConfig.get_bool("infrastructure.event_bus_config", "metrics/enable_profiling_hooks", true)
-	_high_frequency_threshold = maxi(100, GameConfig.get_int("infrastructure.event_bus_config", "metrics/high_frequency_warning_threshold_ops", 10000))
+	_high_frequency_threshold = maxi(MIN_HIGH_FREQUENCY_THRESHOLD, GameConfig.get_int("infrastructure.event_bus_config", "metrics/high_frequency_warning_threshold_ops", DEFAULT_HIGH_FREQUENCY_THRESHOLD))
 	_ensure_channel_registry_loaded()
 
 ## 测试隔离：清空路由与状态
@@ -194,15 +202,15 @@ func clear_for_tests() -> void:
 	if _spatial_grid != null:
 		_spatial_grid.clear()
 	else:
-		_spatial_grid = HeadlessSpatialHashGrid3D.new(16.0)
+		_spatial_grid = HeadlessSpatialHashGrid3D.new(DEFAULT_CELL_SIZE_METERS)
 	if _ring_buffer != null:
 		_ring_buffer.clear()
 	else:
-		_ring_buffer = PingPongRingBuffer.new(4096)
+		_ring_buffer = PingPongRingBuffer.new(DEFAULT_RING_BUFFER_CAPACITY)
 	if _pool != null:
 		_pool.clear()
 	else:
-		_pool = EventPool.new(4096)
+		_pool = EventPool.new(DEFAULT_EVENT_POOL_CAPACITY)
 	_sequence_counter = 0
 	_dispatch_depth = 0
 	_dead_tokens_scratch.clear()
@@ -217,7 +225,7 @@ func borrow_packet(channel_id: int, category_mask: int, payload: Variant = null)
 	packet.payload_data = payload
 	return packet
 
-## 回收事件包至对象池，杜绝堆碎片产生
+## 回收事件包至对象池，避免堆碎片产生
 func recycle_packet(packet: EventPacket) -> void:
 	if packet == null:
 		return
@@ -256,6 +264,7 @@ func on_spatial_2d(position_2d: Vector2, radius: float, callback: Callable, is_i
 	_spatial_grid.register_listener_2d(token_id, position_2d, radius, callback, is_isometric_xz)
 	return EventBusSubscriptionToken.new(self, 0, 0, callback, true, token_id)
 
+## 从对应频道或空间哈希网格注销订阅令牌
 func _unregister_token(token: EventBusSubscriptionToken) -> void:
 	if token.is_spatial:
 		_spatial_grid.unregister_listener(token.token_id)
@@ -293,6 +302,7 @@ func _collect_channel_subscribers(channel_id: int, packet: EventPacket, seen: Di
 			seen[token] = true
 			targets.append(token)
 
+## 单订阅者零分配快路径：无通配/泛化监听时直接同步回调
 func _try_dispatch_sole_subscriber(packet: EventPacket) -> bool:
 	if _channel_routes.has(0) or _channel_routes.has(EventChannelDefinition.DOMAIN_EVENT_GENERIC):
 		return false
@@ -367,7 +377,7 @@ func dispatch_now(packet: EventPacket) -> void:
 
 	targets.clear()
 	seen.clear()
-	_dispatch_depth = depth # 自愈式恢复：无论回调如何扰动计数，退出时锚定进入前快照
+	_dispatch_depth = depth # 异常安全恢复：无论回调如何扰动嵌套计数，退出时恒锚定进入前快照
 
 # ==============================================================================
 # 原语 ②：enqueue_frame + flush_frame_events（帧级双缓冲合批）
@@ -424,11 +434,11 @@ func dispatch_spatial_2d(packet: EventPacket, origin_2d: Vector2, radius: float,
 # 配置 Getters（供测试断言与遥测监控）
 # ==============================================================================
 
-## 获取空间网格单元大小（facade: 供测试断言与遥测监控）
+## facade: EventBusCore 获取空间网格单元大小（暴露私有空间网格只读指标）
 func get_spatial_cell_size() -> float:
 	return _spatial_grid.get_cell_size()
 
-## 获取帧缓冲容量（facade: 供测试断言与遥测监控）
+## facade: EventBusCore 获取帧缓冲容量（暴露私有环形缓冲只读容量）
 func get_frame_buffer_capacity() -> int:
 	return _ring_buffer.capacity()
 
@@ -441,7 +451,6 @@ func get_pool() -> EventPool:
 	return _pool
 
 # ==============================================================================
-# 叙事/领域/日志迁正 API（自旧版 EventBus 同签名迁入，旧类退役后唯一真源）
 # ==============================================================================
 
 const MAX_NARRATIVE_TEMPLATE_CACHE: int = 1024
@@ -490,23 +499,30 @@ static func render_narrative(template_key: String, format_arguments: Variant = [
 	if _narrative_template_cache_version != config_version:
 		_narrative_template_cache.clear()
 		_narrative_template_cache_version = config_version
-	var compiled_variant: Variant = _narrative_template_cache.get(template_key, null)
+	var runtime_locale := GameConfig.get_runtime_locale()
+	var cache_key := runtime_locale + "::" + str(GameConfig.get_mod_i18n_version()) + "::" + template_key
+	var compiled_variant: Variant = _narrative_template_cache.get(cache_key, null)
 	var compiled: TemplateFormatter.CompiledTemplate
 	if compiled_variant != null:
 		compiled = compiled_variant as TemplateFormatter.CompiledTemplate
 	else:
-		var template: String
+		# 优先检索 i18n 覆写文案，未命中再回退 narratives.<域> 配置表并编译入缓存
+		var template: String = ""
 		var slash_index := template_key.find("/")
 		if slash_index < 0:
 			template = GameConfig.get_string("narratives." + template_key, "", template_key)
 		else:
-			var table_name := "narratives." + template_key.substr(0, slash_index)
+			var table_stem := template_key.substr(0, slash_index)
 			var path := template_key.substr(slash_index + 1)
-			template = GameConfig.get_string(table_name, path, template_key)
+			var i18n_dot_key := "narratives." + table_stem + "." + path.replace("/", ".")
+			template = GameConfig.lookup_i18n_template(i18n_dot_key, runtime_locale)
+			if template.is_empty():
+				template = GameConfig.get_string("narratives." + table_stem, path, template_key)
 		compiled = TemplateFormatter.compile_cached(template)
 		if _narrative_template_cache.size() >= MAX_NARRATIVE_TEMPLATE_CACHE:
 			_narrative_template_cache.clear()
-		_narrative_template_cache[template_key] = compiled
+		_narrative_template_cache[cache_key] = compiled
+	# 按实参类型（索引数组 / 命名字典 / 空参）分发格式化
 	if format_arguments is Array:
 		return TemplateFormatter.format_compiled_indexed(compiled, format_arguments as Array)
 	if format_arguments == null:
@@ -570,7 +586,10 @@ static func render_domain_event_text(channel: String, payload: Dictionary = {}) 
 	var table_name: String = String(table_and_event[0])
 	var event_name: String = String(table_and_event[1])
 	if not table_name.is_empty() and not event_name.is_empty():
-		var template := GameConfig.get_string(table_name, event_name, "")
+		var i18n_event_key := table_name + "." + event_name.replace("/", ".")
+		var template := GameConfig.lookup_i18n_template(i18n_event_key)
+		if template.is_empty():
+			template = GameConfig.get_string(table_name, event_name, "")
 		if not template.is_empty():
 			var narrative_arguments: Variant = payload.get("args", [])
 			return _format_template_safely(template, narrative_arguments)
@@ -625,6 +644,7 @@ func emit_domain_event(channel: String, payload: Dictionary = {}) -> void:
 func emit_log_record(record: LogRecordDTO) -> void:
 	_emit_log_record_internal(record, false)
 
+## 内部日志广播管线：签发单调序号、补全 trace_id 并扇出至总线/磁盘/环形缓冲/遥测/控制台
 func _emit_log_record_internal(record: LogRecordDTO, is_owned_record: bool) -> void:
 	if record == null:
 		return
@@ -671,6 +691,7 @@ static var _console_config_version: int = -1
 static var _is_console_enabled_cached: bool = true
 static var _console_min_rank_cached: int = 2
 
+## 按配置重载版本刷新控制台日志开关与最低输出级别阈值缓存
 static func _ensure_console_log_cache() -> void:
 	# 按配置重载版本缓存控制台阈值，避免每次发射日志均穿透读取 GameConfig 字典
 	var config_version: int = GameConfig.config_reload_version()

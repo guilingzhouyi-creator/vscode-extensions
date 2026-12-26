@@ -5,11 +5,14 @@
 node_modules/**
 src/**
 test/**
+out-test/**
 tsconfig.json
 .eslintrc.json
 **/*.ts
 **/*.map
 **/*.tsbuildinfo
+out/**/*.js
+!out/extension.js
 .workspace-timing-data/**
 coverage/**
 # ── 工程治理基建与运行期产物不随发（0.4.9 起）──

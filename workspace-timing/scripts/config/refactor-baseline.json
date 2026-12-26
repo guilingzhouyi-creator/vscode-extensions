@@ -4,98 +4,98 @@
   "timestamp": "2026-11-01T05:47:05.407Z",
   "groups": [
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/DisableManager.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/disable-manager.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/application/DisableManager.ts",
+      "key": "simplify|SIM-TRN-001|src/application/disable-manager.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "simplify|SIM-ARGS-002|src/application/DisableManager.ts",
+      "key": "simplify|SIM-ARGS-002|src/application/disable-manager.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/GlobalAggregator.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/global-aggregator.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/RecoveryService.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/recovery-service.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/Scheduler.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/scheduler.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "simplify|SIM-ARGS-002|src/application/Scheduler.ts",
+      "key": "simplify|SIM-ARGS-002|src/application/scheduler.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/SessionManager.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/session-manager.ts",
       "count": 4,
       "severities": {
         "info": 4
       }
     },
     {
-      "key": "simplify|SIM-ARGS-001|src/application/SessionManager.ts",
+      "key": "simplify|SIM-ARGS-001|src/application/session-manager.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-002|src/application/SessionManager.ts",
+      "key": "hygiene|HYG-WRAP-002|src/application/session-manager.ts",
       "count": 6,
       "severities": {
         "info": 6
       }
     },
     {
-      "key": "hygiene|HYG-CLN-001|src/application/SessionManager.ts",
+      "key": "hygiene|HYG-CLN-001|src/application/session-manager.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-001|src/application/SessionManager.ts",
+      "key": "hygiene|HYG-WRAP-001|src/application/session-manager.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/TimerOrchestrator.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/timer-orchestrator.ts",
       "count": 8,
       "severities": {
         "info": 8
       }
     },
     {
-      "key": "simplify|SIM-ARGS-001|src/application/TimerOrchestrator.ts",
+      "key": "simplify|SIM-ARGS-001|src/application/timer-orchestrator.ts",
       "count": 1,
       "severities": {
         "info": 1
@@ -123,21 +123,21 @@
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/exporters/AggregatedCsvExporter.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/exporters/aggregated-csv-exporter.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/exporters/CsvExporter.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/exporters/csv-exporter.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/application/exporters/ReportExporter.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/application/exporters/report-exporter.ts",
       "count": 2,
       "severities": {
         "info": 2
@@ -151,70 +151,70 @@
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/cache/IJournalStore.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/cache/i-journal-store.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/cache/JournalWriter.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/cache/journal-writer.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-001|src/cache/JournalWriter.ts",
+      "key": "hygiene|HYG-WRAP-001|src/cache/journal-writer.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/cache/JournalWriter.ts",
+      "key": "simplify|SIM-TRN-001|src/cache/journal-writer.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "hygiene|HYG-CLN-001|src/cache/JournalWriter.ts",
+      "key": "hygiene|HYG-CLN-001|src/cache/journal-writer.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-002|src/cache/JournalWriter.ts",
+      "key": "hygiene|HYG-WRAP-002|src/cache/journal-writer.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-CTOR-001|src/cache/RingBuffer.ts",
+      "key": "ts-modern|TSM-CTOR-001|src/cache/ring-buffer.ts",
       "count": 2,
       "severities": {
         "warning": 2
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/cache/RingBuffer.ts",
+      "key": "simplify|SIM-TRN-001|src/cache/ring-buffer.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/domain/TimeAggregator.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/domain/time-aggregator.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/domain/TimeAggregator.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/domain/time-aggregator.ts",
       "count": 5,
       "severities": {
         "warning": 5
@@ -312,42 +312,42 @@
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/integration/ActivityWatcher.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/integration/activity-watcher.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "simplify|SIM-ARGS-002|src/integration/ActivityWatcher.ts",
+      "key": "simplify|SIM-ARGS-002|src/integration/activity-watcher.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "hygiene|HYG-CLN-001|src/integration/ActivityWatcher.ts",
+      "key": "hygiene|HYG-CLN-001|src/integration/activity-watcher.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/integration/ConfigWatcher.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/integration/config-watcher.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/integration/ConfigWatcher.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/integration/config-watcher.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-002|src/integration/ConfigWatcher.ts",
+      "key": "hygiene|HYG-WRAP-002|src/integration/config-watcher.ts",
       "count": 2,
       "severities": {
         "info": 2
@@ -368,91 +368,91 @@
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/persistence/FileStorageProvider.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/persistence/file-storage-provider.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "dependency-layout|DEP-ORD-001|src/persistence/FileStorageProvider.ts",
+      "key": "dependency-layout|DEP-ORD-001|src/persistence/file-storage-provider.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/persistence/FileStorageProvider.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/persistence/file-storage-provider.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/persistence/GlobalStorageProvider.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/persistence/global-storage-provider.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/persistence/GlobalStorageProvider.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/persistence/global-storage-provider.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/persistence/GlobalStorageProvider.ts",
+      "key": "simplify|SIM-TRN-001|src/persistence/global-storage-provider.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/persistence/IStorageProvider.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/persistence/i-storage-provider.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/persistence/JournalStorageProvider.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/persistence/journal-storage-provider.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "dependency-layout|DEP-ORD-001|src/persistence/JournalStorageProvider.ts",
+      "key": "dependency-layout|DEP-ORD-001|src/persistence/journal-storage-provider.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/persistence/JournalStorageProvider.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/persistence/journal-storage-provider.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/persistence/StorageCoordinator.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/persistence/storage-coordinator.ts",
       "count": 3,
       "severities": {
         "info": 3
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/persistence/WorkspaceStateProvider.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/persistence/workspace-state-provider.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/persistence/WorkspaceStateProvider.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/persistence/workspace-state-provider.ts",
       "count": 2,
       "severities": {
         "info": 2
@@ -466,56 +466,56 @@
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/presentation/CommandRegistrar.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/presentation/command-registrar.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/presentation/CommandRegistrar.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/presentation/command-registrar.ts",
       "count": 4,
       "severities": {
         "info": 4
       }
     },
     {
-      "key": "simplify|SIM-ARGS-001|src/presentation/CommandRegistrar.ts",
+      "key": "simplify|SIM-ARGS-001|src/presentation/command-registrar.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "simplify|SIM-LONG-001|src/presentation/CommandRegistrar.ts",
+      "key": "simplify|SIM-LONG-001|src/presentation/command-registrar.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/presentation/DashboardPanel.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/presentation/dashboard-panel.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/presentation/DashboardPanel.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/presentation/dashboard-panel.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/presentation/StatusBarController.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/presentation/status-bar-controller.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-002|src/presentation/StatusBarController.ts",
+      "key": "hygiene|HYG-WRAP-002|src/presentation/status-bar-controller.ts",
       "count": 2,
       "severities": {
         "info": 2
@@ -536,14 +536,14 @@
       }
     },
     {
-      "key": "dependency-layout|DEP-WLD-001|src/presentation/dashboardMessages.ts",
+      "key": "dependency-layout|DEP-WLD-001|src/presentation/dashboard-messages.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "ts-modern|TSM-TYPE-001|src/presentation/dashboardMessages.ts",
+      "key": "ts-modern|TSM-TYPE-001|src/presentation/dashboard-messages.ts",
       "count": 3,
       "severities": {
         "info": 3

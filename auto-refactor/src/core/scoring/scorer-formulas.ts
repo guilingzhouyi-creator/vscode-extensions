@@ -659,6 +659,50 @@ export function applyScaleDampedScores(
 }
 
 /**
+ * Evaluates project-level dimension indices directly from summed linear deductions before
+ * non-linear hyperbolic saturation (eliminating Jensen's inequality file-splitting inflation)
+ * without compressing healthy multi-file project LOC through single-file `macroFileKneeScale`.
+ *
+ * @param totalLinearDeductions - Sum of linear deduction points across all evaluated files.
+ * @param totalProjectLines - Total non-blank LOC summed across evaluated files.
+ * @param config - Quality curve parameters.
+ * @returns Scale-invariant macro dimension indices bounded by project epistemic ceilings.
+ */
+export function applyMacroProjectScores(
+    totalLinearDeductions: Record<QualityDimension, number>,
+    totalProjectLines: number,
+    config: QualityScoringConfig = DEFAULT_SCORING_CONFIG.quality,
+): Record<QualityDimension, number> {
+    const rawScale =
+        Number.isFinite(totalProjectLines) && totalProjectLines > 0
+            ? totalProjectLines / config.securityCeiling.baselineLines
+            : config.microFileFloorScale;
+    const effectiveProjectScale = rawScale < 1.0 ? sanitizeScaleFactor(rawScale, config) : rawScale;
+    const ceilingScale = Math.max(1, rawScale);
+    const securityCeiling = computeSecurityCeiling(null, ceilingScale, config.securityCeiling);
+    const generalCeiling = computeEpistemicCeiling(null, ceilingScale, config.epistemicCeiling);
+    const standardCurve = {
+        halfpoint: config.saturationHalfpoint,
+        ceiling: generalCeiling,
+    };
+
+    const macroScores = {} as Record<QualityDimension, number>;
+    for (const dim of ALL_QUALITY_DIMENSIONS) {
+        const rawPoints = sanitizeDeduction(totalLinearDeductions[dim]);
+        macroScores[dim] =
+            dim === 'codeSecurity'
+                ? computeSecurityDimensionScore(rawPoints, securityCeiling)
+                : computeStandardDimensionScore(
+                      dim,
+                      rawPoints,
+                      effectiveProjectScale,
+                      standardCurve,
+                  );
+    }
+    return macroScores;
+}
+
+/**
  * Recover the penalty a dimension index reflects, in index units.
  *
  * The index is not `100 - points`: the density curve compresses the penalty, so the gap

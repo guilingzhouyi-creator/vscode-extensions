@@ -21,7 +21,7 @@ import {
 import { extractFileImportProfile } from '../../../src/core/intelligence/import-profiler';
 import { RustAdapter } from '../../../src/core/ast/rust-adapter';
 import { GDScriptAdapter } from '../../../src/core/ast/gdscript-adapter';
-import { collectSymbols } from '../../../src/core/intelligence/symbolIndex';
+import { collectSymbols } from '../../../src/core/intelligence/symbol-index';
 import type { FileMetric, Issue, ScanConfig } from '../../../src/core/types';
 
 describe('Dependency Provenance & Path Aliases', () => {

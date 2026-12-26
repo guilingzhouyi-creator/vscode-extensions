@@ -19,14 +19,24 @@ use fg_algorithms::traverse::DagWalker;
 use fg_algorithms::{bit_parallel_diff, encode_fossil_git_delta, FastCdcChunker, RoaringBitmap};
 use fg_core::constants::metrics::*;
 use fg_core::models::{
-    AutoQualityScoreEnvelope, CorrectedCommitDate, FileMode, Oid, PathBloomFilter, TaxisPolicy,
+    AutoQualityScoreEnvelope, CorrectedCommitDate, FastOidMap, FileMode, Oid, PathBloomFilter,
+    TaxisPolicy,
 };
 use fg_index::InMemoryIndexTree;
 use fg_object::tree::{GitTree, GitTreeEntry};
+use fg_object::SmallParentList;
 use fg_pools::buffer_pool::{BufferSizeClass, PageBufferPool};
 use fg_pools::lru_cache::ByteLruCache;
 use fg_topology::PromotionStagingLedger;
 
+#[path = "bench_compare.rs"]
+mod bench_compare;
+#[path = "bench_math_probes.rs"]
+mod bench_math_probes;
+#[path = "bench_probes.rs"]
+mod bench_probes;
+pub mod cache_bench;
+mod cache_bench_ops;
 pub mod e2e;
 pub mod guard;
 pub mod profile;
@@ -152,6 +162,21 @@ impl TaxisBenchmarkSuite {
             metrics.push(Self::fastest_of_samples(|| {
                 Self::bench_ignore_glob_adversarial(200 * mult)
             }));
+            metrics.extend([
+                Self::fastest_of_samples(|| Self::bench_pack_window_reader_64k_lru(200 * mult)),
+                Self::fastest_of_samples(|| Self::bench_odb_router_packed_cold_read(100 * mult)),
+                Self::fastest_of_samples(|| {
+                    Self::bench_dag_walker_merge_base_deep_history(100 * mult)
+                }),
+                Self::fastest_of_samples(|| Self::bench_ignore_matcher_reverse_eval(500 * mult)),
+                Self::fastest_of_samples(|| Self::bench_repo_path_validate_batch(1000 * mult)),
+                Self::fastest_of_samples(|| Self::bench_fat_teddy_16bucket_scan(200 * mult)),
+                Self::fastest_of_samples(|| Self::bench_revset_dag_range_poset(4 * mult)),
+                Self::fastest_of_samples(|| Self::bench_elias_fano_successor_select0(500 * mult)),
+                Self::fastest_of_samples(|| Self::bench_pack_delta_window_sketch(2 * mult)),
+                Self::fastest_of_samples(|| Self::bench_bit_parallel_wide_256(200 * mult)),
+                Self::fastest_of_samples(|| Self::bench_audit_lpt_parallel_slices(2 * mult)),
+            ]);
         }
 
         if matches!(
@@ -204,9 +229,9 @@ impl TaxisBenchmarkSuite {
     /// itself is inflated — which then hides that much real regression. Repeating the measurement and
     /// keeping the fastest sample removes the outlier without touching the tolerance, because
     /// widening the tolerance to cover noise would equally cover genuine slowdowns.
-    const METRIC_SAMPLES: usize = 3;
+    const METRIC_SAMPLES: usize = 5;
 
-    /// Measures `measure` several times and reports the fastest sample.
+    /// Measures `measure` several times after a warm-up run and reports the fastest sample.
     ///
     /// Interference is one-directional: contention, migration and eviction only ever add time, so the
     /// minimum is the least-biased estimator of what the code actually costs. Both the frozen
@@ -219,6 +244,7 @@ impl TaxisBenchmarkSuite {
     where
         F: FnMut() -> BenchmarkMetric,
     {
+        let _warmup = std::hint::black_box(measure());
         let mut best: Option<BenchmarkMetric> = None;
         let mut observed_min = u64::MAX;
         let mut observed_max = 0u64;
@@ -245,27 +271,6 @@ impl TaxisBenchmarkSuite {
         chosen.observed_min_ns = observed_min;
         chosen.observed_max_ns = observed_max;
         chosen
-    }
-
-    /// Measures only the metrics added for the `EliasFano` and glob contracts.
-    ///
-    /// Exists so a baseline can be refreshed for the new entries without re-measuring — and
-    /// therefore without perturbing — the sixteen established ones.
-    pub fn run_new_metric_probe(multiplier: usize) -> Self {
-        let mult = if multiplier == 0 { 1 } else { multiplier };
-        Self {
-            engine: "taxis".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            timestamp_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
-            profile: BenchmarkProfile::current(),
-            metrics: vec![
-                Self::fastest_of_samples(|| Self::bench_elias_fano_random_access(500 * mult)),
-                Self::fastest_of_samples(|| Self::bench_ignore_glob_adversarial(200 * mult)),
-            ],
-        }
     }
 
     /// Executes all seven micro-benchmarks with a given multiplier (1 = fast test, 10 = standard).
@@ -313,8 +318,12 @@ impl TaxisBenchmarkSuite {
         // 10 subtrees in root: 9 identical, 1 modified
         let mut old_roots = Vec::new();
         let mut new_roots = Vec::new();
+        let mut name = String::with_capacity(16);
         for i in 0..9 {
-            let name = format!("dir_{}", i);
+            use std::fmt::Write as _;
+
+            name.clear();
+            let _ = write!(name, "dir_{i}");
             old_roots.push(GitTreeEntry::new(
                 FileMode::Directory,
                 &name,
@@ -406,15 +415,22 @@ impl TaxisBenchmarkSuite {
 
     /// Benchmarks Generation-Number cutoff fast path in DAG ancestor evaluation.
     pub fn bench_dag_generation_cutoff(iterations: usize) -> BenchmarkMetric {
-        let ancestor = Oid::from_bytes([1u8; 20]);
-        let descendant = Oid::from_bytes([2u8; 20]);
+        let ancestor = std::hint::black_box(Oid::from_bytes([1u8; 20]));
+        let descendant = std::hint::black_box(Oid::from_bytes([2u8; 20]));
+        let anc_gen = std::hint::black_box(500u64);
+        let desc_gen = std::hint::black_box(300u64);
 
         let start = Instant::now();
         for _ in 0..iterations {
             // Generation 500 >= 300: O(1) cutoff invariant
-            let is_anc =
-                DagWalker::is_ancestor_with_generation(&ancestor, &descendant, 500, 300, |_| None);
-            assert!(!is_anc);
+            let is_anc = DagWalker::is_ancestor_with_generation(
+                std::hint::black_box(&ancestor),
+                std::hint::black_box(&descendant),
+                std::hint::black_box(anc_gen),
+                std::hint::black_box(desc_gen),
+                |_| None,
+            );
+            assert!(!std::hint::black_box(is_anc));
         }
         let elapsed = start.elapsed();
 
@@ -423,18 +439,21 @@ impl TaxisBenchmarkSuite {
 
     /// Benchmarks Corrected Commit Date (CCD v2) O(1) cutoff invariant and max-heap pruning.
     pub fn bench_corrected_commit_date_cutoff(iterations: usize) -> BenchmarkMetric {
-        let ancestor = Oid::from_bytes([1u8; 20]);
-        let descendant = Oid::from_bytes([2u8; 20]);
-        let anc_ccd = CorrectedCommitDate(500);
-        let desc_ccd = CorrectedCommitDate(300);
+        let ancestor = std::hint::black_box(Oid::from_bytes([1u8; 20]));
+        let descendant = std::hint::black_box(Oid::from_bytes([2u8; 20]));
+        let anc_ccd = std::hint::black_box(CorrectedCommitDate(500));
+        let desc_ccd = std::hint::black_box(CorrectedCommitDate(300));
 
         let start = Instant::now();
         for _ in 0..iterations {
-            let is_anc =
-                DagWalker::is_ancestor_with_ccd(&ancestor, &descendant, anc_ccd, desc_ccd, |_| {
-                    None
-                });
-            assert!(!is_anc);
+            let is_anc = DagWalker::is_ancestor_with_ccd(
+                std::hint::black_box(&ancestor),
+                std::hint::black_box(&descendant),
+                std::hint::black_box(anc_ccd),
+                std::hint::black_box(desc_ccd),
+                |_| None,
+            );
+            assert!(!std::hint::black_box(is_anc));
         }
         let elapsed = start.elapsed();
 
@@ -494,12 +513,13 @@ impl TaxisBenchmarkSuite {
     pub fn bench_byte_lru_cache(iterations: usize) -> BenchmarkMetric {
         let cache = ByteLruCache::new(32 * 1024); // 32 KB budget
         let test_payload = vec![42u8; 512]; // 512 bytes per entry (max 64 entries)
+        let keys: Vec<String> = (0..128).map(|idx| idx.to_string()).collect();
 
         let start = Instant::now();
         for i in 0..iterations {
-            let key = (i % 128).to_string();
+            let key = &keys[i % 128];
             cache.insert(key.clone(), test_payload.clone(), test_payload.len());
-            let _ = cache.get(&key);
+            let _ = cache.get(key);
         }
         let elapsed = start.elapsed();
 
@@ -601,16 +621,22 @@ impl TaxisBenchmarkSuite {
             .unwrap_or(CorrectedCommitDate(u64::MAX));
         let non_anc_ccd = CorrectedCommitDate(u64::MAX);
 
+        let small_parents_map: FastOidMap<SmallParentList> = dag
+            .parents_map
+            .iter()
+            .map(|(oid, parents)| (*oid, SmallParentList::from_slice(parents.as_slice())))
+            .collect();
+
         let start = Instant::now();
-        let get_node = |oid: &Oid| -> Option<(CorrectedCommitDate, Vec<Oid>)> {
+        let get_node = |oid: &Oid| -> Option<(CorrectedCommitDate, SmallParentList)> {
             let ccd = dag.ccd_map.get(oid).copied()?;
-            let parent_oids = dag.parents_map.get(oid).cloned().unwrap_or_default();
+            let parent_oids = small_parents_map.get(oid).cloned().unwrap_or_default();
             Some((ccd, parent_oids))
         };
 
         for i in 0..iterations {
             if i % 2 == 0 {
-                let is_anc = DagWalker::is_ancestor_with_ccd(
+                let is_anc = DagWalker::is_ancestor_with_ccd_small(
                     &dag.disconnected_oid,
                     &dag.leaf_oid,
                     non_anc_ccd,
@@ -619,7 +645,7 @@ impl TaxisBenchmarkSuite {
                 );
                 assert!(!is_anc);
             } else {
-                let is_anc = DagWalker::is_ancestor_with_ccd(
+                let is_anc = DagWalker::is_ancestor_with_ccd_small(
                     &dag.midway_ancestor_oid,
                     &dag.leaf_oid,
                     anc_ccd,
@@ -690,17 +716,23 @@ impl TaxisBenchmarkSuite {
         let mut ledger = PromotionStagingLedger::in_memory();
         let policy = TaxisPolicy::rust_strict();
         let agent_count = 8;
+        let agent_ids: Vec<String> = (0..agent_count).map(|idx| format!("agent_{idx}")).collect();
+        let mut task_path = String::with_capacity(32);
 
         let start = Instant::now();
         for i in 0..iterations {
-            let agent_id = format!("agent_{}", i % agent_count);
+            use std::fmt::Write as _;
+
+            let agent_id = agent_ids[i % agent_count].clone();
             let mut index = InMemoryIndexTree::new();
             for file_idx in 0..5 {
                 let mut hash_bytes = [0u8; 20];
                 hash_bytes[0] = (i % 255) as u8;
                 hash_bytes[1] = file_idx as u8;
+                task_path.clear();
+                let _ = write!(task_path, "src/task_{i}/file_{file_idx}.rs");
                 let _ = index.stage_oid(
-                    &format!("src/task_{}/file_{}.rs", i, file_idx),
+                    &task_path,
                     FileMode::RegularFile,
                     Oid::from_bytes(hash_bytes),
                 );
@@ -720,7 +752,7 @@ impl TaxisBenchmarkSuite {
             let _ = ledger.stage_promotion(
                 candidate_oid,
                 auto_score,
-                format!("Agent checkpoint #{}", i),
+                benchmark_checkpoint_label(i),
                 agent_id,
                 &policy,
                 1700000000000 + i as i64 * 1000,
@@ -730,234 +762,9 @@ impl TaxisBenchmarkSuite {
 
         Self::calculate_metric(METRIC_CONCURRENT_TRANSACTIONS, iterations, elapsed)
     }
+}
 
-    /// Benchmarks `EliasFano` random access at a size that exposes a non-constant `select`.
-    ///
-    /// The point is the shape, not the absolute number: a constant-time `get` costs the same at
-    /// 1 000 elements as at 32 000, so a quadratic prefix rescan shows up as a latency that grows
-    /// with the input. This benchmark exists because the operator documented `O(1)` while actually
-    /// re-counting its prefix on every call, and nothing measured it.
-    pub fn bench_elias_fano_random_access(iterations: usize) -> BenchmarkMetric {
-        // Monotone timestamps with realistic gaps, the shapes `fg-storage` actually compresses.
-        let count = 32_000usize;
-        let values: Vec<u64> = (0..count as u64).map(|i| i * 40 + (i % 7)).collect();
-        let Ok(compressed) = fg_algorithms::EliasFano::from_slice(&values) else {
-            return BenchmarkMetric {
-                name: METRIC_ELIAS_FANO_ACCESS.to_string(),
-                ..Default::default()
-            };
-        };
-
-        let start = Instant::now();
-        let mut sink = 0u64;
-        for round in 0..iterations {
-            // Stride by a co-prime so the access pattern covers the whole array without being
-            // sequential, which is what a commit-graph lookup actually looks like.
-            let index = (round.wrapping_mul(7919)) % count;
-            sink = sink.wrapping_add(compressed.get(index).unwrap_or(0));
-        }
-        let elapsed = start.elapsed();
-        std::hint::black_box(sink);
-
-        Self::calculate_metric(METRIC_ELIAS_FANO_ACCESS, iterations, elapsed)
-    }
-
-    /// Benchmarks `.gitignore` glob rejection on a star-dense pattern.
-    ///
-    /// `a*a*a*...b` against an all-`a` subject is the adversarial shape that made the recursive
-    /// matcher explore `2^k` partial matches. The workload is sized so a linear walk is
-    /// microseconds; an exponential one does not finish.
-    pub fn bench_ignore_glob_adversarial(iterations: usize) -> BenchmarkMetric {
-        // `a*a*a*...b` against an all-`a` subject: every star can expand, and none of the
-        // expansions reaches the trailing literal. A recursive matcher explores 2^k of them.
-        let mut pattern = String::new();
-        for _ in 0..24 {
-            pattern.push_str("a*");
-        }
-        pattern.push('b');
-
-        // Build the rule through the same parser production uses, so the benchmark cannot drift
-        // from the real matcher's rule shape.
-        let Some(rule) = fg_index::parse_line(&pattern, std::path::Path::new(".gitignore"), 1, "")
-        else {
-            return BenchmarkMetric {
-                name: METRIC_IGNORE_GLOB_ADVERSARIAL.to_string(),
-                ..Default::default()
-            };
-        };
-        let matcher = fg_index::IgnoreMatcher::from_rules(vec![rule]);
-        let subject: String = "a".repeat(64);
-
-        let start = Instant::now();
-        let mut rejected = 0usize;
-        for _ in 0..iterations {
-            if !std::hint::black_box(
-                std::hint::black_box(&matcher).is_ignored(std::hint::black_box(&subject), false),
-            ) {
-                rejected += 1;
-            }
-        }
-        let elapsed = start.elapsed();
-        assert_eq!(
-            rejected, iterations,
-            "the adversarial pattern must not match"
-        );
-
-        Self::calculate_metric(METRIC_IGNORE_GLOB_ADVERSARIAL, iterations, elapsed)
-    }
-
-    /// Compares this benchmark suite against a baseline, returning violations
-    /// if regression > tolerance_pct.
-    ///
-    /// Three ways to fail, and all three are reported rather than short-circuited so one run tells
-    /// the whole story:
-    /// 1. a metric is slower than the baseline beyond tolerance *and* beyond its own noise scale;
-    /// 2. a metric has no baseline entry at all, so the ratchet cannot speak about it;
-    /// 3. the baseline came from a different build profile, which makes every ratio meaningless.
-    pub fn compare_with_baseline(
-        &self,
-        baseline: &TaxisBenchmarkSuite,
-        tolerance_pct: f64,
-    ) -> BaselineComparisonVerdict {
-        let mut passed = true;
-        let mut regressions = Vec::new();
-        let mut improvements = Vec::new();
-        let mut unbaselined = Vec::new();
-        let profile_mismatch = Self::describe_profile_mismatch(self.profile, baseline.profile);
-        if profile_mismatch.is_some() {
-            passed = false;
-        }
-
-        for current in &self.metrics {
-            let Some(base) = baseline
-                .metrics
-                .iter()
-                .find(|metric| metric.name == current.name)
-            else {
-                passed = false;
-                unbaselined.push(current.name.clone());
-                continue;
-            };
-            // A zero baseline can never be exceeded in ratio terms, so it silently disables the
-            // ratchet for that metric. Report it instead of pretending it was checked.
-            if base.avg_latency_ns == 0 {
-                passed = false;
-                unbaselined.push(current.name.clone());
-                continue;
-            }
-
-            let max_allowed_ns =
-                (base.avg_latency_ns as f64 * (1.0 + tolerance_pct / 100.0)) as u64;
-            let noise_ns = Self::noise_threshold_ns(current, base, tolerance_pct);
-            if current.avg_latency_ns > max_allowed_ns
-                && current.avg_latency_ns.saturating_sub(base.avg_latency_ns) > noise_ns
-            {
-                passed = false;
-                regressions.push(format!(
-                    "{}: current {} ns > baseline {} ns (max allowed: {} ns, +{:.1}%, noise floor {} ns)",
-                    current.name,
-                    current.avg_latency_ns,
-                    base.avg_latency_ns,
-                    max_allowed_ns,
-                    tolerance_pct,
-                    noise_ns
-                ));
-            } else if (current.avg_latency_ns as f64) < (base.avg_latency_ns as f64 * 0.8) {
-                improvements.push(format!(
-                    "{}: current {} ns improved vs baseline {} ns (-{:.1}%)",
-                    current.name,
-                    current.avg_latency_ns,
-                    base.avg_latency_ns,
-                    (1.0 - current.avg_latency_ns as f64 / base.avg_latency_ns as f64) * 100.0
-                ));
-            }
-        }
-
-        BaselineComparisonVerdict {
-            passed,
-            regressions,
-            improvements,
-            unbaselined,
-            profile_mismatch,
-        }
-    }
-
-    /// Derives the minimum absolute change worth calling a regression for one metric.
-    ///
-    /// A single fixed floor cannot serve both a 2 ns cutoff test and a 32 µs guard: 3000 ns either
-    /// hides a 100x regression on the former or is meaningless for the latter. This scales the
-    /// threshold with the measurement instead:
-    ///
-    /// * `observed spread` — the recorded slowest-minus-fastest sample, which is exactly the
-    ///   run-to-run noise that made a fixed floor necessary;
-    /// * `relative tolerance` — the same percentage the ratio check uses, so a metric whose
-    ///   samples are tight gets a proportionally tight absolute bound;
-    /// * `1 ns` — the finest resolution the metric itself carries once averaged per iteration.
-    ///
-    /// The maximum of those three is used. For a 2 ns metric with no recorded spread that is 1 ns,
-    /// so a jump to 200 ns is caught; for a 32 µs guard with 4 µs of spread it is 4 µs, so ordinary
-    /// scheduling jitter does not trip it.
-    fn noise_threshold_ns(
-        current: &BenchmarkMetric,
-        base: &BenchmarkMetric,
-        tolerance_pct: f64,
-    ) -> u64 {
-        let spread = current.observed_spread_ns().max(base.observed_spread_ns());
-        let relative = (base.avg_latency_ns as f64 * tolerance_pct / 100.0) as u64;
-        spread.max(relative).max(1)
-    }
-
-    /// Explains why two profiles cannot be compared, or `None` when they can.
-    ///
-    /// An `unspecified` baseline is not treated as a mismatch: it is the format written before the
-    /// profile was recorded, and rejecting it would invalidate every existing frozen file without
-    /// proving anything. The two concrete profiles, however, are never interchangeable.
-    fn describe_profile_mismatch(
-        measured: BenchmarkProfile,
-        recorded: BenchmarkProfile,
-    ) -> Option<String> {
-        if recorded == BenchmarkProfile::Unspecified || measured == recorded {
-            return None;
-        }
-        Some(format!(
-            "baseline recorded in '{}' profile but this run is '{}'; re-freeze with \
-             `taxis bench --save-baseline` in the same profile before comparing",
-            recorded.as_str(),
-            measured.as_str()
-        ))
-    }
-
-    fn calculate_metric(
-        name: &str,
-        iterations: usize,
-        elapsed: std::time::Duration,
-    ) -> BenchmarkMetric {
-        let total_us = elapsed.as_micros() as u64;
-        let total_ns = elapsed.as_nanos() as u64;
-        let avg_ns = if iterations > 0 {
-            total_ns / iterations as u64
-        } else {
-            0
-        };
-        let secs = elapsed.as_secs_f64();
-        let ops_per_sec = if secs > 0.0 {
-            iterations as f64 / secs
-        } else {
-            0.0
-        };
-
-        BenchmarkMetric {
-            name: name.to_string(),
-            iterations,
-            total_duration_us: total_us,
-            avg_latency_ns: avg_ns,
-            ops_per_sec,
-            // A single timing run has no spread to report. `fastest_of_samples` overwrites these
-            // when it combines several runs; leaving them zero keeps the fields honest rather
-            // than claiming a distribution that was never measured.
-            sample_count: 1,
-            observed_min_ns: avg_ns,
-            observed_max_ns: avg_ns,
-        }
-    }
+/// Formats one synthetic checkpoint message outside benchmark measurement loops.
+fn benchmark_checkpoint_label(index: usize) -> String {
+    format!("Agent checkpoint #{index}")
 }

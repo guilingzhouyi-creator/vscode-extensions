@@ -116,11 +116,13 @@ function extractTopBottlenecks(lossMap?: Map<string, { loss: number; count: numb
  *
  * @param breakdown - Project quality score breakdown with indices and rationales.
  * @param options - AAS report options gating `includeDimensionDetails`.
+ * @param overrideDimensions - Optional per-dimension score overrides to project instead.
  * @returns Per-dimension detail record map, or undefined when disabled or absent.
  */
 export function projectDimensionDetails(
     breakdown?: QualityScoreBreakdown,
     options?: AasReportOptions,
+    overrideDimensions?: Partial<Record<string, number>>,
 ): Partial<Record<string, AasDimensionDetail>> | undefined {
     if (!breakdown?.indices || !options?.includeDimensionDetails) return undefined;
 
@@ -130,6 +132,11 @@ export function projectDimensionDetails(
 
     Object.entries(breakdown.indices).forEach(([dimension, scoreValue]) => {
         if (typeof scoreValue !== 'number' || !Number.isFinite(scoreValue)) return;
+        const overrideScore = overrideDimensions?.[dimension];
+        const effectiveScore =
+            typeof overrideScore === 'number' && Number.isFinite(overrideScore)
+                ? overrideScore
+                : scoreValue;
         const evaluated = !notEvaluatedSet.has(dimension as QualityDimension);
         const fallbackWeight = (DEFAULT_QUALITY_WEIGHTS as Record<string, number>)[dimension];
         const weightVal =
@@ -138,7 +145,7 @@ export function projectDimensionDetails(
                 ? (breakdown.weights as Record<string, number>)[dimension]
                 : fallbackWeight;
         const bottlenecks = extractTopBottlenecks(dimensionToLossesMap.get(dimension));
-        const qualityGrade = resolveQualityGrade(scoreValue);
+        const qualityGrade = resolveQualityGrade(effectiveScore);
 
         let confidenceField: { confidence: number } | undefined;
         if (breakdown.confidence !== undefined) {
@@ -148,7 +155,7 @@ export function projectDimensionDetails(
             };
         }
         details[dimension] = {
-            score: Math.round(scoreValue * ROUND_SCALE_HUNDRED) / ROUND_SCALE_HUNDRED,
+            score: Math.round(effectiveScore * ROUND_SCALE_HUNDRED) / ROUND_SCALE_HUNDRED,
             grade: qualityGrade,
             evaluated,
             ...(weightVal !== undefined

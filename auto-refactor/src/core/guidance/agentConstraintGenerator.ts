@@ -917,7 +917,7 @@ const VERIFICATION_DIRECTIVE_STRATEGIES: readonly VerificationDirectiveRuleStrat
         matcher: (_file, rule) => rule === RULE_NAME_ARCH_FAC || rule === RULE_NAME_ARCH_ABS,
         factory: () =>
             createVerificationDirective(
-                'node scripts/validate-facade-governance.js',
+                'npm run validate-facade-governance',
                 'Facade discipline validation checking ELOC budget and trampoline elimination.',
                 [
                     'Ensure facade entry satisfies ELOC >= 15 or immutable freeze guarantee',
@@ -929,7 +929,7 @@ const VERIFICATION_DIRECTIVE_STRATEGIES: readonly VerificationDirectiveRuleStrat
         matcher: (_file, rule) => rule === RULE_NAME_NUM_PREC || rule === RULE_NAME_TST_FLT,
         factory: () =>
             createVerificationDirective(
-                'node scripts/validate-dual-faced-presentation.js',
+                'npx vitest run tests/unit/praxis/dual-faced-presentation.test.ts',
                 'Dual-faced presentation and numeric precision governance verification.',
                 [
                     'Verify floating point tolerance assertion matches expected epsilon',
@@ -957,7 +957,7 @@ const VERIFICATION_DIRECTIVE_STRATEGIES: readonly VerificationDirectiveRuleStrat
             rule.startsWith(RULE_PREFIX_GOV_SAN) || rule.startsWith(RULE_PREFIX_CMG),
         factory: () =>
             createVerificationDirective(
-                'node scripts/validate-governance-exemptions.js',
+                'npm run validate-governance-exemptions',
                 'Technical prose hygiene validation checking promotional or hyperbolic phrases.',
                 [
                     'Confirm removal of non-objective or promotional phrases',

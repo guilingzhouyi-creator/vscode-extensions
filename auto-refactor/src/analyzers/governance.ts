@@ -4,7 +4,7 @@
  * Architecture Role: Registry-driven, cross-language quality gate; converts accumulated rule
  *   violations into canonical, deduplicated Issue records inside the shared traversal
  * Dependencies & Triggers: core types, NormalizedNode, runStreaming, governance
- *   types/languageProfiles/registry, plus a lazy `typescriptAdapter` require; triggered when
+ *   types/languageProfiles/registry, plus `OxcAdapter`; triggered when
  *   the declarative `analyzers.governance` entry is enabled by CLI / CI / daemon scans
  * Responsibilities: Resolve per-language capabilities and rule sets once per file; run
  *   pre-filtered node rules in `visit` and file rules once in `finalize`; map each violation
@@ -25,9 +25,9 @@ import type {
     LanguageCapabilities,
     RuleEvaluationContext,
 } from '../core/governance/types';
-import { resolveLanguageProfile } from '../core/governance/languageProfiles';
+import { resolveLanguageProfile } from '../core/governance/language-profiles';
 import { getMaskedSource } from '../core/policy/source-mask';
-import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
+import { OxcAdapter } from '../core/ast/oxc-adapter';
 import type { GovernanceRegistry } from '../core/governance/registry';
 import { getDefaultGovernanceRegistry } from '../core/governance/registry';
 import type { AgentActionablePayload } from '../core/types';
@@ -55,7 +55,10 @@ function matchesTextTrigger(rule: GovernanceRule, content: string): boolean {
     if (typeof trigger === 'string') {
         return content.includes(trigger);
     }
-    return trigger.some((token) => content.includes(token));
+    for (let i = 0; i < trigger.length; i++) {
+        if (content.includes(trigger[i])) return true;
+    }
+    return false;
 }
 
 function isGovernanceCandidate(node: NormalizedNode): boolean {
@@ -64,17 +67,24 @@ function isGovernanceCandidate(node: NormalizedNode): boolean {
     );
 }
 
+function pushViolations(
+    target: GovernanceViolation[],
+    result: GovernanceViolation[] | null | undefined,
+): void {
+    if (!result || result.length === 0) return;
+    for (let i = 0; i < result.length; i++) {
+        target.push(result[i]);
+    }
+}
+
 function dispatchGovernanceRules(
     rules: GovernanceRule[] | undefined,
     evalCtx: RuleEvaluationContext,
     violations: GovernanceViolation[],
 ): void {
     if (!rules) return;
-    for (const rule of rules) {
-        const result = rule.checkNode!(evalCtx);
-        if (result && result.length > 0) {
-            violations.push(...result);
-        }
+    for (let i = 0; i < rules.length; i++) {
+        pushViolations(violations, rules[i].checkNode!(evalCtx));
     }
 }
 
@@ -144,7 +154,7 @@ function buildGovernanceIssue(
     return issue;
 }
 
-const SHARED_TS_ADAPTER = new TypeScriptAdapter();
+const SHARED_OXC_ADAPTER = new OxcAdapter();
 
 /**
  * Static governance analyzer enforcing architectural boundaries,
@@ -152,6 +162,9 @@ const SHARED_TS_ADAPTER = new TypeScriptAdapter();
  */
 export class GovernanceAnalyzer implements Analyzer {
     name = 'governance' as const;
+    readonly visitFunctionLikeOnly = true;
+    readonly visitKinds = [NodeKind.Function, NodeKind.Method] as const;
+    readonly skipOtherPlaceholder = true;
 
     private registry: GovernanceRegistry;
     private violations: GovernanceViolation[] = [];
@@ -164,6 +177,13 @@ export class GovernanceAnalyzer implements Analyzer {
     private reusableEvalCtx: RuleEvaluationContext | null = null;
     /** Node-level rules grouped by target NodeKind for dispatch optimization. */
     private nodeRulesByKind: Map<string, GovernanceRule[]> = new Map();
+    private cachedLangId = '';
+    private cachedOptionsRules: unknown = undefined;
+    private cachedNodeRules: GovernanceRule[] = [];
+    private cachedFileRules: GovernanceRule[] = [];
+    private cachedNodeRulesByKind: Map<string, GovernanceRule[]> = new Map();
+    private cachedWildcardOnly = false;
+    private useDirectWildcardNodeDispatch = false;
 
     constructor(registry?: GovernanceRegistry) {
         this.registry = registry || getDefaultGovernanceRegistry();
@@ -178,81 +198,105 @@ export class GovernanceAnalyzer implements Analyzer {
         this.nodeRules = [];
         this.fileRules = [];
         this.reusableEvalCtx = null;
-        this.nodeRulesByKind.clear();
+        this.nodeRulesByKind = this.cachedNodeRulesByKind;
+        this.useDirectWildcardNodeDispatch = false;
+    }
+
+    private resolveCachedLanguageRules(
+        languageId: string,
+        options: Record<string, any> | undefined,
+    ): void {
+        const optRules = options?.rules;
+        if (this.cachedLangId === languageId && this.cachedOptionsRules === optRules) return;
+        const rules = this.registry.getRulesForLanguage(languageId, options);
+        const nodeRules: GovernanceRule[] = [];
+        const fileRules: GovernanceRule[] = [];
+        for (let i = 0; i < rules.length; i++) {
+            const rule = rules[i];
+            if (typeof rule.checkNode === 'function') nodeRules.push(rule);
+            if (typeof rule.checkFile === 'function') fileRules.push(rule);
+        }
+        this.cachedLangId = languageId;
+        this.cachedOptionsRules = optRules;
+        this.cachedNodeRules = nodeRules;
+        this.cachedFileRules = fileRules;
+        this.cachedNodeRulesByKind = this.registry.groupNodeRulesByKind(nodeRules);
+        this.cachedWildcardOnly =
+            this.cachedNodeRulesByKind.size === 1 && this.cachedNodeRulesByKind.has('*');
+    }
+
+    private filterTriggeredNodeRules(content: string): void {
+        const base = this.cachedNodeRules;
+        const filtered: GovernanceRule[] = [];
+        for (let i = 0; i < base.length; i++) {
+            if (matchesTextTrigger(base[i], content)) filtered.push(base[i]);
+        }
+        if (filtered.length === base.length) {
+            this.nodeRules = base;
+            this.nodeRulesByKind = this.cachedNodeRulesByKind;
+            this.useDirectWildcardNodeDispatch = this.cachedWildcardOnly;
+            return;
+        }
+        this.nodeRules = filtered;
+        this.nodeRulesByKind =
+            filtered.length > 0
+                ? this.registry.groupNodeRulesByKind(filtered)
+                : this.cachedNodeRulesByKind;
+        this.useDirectWildcardNodeDispatch = false;
     }
 
     private ensureInitialized(ctx: AnalyzerContext): void {
-        if (!this.capabilities) {
-            this.capabilities = resolveLanguageProfile(ctx.filePath, ctx.adapter?.id);
-            if (ctx.lines && ctx.maskedLines) {
-                this.lines = ctx.lines as string[];
-                this.maskedLines = ctx.maskedLines as string[];
-            } else if (ctx.content) {
-                const ms = getMaskedSource(ctx.content, this.capabilities.languageId);
-                this.lines = ms.raw;
-                this.maskedLines = ms.masked;
-            } else {
-                this.lines = [];
-                this.maskedLines = [];
-            }
-            const rules = this.registry.getRulesForLanguage(
-                this.capabilities.languageId,
-                ctx.options,
-            );
-            this.nodeRules = rules.filter((rule) => typeof rule.checkNode === 'function');
-            this.fileRules = rules.filter((rule) => typeof rule.checkFile === 'function');
-
-            // === OPTIMIZATION BLOCK: text trigger pre-scan + kind grouping ===
-            // Fast path: if a rule has a textTrigger, it only runs when its trigger
-            // substring is present in the raw content. Rules without textTrigger always run.
-            // False positives from comments / string literals are acceptable: they only
-            // reduce how often we short-circuit, never correctness — the actual rule
-            // still runs its own precise checks on the masked view.
-            if (ctx.content) {
-                this.fileRules = this.fileRules.filter((rule) =>
-                    matchesTextTrigger(rule, ctx.content),
-                );
-                this.nodeRules = this.nodeRules.filter((rule) =>
-                    matchesTextTrigger(rule, ctx.content),
-                );
-            }
-
-            // Group node-level rules by target kind for dispatch optimization.
-            this.nodeRulesByKind = this.registry.groupNodeRulesByKind(this.nodeRules);
-            // === END OPTIMIZATION BLOCK ===
-
-            this.reusableEvalCtx = {
-                node: undefined as unknown as NormalizedNode,
-                ctx,
-                parent: undefined,
-                grandparent: undefined,
-                depth: 0,
-                className: null,
-                binding: null,
-                capabilities: this.capabilities,
-                filePath: ctx.filePath,
-                content: ctx.content,
-                lines: this.lines,
-                masked: this.maskedLines,
-            };
+        if (this.capabilities) return;
+        this.capabilities = resolveLanguageProfile(ctx.filePath, ctx.adapter?.id);
+        if (ctx.lines && ctx.maskedLines) {
+            this.lines = ctx.lines as string[];
+            this.maskedLines = ctx.maskedLines as string[];
+        } else if (ctx.content) {
+            const ms = getMaskedSource(ctx.content, this.capabilities.languageId);
+            this.lines = ms.raw;
+            this.maskedLines = ms.masked;
+        } else {
+            this.lines = [];
+            this.maskedLines = [];
         }
+        this.resolveCachedLanguageRules(this.capabilities.languageId, ctx.options);
+        this.fileRules = this.cachedFileRules;
+        if (ctx.content) {
+            this.filterTriggeredNodeRules(ctx.content);
+        } else {
+            this.nodeRules = this.cachedNodeRules;
+            this.nodeRulesByKind = this.cachedNodeRulesByKind;
+            this.useDirectWildcardNodeDispatch = this.cachedWildcardOnly;
+        }
+
+        this.reusableEvalCtx = {
+            node: undefined as unknown as NormalizedNode,
+            ctx,
+            parent: undefined,
+            grandparent: undefined,
+            depth: 0,
+            className: null,
+            binding: null,
+            capabilities: this.capabilities,
+            filePath: ctx.filePath,
+            content: ctx.content,
+            lines: this.lines,
+            masked: this.maskedLines,
+        };
     }
 
     analyze(sourceFile: ts.SourceFile, ctx: AnalyzerContext): Issue[] {
         this.resetState();
         this.ensureInitialized(ctx);
 
-        const adapter = SHARED_TS_ADAPTER;
+        const adapter = SHARED_OXC_ADAPTER;
         if (this.nodeRules.length === 0) {
             return this.finalize({ ...ctx, sourceFile, adapter });
         }
 
-        const isDefaultRegistry = this.registry === getDefaultGovernanceRegistry();
-        const root =
-            ctx.root ??
-            (isDefaultRegistry
-                ? adapter.parseGovernanceRoot(sourceFile)
-                : adapter.fromSourceFile(sourceFile).root);
+        const content =
+            sourceFile && typeof sourceFile.text === 'string' ? sourceFile.text : ctx.content || '';
+        const root = ctx.root ?? adapter.parse(content, ctx.filePath).root;
 
         return runStreaming(adapter, root, [
             { analyzer: this, ctx: { ...ctx, sourceFile, root, adapter } },
@@ -268,7 +312,7 @@ export class GovernanceAnalyzer implements Analyzer {
         className: string | null,
         binding: string | null,
     ): void {
-        this.ensureInitialized(ctx);
+        if (!this.capabilities) this.ensureInitialized(ctx);
         if (this.nodeRules.length === 0 || !isGovernanceCandidate(node)) return;
 
         const evalCtx = this.reusableEvalCtx!;
@@ -280,6 +324,10 @@ export class GovernanceAnalyzer implements Analyzer {
         evalCtx.className = className;
         evalCtx.binding = binding;
 
+        if (this.useDirectWildcardNodeDispatch) {
+            dispatchGovernanceRules(this.nodeRules, evalCtx, this.violations);
+            return;
+        }
         dispatchGovernanceRules(this.nodeRulesByKind.get(node.kind), evalCtx, this.violations);
         dispatchGovernanceRules(this.nodeRulesByKind.get('*'), evalCtx, this.violations);
     }
@@ -298,11 +346,11 @@ export class GovernanceAnalyzer implements Analyzer {
         evalCtx.className = null;
         evalCtx.binding = null;
 
-        for (const rule of this.fileRules) {
-            const result = rule.checkFile!(evalCtx);
-            if (result && result.length > 0) {
-                this.violations.push(...result);
-            }
+        const content = ctx.content || '';
+        for (let i = 0; i < this.fileRules.length; i++) {
+            const rule = this.fileRules[i];
+            if (content && !matchesTextTrigger(rule, content)) continue;
+            pushViolations(this.violations, rule.checkFile!(evalCtx));
         }
     }
 
@@ -397,17 +445,18 @@ export class GovernanceAnalyzer implements Analyzer {
     finalize(ctx: AnalyzerContext): Issue[] {
         // Source-code governance (naming, headers, type rules) does not apply to documentation
         // prose: markdown is audited by the dedicated `docs` analyzer instead.
-        if (ctx.filePath.replace(/\\/g, '/').endsWith('.md')) return [];
+        if (ctx.filePath.endsWith('.md')) return [];
         this.ensureInitialized(ctx);
         this.runFileRules(ctx);
+        if (this.violations.length === 0) return [];
 
         // Convert accumulated violations to canonical Issue records carrying category, risk,
         // rationale and fixability metadata.
         const issues: Issue[] = [];
         const seenIds = new Set<string>();
 
-        for (const violation of this.violations) {
-            this.recordViolationIssue(violation, ctx, seenIds, issues);
+        for (let i = 0; i < this.violations.length; i++) {
+            this.recordViolationIssue(this.violations[i], ctx, seenIds, issues);
         }
 
         return issues;

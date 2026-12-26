@@ -266,14 +266,12 @@ impl E2eBenchmarkReport {
         }
 
         // Minimum absolute delta noise floors (FGT-PRF-001 / TB-REGRESSION).
-        // Sub-50ms timings and physical disk fsync (`FlushFileBuffers`) on Windows NTFS exhibit
-        // intrinsic scheduler quantum (~15.6 ms) and storage controller write-cache flush jitter.
-        // A measurement is only flagged as a regression if it exceeds BOTH:
-        // 1. Relative tolerance (e.g. +15% release, +45% debug); AND
-        // 2. Absolute noise floor delta (`saturating_sub(baseline) >= NOISE_FLOOR`).
-        const PROJECTION_LATENCY_NOISE_FLOOR_MS: u64 = 10;
-        const TTFB_LATENCY_NOISE_FLOOR_US: u64 = 10_000;
-        const WAL_SYNC_COMMIT_NOISE_FLOOR_US: u64 = 5_000;
+        // Physical disk fsync (`FlushFileBuffers`) and sub-30ms measurements exhibit modest
+        // scheduler/flush variance; these tightened floors reject genuine regressions (>15% AND
+        // beyond real OS flush jitter) without masking 2x-3x slowdowns behind loose multi-ms gaps.
+        const PROJECTION_LATENCY_NOISE_FLOOR_MS: u64 = 3;
+        const TTFB_LATENCY_NOISE_FLOOR_US: u64 = 2_000;
+        const WAL_SYNC_COMMIT_NOISE_FLOOR_US: u64 = 750;
 
         // Taxis projection latency ratchet: cannot exceed baseline * (1 + tolerance)
         let max_allowed_projection_latency =
@@ -347,5 +345,67 @@ impl E2eBenchmarkReport {
             unbaselined: Vec::new(),
             profile_mismatch: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_report() -> E2eBenchmarkReport {
+        E2eBenchmarkReport {
+            workload_name: "sample".to_string(),
+            bundle_bytes: 7626,
+            total_objects: 23,
+            total_files: 6,
+            iterations: 3,
+            profile: BenchmarkProfile::Release,
+            git_clone_latency_ms: 380,
+            taxis_projection_latency_ms: 26,
+            clone_speedup_factor: 14.6,
+            git_clone_throughput_mb_s: 0.02,
+            taxis_projection_throughput_mb_s: 0.28,
+            git_objects_per_sec: 60.0,
+            taxis_objects_per_sec: 880.0,
+            git_physical_files_created: 6,
+            taxis_physical_files_created: 0,
+            git_physical_bytes_written: 60410,
+            taxis_physical_bytes_written: 0,
+            io_reduction_pct: 100.0,
+            git_first_byte_latency_us: 390_000,
+            taxis_first_byte_latency_us: 26_400,
+            ttfb_speedup_factor: 14.7,
+            edit_chunking_latency_us: 18,
+            chunk_reuse_ratio_pct: 81.8,
+            dirty_bytes_processed: 184,
+            total_file_bytes: 59457,
+            git_commit_latency_us: 9170,
+            wal_sync_commit_latency_us: 1620,
+            commit_speedup_factor: 5.66,
+            async_writeback_duration_us: 4325,
+            peak_rss_mb: 6.5,
+        }
+    }
+
+    #[test]
+    fn tightened_wal_and_ttfb_floors_catch_2x_regressions() {
+        let base = sample_report();
+        let mut regressed_wal = base.clone();
+        regressed_wal.wal_sync_commit_latency_us = 3_240;
+        let wal_verdict = regressed_wal.compare_with_baseline(&base, 15.0);
+        assert!(!wal_verdict.passed);
+        assert!(wal_verdict
+            .regressions
+            .iter()
+            .any(|msg| msg.contains("wal_sync_commit_latency_us")));
+
+        let mut regressed_ttfb = base.clone();
+        regressed_ttfb.taxis_first_byte_latency_us = 31_400;
+        let ttfb_verdict = regressed_ttfb.compare_with_baseline(&base, 15.0);
+        assert!(!ttfb_verdict.passed);
+        assert!(ttfb_verdict
+            .regressions
+            .iter()
+            .any(|msg| msg.contains("taxis_first_byte_latency_us")));
     }
 }

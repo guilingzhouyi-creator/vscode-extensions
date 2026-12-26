@@ -1,7 +1,7 @@
 ---
 name: docs-archive-governance
 description: >-
-  【触发：archive/write/stale/dead/README/link/docs/specs】Maintain blueprints, milestone archives, and end-user READMEs with live relative links and zero jargon.
+  【触发：archive/stale/dead/README/link/specs】Maintain blueprints, archives & user READMEs with relative links and no slang.
 ---
 
 # docs-archive-governance — Blueprints, Read-Only Archives & Link Hygiene
@@ -11,14 +11,8 @@ Governs `docs/agent-native-system-blueprint.md`, frozen archives (`archive/deliv
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[rule-catalog-governance](../rule-catalog-governance/SKILL.md)、[constraint-driven-development](../constraint-driven-development/SKILL.md) → **本技能** → [batch-commit](../batch-commit/SKILL.md)、[release-package-workflow](../release-package-workflow/SKILL.md)；并行支援 `coding-craft`、`gate-governance`、`complexity-budget`、`debugging-and-error-recovery`。
-- **领域**：Skill & Rule Meta-Governance（链上第 3 步）；另 1 个领域支援；其余 1 条领域链见 `docs/skill-catalog.md`
-- **协作专员**：原型 `skill-governance`：`skill-construct`、`skill-review`、`skill-refactor`
-- **何时联动**：Add or optimize skills, JIT references, and mirror parity → `skill-governance` + `docs-archive-governance` + `batch-commit`；Align version bumps, changelogs, and milestone archives → `release-package-workflow` + `docs-archive-governance` + `batch-commit`
+- **联动**：[rule-catalog-governance](../rule-catalog-governance/SKILL.md) → **本技能** → [batch-commit](../batch-commit/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`gate-governance`；Workspace Gates, Skills & Delivery（链上第 4 步））
+- **专员**：原型 `workspace-meta`：`workspace-guardian`、`workspace-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Blueprint & Archive Governance
@@ -43,7 +37,7 @@ Governs `docs/agent-native-system-blueprint.md`, frozen archives (`archive/deliv
 
 ```powershell
 bash scripts/sh/check-display-assets.sh && python WebGames/scripts/py/audit_docs.py
-node auto-refactor/scripts/validate-docs.js
+npm --prefix auto-refactor run validate-docs
 node scripts/common/validate-doc-anchors.js && node scripts/common/validate-doc-reachability.js
 node scripts/common/sync-doc-metrics.js --check && node scripts/common/validate-metric-coverage.js
 ```

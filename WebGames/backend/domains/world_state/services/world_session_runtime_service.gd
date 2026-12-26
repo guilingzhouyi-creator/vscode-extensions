@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/world_session_runtime_service.gd
 # 架构定位: Domain Runtime State Service / Session & HUD Resident Coordinator
-# 依赖与触发: 上游: AuthService, WorldGatewayFSM, UnifiedProtocolDispatcher | 下游: AuthoritativeHudSyncService, SaveDataAccessLayer | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AuthService, WorldGatewayFSM, UnifiedProtocolDispatcher | 下游:
+# AuthoritativeHudSyncService, SaveDataAccessLayer | 配置: config/domains/world_state/core.json
 # 职责说明: 托管后端全 11 环会话运行时真源，维持主页 HUD 常驻状态拉取、脏标节流事件推送、真实多域存盘提供者挂载与退出对称回收。
 # 退出语义与设计依据: 卡拉尔后端端到端运行规约 (Inv-SESSION-VAULT-3, Inv-ADV-PRF-002, Inv-SYMMETRIC-TEARDOWN-4)
 # ==============================================================================
@@ -19,14 +20,19 @@ class RuntimeWorldSaveProvider extends RefCounted:
 		if owner_state != null:
 			_state_weak_reference = weakref(owner_state)
 
-	## 序列化当前运行时会话状态为多域存盘快照
+	## 序列化当前运行时会话状态及协议瞬态记录为多域存盘快照
 	func serialize() -> Dictionary:
 		if _state_weak_reference == null:
 			return {}
 		var resolved_state: Variant = _state_weak_reference.get_ref()
 		if resolved_state == null or not resolved_state.has_method("to_save_snapshot"):
 			return {}
-		return resolved_state.call("to_save_snapshot")
+		var snapshot: Dictionary = resolved_state.call("to_save_snapshot")
+		snapshot["gameplay_domain"] = GameplayDomainProtocolHandler.export_runtime_domain_state()
+		snapshot["gameplay_social"] = GameplaySocialProtocolHandler.export_runtime_social_state()
+		return snapshot
+
+const DEFAULT_HUD_MINIMUM_INTERVAL_MILLISECONDS: int = 50
 
 static var _state: RuntimeSessionState = RuntimeSessionState.new()
 static var _runtime_save_provider: RuntimeWorldSaveProvider = null
@@ -34,16 +40,34 @@ static var _masked_token: PackedByteArray = PackedByteArray()
 static var _token_mask_handler: Callable = Callable()
 static var _token_reveal_handler: Callable = Callable()
 static var _cached_hud_snapshot: AuthoritativeHudSnapshotDTO = null
-static var _hud_min_interval_cached: int = 50
+static var _world_generation: int = 0
+static var _world_revision: int = 0
+static var _hud_min_interval_cached: int = DEFAULT_HUD_MINIMUM_INTERVAL_MILLISECONDS
 static var _hud_config_version: int = -1
+static var _clock_config_version: int = -1
+static var _clock_hours_per_day: int = 24
+static var _clock_days_per_month: int = 30
+static var _clock_months_per_year: int = 12
 
 ## 注册外部安全混淆处理器（依赖倒置模式：由外层应用/基础设施注入，避免领域层逆向依赖基础设施）
 static func register_token_protection_handlers(masker: Callable, revealer: Callable) -> void:
 	_token_mask_handler = masker
 	_token_reveal_handler = revealer
 
-## 激活已鉴权的账号级会话上下文
+## 激活已鉴权的账号级会话上下文（切换账号或顶号重登时先剥离旧世界与旧网关残留）
 static func activate_authenticated_session(account_id: String, raw_token: String = "", gateway: Variant = null) -> void:
+	var previous_gateway: Variant = _state.gateway_fsm
+	var is_switching_account: bool = not _state.account_id.is_empty() and _state.account_id != account_id
+	if _state.world_active:
+		deactivate_world_session()
+	if previous_gateway != null and previous_gateway != gateway and previous_gateway.has_method("logout"):
+		previous_gateway.logout()
+	if is_switching_account:
+		_state.reset_world_fields()
+		var lifecycle_fsm: Variant = GameLifecycleManager.get_instance()
+		if lifecycle_fsm != null and int(lifecycle_fsm.get_current_phase()) == GameLifecycleModel.LifecyclePhase.PAUSED:
+			GameLifecycleService.set_paused_state(false, "ACCOUNT_SESSION_SWITCH")
+
 	_state.account_id = account_id
 	_state.is_authenticated = not account_id.is_empty()
 	_state.session_token_hash = raw_token.sha256_text() if not raw_token.is_empty() else ""
@@ -79,6 +103,12 @@ static func has_active_world() -> bool:
 ## 获取当前绑定账号 ID
 static func get_active_account_id() -> String:
 	return _state.account_id
+
+## 由运行态提供活动世界的物理键，未绑定的内部旧调用继续使用逻辑槽位。
+static func resolve_save_slot_name(slot_id: String) -> String:
+	if not _state.world_active or slot_id != _state.slot_id:
+		return slot_id
+	return SaveDataAccessLayer.scoped_slot_name(_state.account_id, _state.game_mode, _state.world_id, slot_id)
 
 ## 获取当前绑定档位槽位 ID（未绑定返回空串，绝不臆造 SLOT_01）
 static func get_active_slot_id() -> String:
@@ -139,6 +169,10 @@ static func bind_prologue_session(
 	if not adapted_manifest.is_empty():
 		_state.adapted_mod_manifest = adapted_manifest.duplicate(true)
 
+## 获取当前绑定的 WorldInstance 实例
+static func get_world_instance() -> WorldInstance:
+	return _state.world_instance as WorldInstance if (_state.world_instance is WorldInstance) else null
+
 ## 获取当前绑定的序章上下文
 static func get_prologue_context() -> Variant:
 	return _state.prologue_context
@@ -166,6 +200,7 @@ static func get_adapted_mod_manifest() -> Dictionary:
 
 ## 激活世界探索态，绑定实况上下文、挂载多域存盘提供者并推流首帧 HUD 快照
 static func activate_world_session(session_parameters: Dictionary, should_push_initial_hud: bool = true, current_time_milliseconds: int = -1) -> AuthoritativeHudSnapshotDTO:
+	# 1. 注销既有存盘提供者并初始化账号、世界与模组上下文
 	_unregister_runtime_save_providers()
 	if session_parameters.has("account_id") and not String(session_parameters.get("account_id", "")).is_empty():
 		_state.account_id = String(session_parameters.get("account_id", ""))
@@ -190,6 +225,7 @@ static func activate_world_session(session_parameters: Dictionary, should_push_i
 	_state.game_mode = int(session_parameters.get("game_mode", WorldGatewayModel.GameMode.SINGLE_PLAYER))
 	_state.level = maxi(1, int(session_parameters.get("level", 1)))
 
+	# 2. 装载生理池、钱包账本、历法、属性与外部领域引用
 	var default_max_health_points := AuthoritativeHudSyncService.get_authoritative_snapshot({}).hp_max
 	var default_max_action_points := maxf(1.0, GameConfig.get_float("domains.world_state", "hud_defaults/ap_max", 10.0))
 	_state.hp_max = maxf(1.0, float(session_parameters.get("hp_max", default_max_health_points)))
@@ -210,8 +246,11 @@ static func activate_world_session(session_parameters: Dictionary, should_push_i
 	_state.calendar_days = clampi(int(session_parameters.get("calendar_days", 1)), 1, 30)
 	_state.travel_hours = clampi(int(session_parameters.get("travel_hours", 0)), 0, 23)
 	_state.mana_density_tier = maxi(1, int(session_parameters.get("mana_density_tier", 1)))
-	var raw_bulletin_brief: Variant = session_parameters.get("ops_bulletin_brief", {})
-	_state.ops_bulletin_brief = (raw_bulletin_brief as Dictionary).duplicate() if raw_bulletin_brief is Dictionary else {}
+	var raw_bulletin_brief: Variant = session_parameters.get("ops_bulletin_brief", null)
+	if raw_bulletin_brief is Dictionary and not (raw_bulletin_brief as Dictionary).is_empty():
+		_state.ops_bulletin_brief = (raw_bulletin_brief as Dictionary).duplicate()
+	else:
+		_state.ops_bulletin_brief = _build_default_ops_bulletin_brief()
 	_state.active_red_dot_paths.clear()
 	var raw_red_dot_paths: Variant = session_parameters.get("active_red_dot_paths", [])
 	if raw_red_dot_paths is Array:
@@ -219,20 +258,28 @@ static func activate_world_session(session_parameters: Dictionary, should_push_i
 			_state.active_red_dot_paths.append(str(dot_path))
 	_state.quest_tracker = session_parameters.get("quest_tracker", null)
 
-	var raw_attribute_values: Variant = session_parameters.get("attribute_values", session_parameters.get("attributes", {}))
-	_state.attribute_values = (raw_attribute_values as Dictionary).duplicate() if raw_attribute_values is Dictionary else {}
-	var raw_attribute_levels: Variant = session_parameters.get("attribute_levels", {})
+	var raw_attribute_levels: Variant = session_parameters.get("attribute_levels", session_parameters.get("attributes", {}))
 	_state.attribute_levels = (raw_attribute_levels as Dictionary).duplicate() if raw_attribute_levels is Dictionary else {}
+	var raw_attribute_values: Variant = session_parameters.get("attribute_values", {})
+	if raw_attribute_values is Dictionary and not (raw_attribute_values as Dictionary).is_empty():
+		_state.attribute_values = (raw_attribute_values as Dictionary).duplicate()
+	else:
+		_state.attribute_values = _compute_actual_values_from_levels(_state.race_id, _state.attribute_levels)
 	_state.world_instance = session_parameters.get("world_instance", null)
 	_state.character_profile = session_parameters.get("character_profile", null)
 	_state.prologue_context = session_parameters.get("prologue_context", null)
+	_ensure_domain_save_aggregates(session_parameters)
 
+	# 3. 置位运行态标志、注册多域存盘提供者并发布首帧权威 HUD 快照
 	var raw_providers: Variant = session_parameters.get("providers", {})
 	_state.extra_providers = (raw_providers as Dictionary).duplicate() if raw_providers is Dictionary else {}
 	_state.world_active = true
+	_world_generation += 1
+	_world_revision = 1
 	_state.is_paused = false
 	_state.hud_dirty = false
 	_state.world_dirty = false
+	_state.last_agent_action_ms = 0
 	_state.last_hud_sync_ms = current_time_milliseconds if current_time_milliseconds >= 0 else Time.get_ticks_msec()
 	_cached_hud_snapshot = null
 
@@ -253,6 +300,7 @@ static func mark_hud_dirty(should_mark_world: bool = true) -> void:
 	if not _state.world_active:
 		return
 	_state.hud_dirty = true
+	_world_revision += 1
 	if should_mark_world:
 		_state.world_dirty = true
 
@@ -280,7 +328,9 @@ static func apply_mutation_and_sync(mutations: Dictionary, current_time_millisec
 		mark_hud_dirty(true)
 	return flush_hud_sync_if_dirty(current_time_milliseconds, should_force_push)
 
+## 应用钱包余额与生理池（HP/MP/AP）增量变更并发布突变事件
 static func _apply_wallet_and_vital_mutations(mutations: Dictionary) -> bool:
+	# 1. 处理金币与魔力单晶余额增量并递增强一致账本序号
 	var has_changed := false
 	var reason := String(mutations.get("reason", "runtime_mutation"))
 	var cause := String(mutations.get("cause", "runtime_mutation"))
@@ -296,6 +346,7 @@ static func _apply_wallet_and_vital_mutations(mutations: Dictionary) -> bool:
 		_state.ledger_nonce += 1
 		AuthoritativeHudSyncService.publish_wallet_mutation(_state.account_id, "mana_monocrystals", previous_crystals, _state.wallet_mana_monocrystals, reason)
 		has_changed = true
+	# 2. 钳制并更新 HP/MP/AP 当前值并发布属性突变通知
 	if mutations.has("hp_delta"):
 		var previous_health_points := _state.hp_current
 		_state.hp_current = clampf(_state.hp_current + float(mutations.get("hp_delta", 0.0)), 0.0, _state.hp_max)
@@ -313,7 +364,9 @@ static func _apply_wallet_and_vital_mutations(mutations: Dictionary) -> bool:
 		has_changed = true
 	return has_changed
 
+## 应用角色属性增量、坐标位置、等级、潜能点、邮件计数与红点路径变更
 static func _apply_progression_and_meta_mutations(mutations: Dictionary) -> bool:
+	# 1. 累加基础属性字典增量并发布属性变更事件
 	var has_changed := false
 	var cause := String(mutations.get("cause", "runtime_mutation"))
 	if mutations.has("stat_deltas") and mutations.get("stat_deltas") is Dictionary:
@@ -324,6 +377,18 @@ static func _apply_progression_and_meta_mutations(mutations: Dictionary) -> bool
 			_state.attribute_values[stat_key] = updated_stat_value
 			AuthoritativeHudSyncService.publish_stat_mutation(_state.character_id, String(stat_key), previous_stat_value, updated_stat_value, cause)
 			has_changed = true
+	if mutations.has("stat_level_deltas") and mutations.get("stat_level_deltas") is Dictionary:
+		var level_deltas: Dictionary = mutations.get("stat_level_deltas")
+		for level_key in level_deltas.keys():
+			var stat_name := String(level_key)
+			var next_level := clampi(int(_state.attribute_levels.get(stat_name, 1)) + int(level_deltas[level_key]), AttributeConversionEngine.min_level(), AttributeConversionEngine.max_level())
+			_state.attribute_levels[stat_name] = next_level
+			var previous_actual := float(_state.attribute_values.get(stat_name, 0.0))
+			var updated_actual := _convert_single_stat_level(_state.race_id, stat_name, next_level)
+			_state.attribute_values[stat_name] = updated_actual
+			AuthoritativeHudSyncService.publish_stat_mutation(_state.character_id, stat_name, previous_actual, updated_actual, cause)
+			has_changed = true
+	# 2. 更新位置、等级、潜能点、未读邮件与界面红点列表
 	if mutations.has("location_id") or mutations.has("current_location_id"):
 		_state.current_location_id = String(mutations.get("current_location_id", mutations.get("location_id", _state.current_location_id)))
 		has_changed = true
@@ -346,35 +411,71 @@ static func _apply_progression_and_meta_mutations(mutations: Dictionary) -> bool
 		has_changed = true
 	return has_changed
 
+## 按配置版本号读取基础设施统一历法进位规则缓存
+static func _ensure_clock_limits_fresh() -> void:
+	var config_version: int = GameConfig.config_reload_version()
+	if _clock_config_version == config_version:
+		return
+	_clock_hours_per_day = maxi(1, GameConfig.get_int("infrastructure.clock", "hours_per_day", 24))
+	_clock_days_per_month = maxi(1, GameConfig.get_int("infrastructure.clock", "days_per_month", 30))
+	_clock_months_per_year = maxi(1, GameConfig.get_int("infrastructure.clock", "months_per_year", 12))
+	_clock_config_version = config_version
+
+## 推进世界行军小时并按 infrastructure.clock 配置进位更新历法与关联 WorldInstance
 static func _advance_calendar_hours(delta_hours: int) -> bool:
 	if delta_hours <= 0:
 		return false
+	_ensure_clock_limits_fresh()
 	var total_hours := _state.travel_hours + delta_hours
 	@warning_ignore("integer_division")
-	var add_days := total_hours / 24
-	_state.travel_hours = total_hours % 24
+	var add_days := total_hours / _clock_hours_per_day
+	_state.travel_hours = total_hours % _clock_hours_per_day
 	if add_days > 0:
 		var day_zero := (_state.calendar_days - 1) + add_days
 		@warning_ignore("integer_division")
-		var add_months := day_zero / 30
-		_state.calendar_days = (day_zero % 30) + 1
+		var add_months := day_zero / _clock_days_per_month
+		_state.calendar_days = (day_zero % _clock_days_per_month) + 1
 		if add_months > 0:
 			var month_zero := (_state.calendar_months - 1) + add_months
 			@warning_ignore("integer_division")
-			_state.calendar_years += month_zero / 12
-			_state.calendar_months = (month_zero % 12) + 1
+			_state.calendar_years += month_zero / _clock_months_per_year
+			_state.calendar_months = (month_zero % _clock_months_per_year) + 1
+	_sync_calendar_to_world_instance(delta_hours)
 	var environment := WorldCalendarEnvironmentResolver.resolve_environment(
 		_state.calendar_years, _state.calendar_months, _state.calendar_days, _state.travel_hours, _state.mana_density_tier
 	)
 	AuthoritativeHudSyncService.publish_clock_tick(environment)
 	return true
 
+## 将推进后的历法与小时同步写回绑定 WorldInstance 的 world_time 字段并在已加载仓储时原子落盘
+static func _sync_calendar_to_world_instance(delta_hours: int) -> void:
+	if not (_state.world_instance is WorldInstance):
+		return
+	var active_world := _state.world_instance as WorldInstance
+	active_world.world_time["year"] = _state.calendar_years
+	active_world.world_time["month"] = _state.calendar_months
+	active_world.world_time["day"] = _state.calendar_days
+	active_world.world_time["tick"] = maxi(0, int(active_world.world_time.get("tick", 0)) + delta_hours)
+	var archive_repository := WorldArchiveRepository.get_instance()
+	if archive_repository != null and archive_repository.is_loaded() and not active_world.world_id.is_empty():
+		archive_repository.save_world(active_world)
+
+## 按配置重载版本号读取并缓存 HUD 最小推流间隔（毫秒）
 static func _resolve_hud_min_interval_ms() -> int:
 	var config_version: int = GameConfig.config_reload_version()
 	if _hud_config_version != config_version:
 		_hud_min_interval_cached = maxi(0, GameConfig.get_int("domains.world_state", "hud_sync/min_interval_ms", 50))
 		_hud_config_version = config_version
 	return _hud_min_interval_cached
+
+## 由后端模拟宿主提交已推进的游戏时间，并刷出等待节流窗口的 HUD。
+static func advance_from_simulation(elapsed_game_hours: int, current_time_milliseconds: int = -1) -> void:
+	if not _state.world_active or _state.is_paused:
+		return
+	if elapsed_game_hours > 0 and _advance_calendar_hours(elapsed_game_hours):
+		mark_hud_dirty(true)
+	if _state.hud_dirty:
+		flush_hud_sync_if_dirty(current_time_milliseconds)
 
 ## 按配置最小推送周期刷新脏标 HUD 快照，先短路节流与非脏路径以消除无效快照构造
 static func flush_hud_sync_if_dirty(current_time_milliseconds: int = -1, should_force_push: bool = false) -> AuthoritativeHudSnapshotDTO:
@@ -400,8 +501,11 @@ static func flush_hud_sync_if_dirty(current_time_milliseconds: int = -1, should_
 
 ## 构造当前活跃会话的真实 HUD 聚合上下文字典（完全由运行时状态驱动）
 static func build_live_hud_context() -> Dictionary:
+	# 汇总身份、生理池、钱包、属性、历法、运营公告与任务追踪字段
 	return {
 		"account_id": _state.account_id,
+		"world_generation": _world_generation if _state.world_active else 0,
+		"world_revision": _world_revision if _state.world_active else 0,
 		"character_id": _state.character_id,
 		"character_name": _state.character_name,
 		"race_id": _state.race_id,
@@ -463,12 +567,16 @@ static func clear_world_dirty() -> void:
 static func deactivate_world_session() -> void:
 	_unregister_runtime_save_providers()
 	_state.reset_world_fields()
+	GameplayDomainProtocolHandler.clear_runtime_state()
+	GameplaySocialProtocolHandler.clear_runtime_state()
 	_cached_hud_snapshot = null
 
 ## 注销账号级运行时上下文与网关引用
 static func revoke_account_session() -> void:
 	_unregister_runtime_save_providers()
 	_state.reset_all()
+	GameplayDomainProtocolHandler.clear_runtime_state()
+	GameplaySocialProtocolHandler.clear_runtime_state()
 	_runtime_save_provider = null
 	_masked_token = PackedByteArray()
 	_cached_hud_snapshot = null
@@ -477,6 +585,22 @@ static func revoke_account_session() -> void:
 static func reset_for_tests() -> void:
 	revoke_account_session()
 
+## 从多域存盘快照还原世界会话及玩法/社交协议运行时状态
+static func restore_runtime_save_snapshot(raw_snapshot: Variant) -> Dictionary:
+	if not (raw_snapshot is Dictionary):
+		return {}
+	var snapshot: Dictionary = raw_snapshot as Dictionary
+	_state.apply_save_snapshot(snapshot)
+	var domain_state: Variant = snapshot.get("gameplay_domain", null)
+	if domain_state is Dictionary:
+		GameplayDomainProtocolHandler.restore_runtime_domain_state(domain_state as Dictionary)
+	var social_state: Variant = snapshot.get("gameplay_social", null)
+	if social_state is Dictionary:
+		GameplaySocialProtocolHandler.restore_runtime_social_state(social_state as Dictionary)
+	_cached_hud_snapshot = null
+	return snapshot
+
+## 向 SaveDataAccessLayer 注册当前世界会话关联的多域存盘提供者与恢复消费者
 static func _register_runtime_save_providers() -> void:
 	if _runtime_save_provider == null:
 		_runtime_save_provider = RuntimeWorldSaveProvider.new(_state)
@@ -490,7 +614,19 @@ static func _register_runtime_save_providers() -> void:
 	if _state.world_instance != null:
 		SaveDataAccessLayer.register_provider("world_navigation", _state.world_instance)
 		keys_to_track.append("world_navigation")
+	if _state.wearable_inventory != null:
+		SaveDataAccessLayer.register_provider("inventory", _state.wearable_inventory)
+		SaveDataAccessLayer.register_consumer("inventory", Callable(WorldSessionRuntimeService, "restore_inventory_snapshot"))
+		keys_to_track.append("inventory")
+	if _state.physiology_sheet != null:
+		SaveDataAccessLayer.register_provider("lifecycle_physiology", _state.physiology_sheet)
+		SaveDataAccessLayer.register_consumer("lifecycle_physiology", Callable(WorldSessionRuntimeService, "restore_physiology_snapshot"))
+		keys_to_track.append("lifecycle_physiology")
+	SaveDataAccessLayer.register_provider("game_settings", GameSettingsProtocolHandler.get_active_settings())
+	SaveDataAccessLayer.register_consumer("game_settings", Callable(GameSettingsProtocolHandler, "restore_runtime_settings_snapshot"))
+	keys_to_track.append("game_settings")
 	SaveDataAccessLayer.register_provider("world_state", _runtime_save_provider)
+	SaveDataAccessLayer.register_consumer("world_state", Callable(WorldSessionRuntimeService, "restore_runtime_save_snapshot"))
 	keys_to_track.append("world_state")
 	for extra_key in _state.extra_providers.keys():
 		var domain_key := String(extra_key)
@@ -499,7 +635,174 @@ static func _register_runtime_save_providers() -> void:
 			keys_to_track.append(domain_key)
 	_state.registered_provider_keys = keys_to_track
 
+## 从 SaveDataAccessLayer 注销本次会话已登记的所有多域存盘提供者
 static func _unregister_runtime_save_providers() -> void:
 	for provider_key in _state.registered_provider_keys:
 		SaveDataAccessLayer.unregister_provider(provider_key)
 	_state.registered_provider_keys.clear()
+
+## 消费 copywriting.bulletin 构建默认运营公告摘要，避免无公告覆盖时摘要字段长期空置
+static func _build_default_ops_bulletin_brief() -> Dictionary:
+	var title_text := GameConfig.get_string("copywriting.bulletin", "entry_allowed/base", "")
+	var maintenance_text := GameConfig.get_string("copywriting.bulletin", "maintenance_notice/base", "")
+	if title_text.is_empty() and maintenance_text.is_empty():
+		return {}
+	return {
+		"notice_id": "BULLETIN_DEFAULT",
+		"title": title_text,
+		"maintenance_notice": maintenance_text
+	}
+
+## 将单个 L1 属性等级经 AttributeConversionEngine 转换为 L3 实际能力值
+static func _convert_single_stat_level(race_id: String, stat_name: String, stat_level: int) -> float:
+	var effective_race := race_id if (not race_id.is_empty() and race_id != "UNBOUND") else "HUMAN"
+	var reshape_default := AttributeConversionEngine.experience_reshape_default()
+	return AttributeConversionEngine.convert_to_actual(
+		effective_race, stat_name, stat_level, 0.0, reshape_default, 0.0
+	)
+
+## 按等级字典批量换算初始 L3 属性实值字典
+static func _compute_actual_values_from_levels(race_id: String, levels_map: Dictionary) -> Dictionary:
+	var resolved_values := {}
+	for stat_key in levels_map.keys():
+		var stat_name := String(stat_key)
+		resolved_values[stat_name] = _convert_single_stat_level(race_id, stat_name, int(levels_map[stat_key]))
+	return resolved_values
+
+## 按需懒初始化并同步随身背包与角色生理表多域存盘聚合体
+static func _ensure_domain_save_aggregates(session_parameters: Dictionary) -> void:
+	var raw_inventory: Variant = session_parameters.get("wearable_inventory", null)
+	if raw_inventory is WearableInventoryAggregate:
+		_state.wearable_inventory = raw_inventory as WearableInventoryAggregate
+	else:
+		_state.wearable_inventory = WearableInventoryAggregate.new()
+	_state.wearable_inventory.owner_account_id = _state.account_id
+	var raw_physiology: Variant = session_parameters.get("physiology", null)
+	if raw_physiology is CharacterPhysiologySheet:
+		_state.physiology_sheet = raw_physiology as CharacterPhysiologySheet
+	else:
+		_state.physiology_sheet = CharacterPhysiologySheet.new()
+		_state.physiology_sheet.race_id = _state.race_id if not _state.race_id.is_empty() else "HUMAN"
+		_state.physiology_sheet.attribute_levels = _state.attribute_levels.duplicate()
+
+## 从多域存盘快照还原随身背包聚合状态
+static func restore_inventory_snapshot(raw_snapshot: Variant) -> void:
+	if not (raw_snapshot is Dictionary):
+		return
+	var payload := raw_snapshot as Dictionary
+	if not payload.has("storage_payloads"):
+		return
+	if _state.wearable_inventory == null:
+		_state.wearable_inventory = WearableInventoryAggregate.new()
+	_state.wearable_inventory.restore(payload)
+
+## 从多域存盘快照还原角色生理表状态并同步属性等级与实值
+static func restore_physiology_snapshot(raw_snapshot: Variant) -> void:
+	if not (raw_snapshot is Dictionary):
+		return
+	var payload := raw_snapshot as Dictionary
+	if _state.physiology_sheet == null:
+		_state.physiology_sheet = CharacterPhysiologySheet.new()
+	var saved_levels: Variant = payload.get("attribute_levels", null)
+	if saved_levels is Dictionary:
+		_state.physiology_sheet.attribute_levels = (saved_levels as Dictionary).duplicate()
+	var saved_race := str(payload.get("race_id", _state.physiology_sheet.race_id))
+	if not saved_race.is_empty():
+		_state.physiology_sheet.race_id = saved_race
+	if payload.has("heart_core_integrity"):
+		_state.physiology_sheet.heart_core_integrity = float(payload.get("heart_core_integrity", _state.physiology_sheet.heart_core_integrity))
+	if payload.has("somatic_function"):
+		_state.physiology_sheet.somatic_function = float(payload.get("somatic_function", _state.physiology_sheet.somatic_function))
+	if payload.has("mental_stress_factor"):
+		_state.physiology_sheet.mental_stress_factor = float(payload.get("mental_stress_factor", _state.physiology_sheet.mental_stress_factor))
+	if payload.has("raw_chronological_age"):
+		_state.physiology_sheet.raw_chronological_age = float(payload.get("raw_chronological_age", _state.physiology_sheet.raw_chronological_age))
+
+## 校验并更新单调递减防重放 Agent 动作序列时间戳（0 表示免校验测试帧）
+static func check_and_advance_agent_sequence(client_timestamp_ms: int) -> bool:
+	if not GameConfig.get_bool("domains.world_state", "agent_action_channel/reject_on_stale_sequence", true):
+		return true
+	if client_timestamp_ms <= 0:
+		return true
+	if client_timestamp_ms < _state.last_agent_action_ms:
+		return false
+	_state.last_agent_action_ms = client_timestamp_ms
+	return true
+
+## 将 AgentActionExecutionSolver 的成功求解结果回写提交至后端权威运行时态
+static func commit_agent_directive_outcome(
+	directive_id: String,
+	action_parameters: Dictionary,
+	mutated_snapshot: AuthoritativeHudSnapshotDTO
+) -> void:
+	if not _state.world_active or mutated_snapshot == null:
+		return
+	match directive_id:
+		"ALLOCATE_POTENTIAL_STAT":
+			var target_stat := str(action_parameters.get("stat_target", "STR"))
+			var points := maxi(1, int(action_parameters.get("points", 1)))
+			_state.unallocated_potential_points = maxi(0, mutated_snapshot.unallocated_potential_points)
+			var current_level := int(_state.attribute_levels.get(target_stat, 1))
+			var updated_level := clampi(current_level + points, AttributeConversionEngine.min_level(), AttributeConversionEngine.max_level())
+			_state.attribute_levels[target_stat] = updated_level
+			var previous_actual := float(_state.attribute_values.get(target_stat, 0.0))
+			var recomputed_actual := _convert_single_stat_level(_state.race_id, target_stat, updated_level)
+			_state.attribute_values[target_stat] = recomputed_actual
+			if _state.physiology_sheet != null:
+				_state.physiology_sheet.attribute_levels[target_stat] = updated_level
+			AuthoritativeHudSyncService.publish_stat_mutation(_state.character_id, target_stat, previous_actual, recomputed_actual, "AGENT_POTENTIAL_ALLOCATION")
+			mark_hud_dirty(true)
+			flush_hud_sync_if_dirty(-1, true)
+		"REST_AND_ADVANCE_TIME":
+			_state.ap_current = _state.ap_max
+			_state.hp_current = _state.hp_max
+			var rest_hours := maxi(1, int(action_parameters.get("rest_hours", 6)))
+			_advance_calendar_hours(rest_hours)
+			mark_hud_dirty(true)
+			flush_hud_sync_if_dirty(-1, true)
+		"CLAIM_QUEST_OBJECTIVE":
+			if _state.quest_tracker is ActiveQuestTrackerDTO:
+				(_state.quest_tracker as ActiveQuestTrackerDTO).is_completable = false
+			var gold_gain := maxi(0, mutated_snapshot.wallet_gold - _state.wallet_gold)
+			if gold_gain > 0:
+				apply_mutation_and_sync({"wallet_gold_delta": gold_gain, "reason": "AGENT_CLAIM_QUEST"}, -1, true)
+			else:
+				mark_hud_dirty(true)
+				flush_hud_sync_if_dirty(-1, true)
+		"MARK_MAIL_READ":
+			apply_mutation_and_sync({"unread_mail_delta": -1}, -1, true)
+
+## 同步更新运行时活跃任务追踪 DTO 并推流 HUD
+static func update_quest_tracker_state(quest_id: String, target_status: String, current_count: int = 0, target_count: int = 1) -> void:
+	if not _state.world_active or quest_id.is_empty():
+		return
+	if not (_state.quest_tracker is ActiveQuestTrackerDTO):
+		_state.quest_tracker = ActiveQuestTrackerDTO.new()
+	var tracker := _state.quest_tracker as ActiveQuestTrackerDTO
+	var safe_target := maxi(1, target_count)
+	tracker.tracked_quest_id = quest_id
+	tracker.is_completable = (target_status == "COMPLETABLE" or target_status == "CLAIMABLE")
+	tracker.side_quest = {
+		"quest_id": quest_id,
+		"status": target_status,
+		"current_count": clampi(current_count, 0, safe_target),
+		"target_count": safe_target
+	}
+	mark_hud_dirty(true)
+	flush_hud_sync_if_dirty(-1, false)
+
+## 设置并同步当前抽卡保底计数器至运行时快照
+static func set_gacha_pity_counter(pity_count: int) -> void:
+	_state.gacha_pity_counter = maxi(0, pity_count)
+	if _state.world_active:
+		mark_hud_dirty(true)
+
+## 获取当前运行时抽卡保底计数
+static func get_gacha_pity_counter() -> int:
+	return _state.gacha_pity_counter
+
+## 设置并同步当前玩家所属公会阵营标识至运行时快照
+static func set_guild_faction_id(guild_id: String) -> void:
+	_state.guild_faction_id = guild_id
+	if _state.world_active:
+		mark_hud_dirty(true)

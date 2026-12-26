@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/admin_sandbox/sandbox_cheat_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy | 配置: infrastructure.admin.json | 信号: EventBus 领域广播
-# 职责说明: 无敌模式、任意金币道具生成、属性强行修改、世界时钟快进与穿墙瞬移 数值与文案由 config/infrastructure/admin.json、narratives/admin.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy | 配置:
+# infrastructure.admin.json | 信号: EventBus 领域广播
+# 职责说明: 无敌模式、任意金币道具生成、属性强行修改、世界时钟快进与穿墙瞬移 数值与文案由 config/infrastructure/admin.json、
+# narratives/admin.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -40,7 +42,7 @@ static func execute_cheat_command(
 			var default_gold := GameConfig.get_int("infrastructure.admin", "sandbox/give_gold_default", 10000)
 			var amount: Variant = int(command_arguments[0]) if command_arguments.size() > 0 else default_gold
 			if wallet:
-				wallet.apply_delta({ "gold": amount })
+				wallet.apply_transaction({ "gold": amount })
 				EventBusCore.get_instance().emit_narrative_by_key("admin/give_gold", "system", [amount])
 				return { "success": true, "gold_added": amount }
 		"GIVE_ITEM":
@@ -60,7 +62,7 @@ static func execute_cheat_command(
 			# 严格按统一英文名解析（唯一合法输入）：中文别名、数字 ID、canonical_id 一律拒绝
 			var resolved: Variant = ItemRegistrySolver.resolve_by_english_name(catalog, item_name)
 			if not resolved.success:
-				var not_found_message := GameConfig.get_string("narratives.admin", "give_item_not_found", "Item not found in registry: %s") % item_name
+				var not_found_message := GameConfig.msg_fmt("admin", "give_item_not_found", {"item_name": item_name})
 				return { "success": false, "reason": not_found_message }
 			var prototype: Variant = catalog.get_prototype(resolved.canonical_id)
 			var added := 0
@@ -84,8 +86,7 @@ static func execute_cheat_command(
 				EventBusCore.get_instance().emit_narrative_by_key("admin/advance_time", "system", [months])
 				return { "success": true, "months_advanced": months }
 
-	var template := GameConfig.get_string("narratives.admin", "unknown_command", "Unknown GM command: %s")
-	return { "success": false, "reason": template % command_name }
+	return { "success": false, "reason": GameConfig.msg_fmt("admin", "unknown_command", {"command": command_name}) }
 
 ## 构造 GM 发放物品实例（与服务器批量发放共用 build_instance_payload + 权威 UID）：
 ## template_id 落 canonical_id，质量/体积取原型值；实例 uid 前缀 GM_，item_id 走 IdGenerator（兼容）。

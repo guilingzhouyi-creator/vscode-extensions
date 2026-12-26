@@ -2,8 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 经济、交易与物流集群 (Economy & Trade))
 # 文件路径: res://backend/domains/cdkey_voucher/cdkey_eligibility_rule_engine.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/cdkey_voucher.json | 信号: EventBus 领域广播
-# 职责说明: 解释 config/domains/cdkey_voucher.json 的 eligibility_rules 复合门槛配置， 逐条判定 + AND/OR 短路聚合。规则引擎能力与具体业务规则分离—— 引擎只解释配置，不内嵌任何业务条件；示例配置须显式标注 example_only。  契约（）: - 未达标返回 allowed=false + failed_rule_id/metric_key（不写任何核销状态） - operator 白名单: gte/lte/eq/neq/contains；未知 operator 受控判定失败 - 无状态纯函数：判定指标由调用方注入，引擎不持有玩家数据
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/cdkey_voucher.json | 信号: EventBus 领域广播
+# 职责说明: 解释 config/domains/cdkey_voucher.json 的 eligibility_rules 复合门槛配置， 逐条判定 + AND/OR 短路聚合。
+# 规则引擎能力与具体业务规则分离—— 引擎只解释配置，不内嵌任何业务条件；示例配置须显式标注 example_only。 契约: - 未达标返回 allowed=false +
+# failed_rule_id/metric_key（不写任何核销状态） - operator 白名单: gte/lte/eq/neq/contains；未知 operator 受控判定失败
+# - 无状态纯函数：判定指标由调用方注入，引擎不持有玩家数据
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -23,7 +27,7 @@ static func load_rules(table_id: String = "domains.cdkey_voucher") -> Dictionary
 		return {}
 	return rules
 
-## 作用域合并（）：兑换码级规则按 rule_id 覆盖全局规则。
+## 作用域合并：兑换码级规则按 rule_id 覆盖全局规则。
 ## global_rules/voucher_rules 为 { combinator, rules: [...] } 形态；返回合并后规则集：
 ## combinator 取 voucher（若有）；rules = voucher 规则 + 全局中未被 voucher 覆盖的规则。
 static func merge_rules(global_rules: Dictionary, voucher_rules: Dictionary) -> Dictionary:

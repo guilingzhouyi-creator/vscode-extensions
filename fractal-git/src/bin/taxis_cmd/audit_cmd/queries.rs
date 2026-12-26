@@ -8,7 +8,7 @@
 
 use fg_topology::audit_tree::{AuditCommitTrace, AuditTreeMaterializer};
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{IpcMessage, LooseOdb};
+use fractal_git::{IpcMessage, OdbRouter};
 use serde_json::Value;
 
 use crate::taxis_cmd::common::{find_arg_value, print_json, reject, CliContext};
@@ -63,14 +63,21 @@ pub(super) fn handle_audit_latest(ctx: &CliContext) {
         }));
     } else if found {
         let parsed_ref = resolve_audit_target_ref(target_ref.as_deref());
-        let odb = LooseOdb::new(&ctx.git_dir);
-        if let Ok(Some(md)) = AuditTreeMaterializer::read_audit_artifact(
-            &odb,
-            &ctx.git_dir,
-            &parsed_ref,
-            "reports/summary.md",
-        ) {
-            println!("{}", String::from_utf8_lossy(&md));
+        if let Ok(odb) = OdbRouter::open_for_repo(&ctx.git_dir) {
+            if let Ok(Some(md)) = AuditTreeMaterializer::read_audit_artifact(
+                &odb,
+                &ctx.git_dir,
+                &parsed_ref,
+                "reports/summary.md",
+            ) {
+                println!("{}", String::from_utf8_lossy(&md));
+            } else {
+                println!(
+                    "[taxis audit] ref={} commit={}",
+                    audit_ref.as_deref().unwrap_or("none"),
+                    commit_oid.as_deref().unwrap_or("none")
+                );
+            }
         } else {
             println!(
                 "[taxis audit] ref={} commit={}",
@@ -92,7 +99,8 @@ pub(super) fn handle_audit_trace(ctx: &CliContext) {
         .and_then(|val| val.parse::<usize>().ok())
         .unwrap_or(10);
     let audit_ref = resolve_audit_target_ref(target_ref);
-    let odb = LooseOdb::new(&ctx.git_dir);
+    let odb = OdbRouter::open_for_repo(&ctx.git_dir)
+        .unwrap_or_else(|err| reject(CliTag::ERROR, err.to_string()));
     let traces =
         AuditTreeMaterializer::inspect_audit_lineage(&odb, &ctx.git_dir, &audit_ref, limit)
             .unwrap_or_else(|err| reject(CliTag::ERROR, err.to_string()));

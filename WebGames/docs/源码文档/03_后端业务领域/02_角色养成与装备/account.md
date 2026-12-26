@@ -1,6 +1,6 @@
 # 账户身份、多槽位档案与权限鉴权 (`account`)
 
-> 对应源码：`backend/domains/account/`（13 个 `.gd`，含 `dto/` 与 `services/`）。维护账户聚合根与物理仓储、游客/正式注册加盐哈希鉴权、设备绑定会话令牌、存档槽位封面绑定及死后角色白名单精准重置（不污染世界连续性）。
+> 对应源码：`backend/domains/account/`（<!-- WG-SYNC:BEGIN domain_gd:account -->13<!-- WG-SYNC:END domain_gd:account --> 个 `.gd`，含 `dto/` 与 `services/`）。维护账户聚合根与物理仓储、游客/正式注册加盐哈希鉴权、设备绑定会话令牌、存档槽位封面绑定及死后角色白名单精准重置（不污染世界连续性）。
 
 ---
 
@@ -20,7 +20,7 @@
 | [account_registration_dto.gd](../../../../backend/domains/account/dto/account_registration_dto.gd) | `AccountRegistrationDTO` | 注册入参 DTO | 限制 `password_plain` 仅存内存请求体，禁入日志/存档 |
 | [account_slot_creation_dto.gd](../../../../backend/domains/account/dto/account_slot_creation_dto.gd) | `AccountSlotCreationDTO` | 槽位创建参数 DTO | 收口多参数上下文 |
 | [account_home_view_model_builder.gd](../../../../backend/domains/account/services/account_home_view_model_builder.gd) | `AccountHomeViewModelBuilder` | 账号首页脱敏 VM 构造 | `build_account_home_view_model()` 剥离明文凭据 |
-| [account_protocol_handler.gd](../../../../backend/domains/account/services/account_protocol_handler.gd) | `AccountProtocolHandler` | 客户端账号协议处理器 | `dispatch()` 分发注册、登录、注销与首页 VM 指令 |
+| [account_protocol_handler.gd](../../../../backend/domains/account/services/account_protocol_handler.gd) | `AccountProtocolHandler` | 客户端账号协议处理器 | `dispatch()` 分发注册、登录、注销、清槽（阻断删除活跃世界槽位 `ERR_DELETE_WHILE_ACTIVE` 并清理网关选中槽位，登出复位 `PAUSED -> RUNNING`）与首页 VM 指令 |
 
 ---
 

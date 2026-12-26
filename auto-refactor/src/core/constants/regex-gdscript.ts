@@ -79,26 +79,26 @@ export const GD_TRANSIENT_ALLOCATION_PATTERN = /\b(?:\/duplicate\(true\)|\.dupli
 /** Matches GDScript func declaration. */
 export const GDSCRIPT_FUNC_PATTERN = /^\s*(?:static\s+)?func\s+([A-Za-z0-9_]+)\s*\(/;
 
-/** Matches GDScript load/preload import line. */
+/** Matches GDScript preload or load import statement. */
 export const GDSCRIPT_LOAD_IMPORT_PATTERN =
-    /^(?:const|var)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:preload|load)\s*\(\s*['"]([^'"]+)['"]\s*\)/;
+    /(?:preload|load)\s*\(\s*['"](?:res:\/\/)?([^'"]+)['"]\s*\)/;
 
-/** Matches GDScript function declaration header. */
-export const GDSCRIPT_FUNC_DECL_HEADER_PATTERN = /^\s*(?:static\s+)?func\s+[a-zA-Z_]\w*\s*\(/;
+/** Matches GDScript func declaration header. */
+export const GDSCRIPT_FUNC_DECL_HEADER_PATTERN = /^\s*func\s+[A-Za-z0-9_]+/;
 
-/** Matches GDScript for loop declaration line. */
-export const GDSCRIPT_FOR_DECL_PATTERN = /^\s*for\s+[a-zA-Z_]\w*\s+in\b/;
+/** Matches GDScript for loop statement line. */
+export const GDSCRIPT_FOR_DECL_PATTERN = /^\s*for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\b/;
 
 /** Matches GDScript file-header prologue directives that precede preload imports. */
 export const GDSCRIPT_HEADER_PROLOGUE_PATTERN =
     /^(?:@tool\b|@icon\s*\(|tool\b|class_name\s+|extends\s+)/;
 
 /**
- * Creates a fresh global scanner for GDScript preload/load calls.
- * @returns Global regex capturing the path inside a GDScript preload or load call.
+ * Creates a fresh global scanner for GDScript preload/load calls and string extends.
+ * @returns Global regex capturing the path inside a GDScript preload, load, or extends directive.
  */
 export function createGdscriptPreloadScanner(): RegExp {
-    return /(?:preload|load)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    return /(?:(?:preload|load)\s*\(\s*['"](?:res:\/\/)?([^'"]+)['"]\s*\)|extends\s+['"](?:res:\/\/)?([^'"]+)['"])/g;
 }
 
 /** Frozen domain namespace aggregating Godot GDScript syntax and game-loop patterns. */

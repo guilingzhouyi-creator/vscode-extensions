@@ -38,6 +38,18 @@ impl IndexStage {
         self as u8
     }
 
+    /// Decodes the single on-disk stage byte without constructing an error payload.
+    #[must_use]
+    pub const fn try_from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Normal),
+            1 => Some(Self::Base),
+            2 => Some(Self::Ours),
+            3 => Some(Self::Theirs),
+            _ => None,
+        }
+    }
+
     /// Decodes the single on-disk stage byte.
     ///
     /// # Errors
@@ -45,12 +57,9 @@ impl IndexStage {
     /// Returns [`FractalError::UnknownIndexStage`] carrying the offending byte for any value above
     /// three.
     pub const fn from_u8(value: u8) -> FractalResult<Self> {
-        match value {
-            0 => Ok(Self::Normal),
-            1 => Ok(Self::Base),
-            2 => Ok(Self::Ours),
-            3 => Ok(Self::Theirs),
-            other => Err(FractalError::UnknownIndexStage { stage: other }),
+        match Self::try_from_u8(value) {
+            Some(stage) => Ok(stage),
+            None => Err(FractalError::UnknownIndexStage { stage: value }),
         }
     }
 

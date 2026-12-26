@@ -28,10 +28,9 @@ use fractal_git::constants::cli::CliTag;
 pub(crate) use super::checkout::preflight_worktree_paths;
 use super::checkout::{
     load_index_entries, materialize_files, plan_worktree_path, remove_stale_files,
-    update_dirc_index,
+    save_staging_index,
 };
 use super::common::{print_json, reject, CliContext};
-use super::config::RepoConfig;
 use super::repo_view::RepoView;
 use super::status::collect_status;
 use super::tree_view::TreeEntry;
@@ -161,7 +160,7 @@ pub(crate) fn apply_clean_stash_to_worktree(
     view: &RepoView,
     head_files: &BTreeMap<String, TreeEntry>,
     merged_files: &BTreeMap<String, TreeEntry>,
-) {
+) -> Vec<IndexEntry> {
     let deleted_by_stash: BTreeMap<String, TreeEntry> = head_files
         .iter()
         .filter(|(p, _)| !merged_files.contains_key(*p))
@@ -204,6 +203,10 @@ pub(crate) fn apply_clean_stash_to_worktree(
                     size: 0,
                     mtime_seconds: 0,
                     mtime_nanos: 0,
+                    ctime_seconds: 0,
+                    ctime_nanos: 0,
+                    dev: 0,
+                    ino: 0,
                     assume_valid: false,
                     skip_worktree: false,
                     intent_to_add: false,
@@ -212,8 +215,7 @@ pub(crate) fn apply_clean_stash_to_worktree(
         }
     }
 
-    let final_entries: Vec<IndexEntry> = next_index.into_values().collect();
-    update_dirc_index(view.git_dir(), &final_entries);
+    next_index.into_values().collect()
 }
 
 /// Writes conflict markers and multi-stage index entries when `stash pop`/`apply` conflicts, leaving the stash entry intact.
@@ -246,12 +248,12 @@ pub(crate) fn write_conflicted_stash_state(
     }
     index_entries.extend(clean_map.into_values());
 
-    let mode = RepoConfig::load(view.git_dir()).conflict_mode();
+    let mode = super::config::load_repo_config(view.git_dir()).conflict_mode();
     for conflict in conflicts {
         println!("CONFLICT (content): Merge conflict in {}", conflict.path);
         push_stash_conflict_slots(view, &trees, conflict, mode, &mut index_entries);
     }
-    update_dirc_index(view.git_dir(), &index_entries);
+    save_staging_index(view.git_dir(), &index_entries);
 
     if ctx.json_mode {
         let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
@@ -300,6 +302,10 @@ fn push_stash_conflict_slots(
                 size: 0,
                 mtime_seconds: 0,
                 mtime_nanos: 0,
+                ctime_seconds: 0,
+                ctime_nanos: 0,
+                dev: 0,
+                ino: 0,
                 assume_valid: false,
                 skip_worktree: false,
                 intent_to_add: false,

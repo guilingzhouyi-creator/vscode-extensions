@@ -1,5 +1,5 @@
 {
-  "combat_tick": "Combat Tick #%d (+%d)",
-  "travel_calendar": "Calendar: Year %d Month %d Day %d Hour %d",
-  "bio_epoch": "Bio Epoch: Year %d Month %d"
+  "combat_tick": "Combat Tick #{tick} (+{delta})",
+  "travel_calendar": "Calendar: Year {year} Month {month} Day {day} Hour {hour}",
+  "bio_epoch": "Bio Epoch: Year {year} Month {month}"
 }

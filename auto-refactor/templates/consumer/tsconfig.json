@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": ".",
+    "module": "Node16",
+    "target": "ES2022",
+    "declaration": false,
+    "sourceMap": false,
+    "incremental": false
+  },
+  "files": ["run.mts"],
+  "include": [],
+  "exclude": []
+}

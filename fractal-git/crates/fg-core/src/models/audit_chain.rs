@@ -67,8 +67,9 @@ pub struct AuditTkcvVerdict {
 /// In-kernel canary engine (IKCE) hidden blind-test outcome snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AuditIkceVerdict {
-    /// Canary mutation kill ratio (0.0 to 1.0, e.g. 0.95 = 95% killed).
-    pub mut_kill: f32,
+    /// Canary mutation kill ratio when available; pre-provenance records omit trial provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mut_kill: Option<f32>,
     /// Whether round-trip and idempotency invariants held true.
     pub roundtrip: bool,
     /// Tautological or vacuous assertion count caught by IKCE (`FGT-TAU-001`).
@@ -157,17 +158,8 @@ impl AuditRecord {
     /// Creates an unsigned audit record instance from a structured parameter object.
     #[must_use]
     pub fn new_unsigned(params: UnsignedAuditRecordParams) -> Self {
-        let rev_bounded = if params.rev.len() > 8 {
-            params.rev[..8].to_string()
-        } else {
-            params.rev
-        };
-
-        let prev_bounded = if params.prev.len() > HASH_FINGERPRINT_LEN {
-            params.prev[..HASH_FINGERPRINT_LEN].to_string()
-        } else {
-            params.prev
-        };
+        let rev_bounded: String = params.rev.chars().take(HASH_FINGERPRINT_LEN).collect();
+        let prev_bounded: String = params.prev.chars().take(HASH_FINGERPRINT_LEN).collect();
 
         Self {
             t: params.t,
@@ -186,8 +178,12 @@ impl AuditRecord {
     /// Computes the deterministic canonical representation used for signing (`FGT-AUD-001`).
     #[must_use]
     pub fn canonical_payload(&self) -> String {
+        let mutation = self
+            .ikce
+            .mut_kill
+            .map_or_else(|| "unmeasured".to_string(), |ratio| format!("{ratio:.2}"));
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{:.2}:{}:{}:{:.2}:{:.1}:{:.4}:{:.4}:{}:{:.1}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{mutation}:{}:{}:{:.2}:{:.1}:{:.4}:{:.4}:{}:{:.1}",
             self.t,
             self.clk,
             self.rev,
@@ -197,7 +193,6 @@ impl AuditRecord {
             self.tkcv.cfg,
             self.tkcv.alloc,
             self.tkcv.viol,
-            self.ikce.mut_kill,
             self.ikce.roundtrip,
             self.ikce.taut,
             self.score.net,
@@ -339,15 +334,13 @@ impl AuditHashChain {
         }
     }
 
-    /// Appends a new signed record into the chain, enforcing hash link and monotonic clock invariants.
+    /// Appends a new signed record into the chain, enforcing hash link, monotonic clock,
+    /// and cryptographic signature invariants.
     ///
     /// # Errors
-    /// Returns [`FractalError::AuditIntegrityViolation`] if chaining or clock invariants are broken.
-    pub fn append(
-        &mut self,
-        mut record: AuditRecord,
-        secret: &AuthoritySecret,
-    ) -> FractalResult<()> {
+    /// Returns [`FractalError::AuditIntegrityViolation`] if chaining, clock, or signature
+    /// invariants are broken.
+    pub fn append(&mut self, record: AuditRecord, secret: &AuthoritySecret) -> FractalResult<()> {
         let expected_prev = self.next_expected_prev(secret);
         if record.prev != expected_prev {
             return Err(FractalError::AuditIntegrityViolation(format!(
@@ -366,7 +359,10 @@ impl AuditHashChain {
         }
 
         if !record.verify_signature(secret) {
-            record.sign(secret);
+            return Err(FractalError::AuditIntegrityViolation(format!(
+                "invalid signature at rev '{}': HMAC signature verification failed",
+                record.rev
+            )));
         }
 
         self.records.push(record);
@@ -470,7 +466,7 @@ mod tests {
                 viol: 0,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: 0.95,
+                mut_kill: Some(0.95),
                 roundtrip: true,
                 taut: 0,
             },
@@ -509,6 +505,20 @@ mod tests {
     }
 
     #[test]
+    fn absent_mutation_ratio_round_trips_without_colliding_with_measured_zero() {
+        let secret = test_secret();
+        let mut record = make_test_record(1, "a1b2c3d4", GENESIS_PREV_HASH, "sub-01", 0.45, 96.5);
+        record.ikce.mut_kill = None;
+        record.sign(&secret);
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(json["ikce"].get("mut_kill").is_none());
+        let mut decoded: AuditRecord = serde_json::from_value(json).unwrap();
+        assert!(decoded.verify_signature(&secret));
+        decoded.ikce.mut_kill = Some(0.0);
+        assert!(!decoded.verify_signature(&secret));
+    }
+
+    #[test]
     fn a_record_sealed_with_sha1_still_verifies_after_the_sha256_migration() {
         let secret = test_secret();
         let mut rec = make_test_record(1, "a1b2c3d4", GENESIS_PREV_HASH, "sub-01", 0.45, 96.5);
@@ -516,6 +526,10 @@ mod tests {
         // Seal the record the way the pre-migration code did: SHA-1 MAC truncated to sixteen hex
         // characters with no algorithm marker.
         let payload = rec.canonical_payload();
+        assert_eq!(
+            payload,
+            "1729000001:1:a1b2c3d4:00000000:sub-01:core:true:0:0:0.95:true:0:0.45:96.5:0.9100:0.1400:false:0.0"
+        );
         let legacy_hex = encode_hex(&secret.sign_payload(payload.as_bytes()));
         let mut legacy_sig = String::from(SIG_ALGORITHM_SHA1 as char);
         legacy_sig.push_str(&legacy_hex[..SIGNATURE_HEX_LEN - 1]);
@@ -616,5 +630,47 @@ mod tests {
         assert_eq!(merged.records()[0].clk, 1);
         assert_eq!(merged.records()[1].clk, 2);
         assert_eq!(merged.records()[2].clk, 3);
+    }
+
+    #[test]
+    fn append_rejects_unsigned_and_forged_records_without_resigning() {
+        let secret = test_secret();
+        let mut chain = AuditHashChain::new();
+
+        let unsigned = make_test_record(1, "rev00001", GENESIS_PREV_HASH, "agent-a", 0.2, 90.0);
+        let err_unsigned = chain
+            .append(unsigned, &secret)
+            .expect_err("unsigned record must fail closed");
+        assert!(matches!(
+            err_unsigned,
+            FractalError::AuditIntegrityViolation(_)
+        ));
+        assert!(chain.is_empty());
+
+        let mut forged = make_test_record(1, "rev00001", GENESIS_PREV_HASH, "agent-a", 0.2, 90.0);
+        forged.sign(&secret);
+        forged.score.cred = 100.0;
+        let err_forged = chain
+            .append(forged, &secret)
+            .expect_err("forged record must fail closed");
+        assert!(matches!(
+            err_forged,
+            FractalError::AuditIntegrityViolation(_)
+        ));
+        assert!(chain.is_empty());
+    }
+
+    #[test]
+    fn new_unsigned_truncates_multibyte_utf8_safely() {
+        let rec = make_test_record(
+            1,
+            "测试提交版本编号",
+            "前置哈希指纹记录",
+            "agent-a",
+            0.1,
+            85.0,
+        );
+        assert_eq!(rec.rev.chars().count(), HASH_FINGERPRINT_LEN);
+        assert_eq!(rec.prev.chars().count(), HASH_FINGERPRINT_LEN);
     }
 }

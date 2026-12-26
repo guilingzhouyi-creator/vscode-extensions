@@ -22,7 +22,7 @@ pub(super) fn next_semantic_line_fwd<'a>(
 ) -> Option<&'a [u8]> {
     while *pos < limit {
         let start = *pos;
-        let rel_end = bytes[start..limit].iter().position(|&b| b == b'\n');
+        let rel_end = fg_core::find_byte_simd(&bytes[start..limit], b'\n');
         let line_end = rel_end.map_or(limit, |idx| start + idx);
         *pos = if rel_end.is_some() {
             line_end + 1
@@ -48,10 +48,8 @@ pub(super) fn prev_semantic_line_bwd<'a>(
             slice_end -= 1;
         }
         let sub = &bytes[min_start..slice_end];
-        let start = sub
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(min_start, |idx| min_start + idx + 1);
+        let start =
+            fg_core::rfind_byte_simd(sub, b'\n').map_or(min_start, |idx| min_start + idx + 1);
         *end = if start > min_start {
             start - 1
         } else {

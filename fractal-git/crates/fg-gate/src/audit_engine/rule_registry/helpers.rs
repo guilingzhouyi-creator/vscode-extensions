@@ -13,6 +13,27 @@ use fg_core::error::{FractalError, FractalResult};
 const TEST_PREFIX_MARKERS: &[&str] = &["tests/", "__tests__/", "benches/"];
 const TEST_SLASH_MARKERS: &[&str] = &["/tests/", "/__tests__/", "/benches/"];
 const TEST_FILE_MARKERS: &[&str] = &[".test.", ".spec."];
+const LOCKFILE_BASENAMES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "Pipfile.lock",
+    "Gemfile.lock",
+    "composer.lock",
+    "go.sum",
+    "flake.lock",
+];
+
+/// Returns `true` when `rel_path` names a generated dependency lockfile.
+#[must_use]
+pub fn is_lockfile_path(rel_path: &str) -> bool {
+    let base = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+    LOCKFILE_BASENAMES.contains(&base)
+}
 
 /// Returns `true` when `rel_path` belongs to test suites, benchmarks, or test specs.
 #[must_use]
@@ -24,7 +45,11 @@ pub fn is_test_code_path(rel_path: &str) -> bool {
         || suffix_match
         || rel_path.starts_with("tests.")
         || rel_path == "tests.rs"
+        || rel_path == "test.rs"
         || rel_path.ends_with("/tests.rs")
+        || rel_path.ends_with("/test.rs")
+        || rel_path.ends_with("_test.rs")
+        || rel_path.ends_with("_tests.rs")
 }
 
 /// Returns `true` when `rel_path` is a test, fixture, benchmark, or markdown specification path.

@@ -12,8 +12,13 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fg_core::crypto::hmac_sm3;
-use fg_core::error::FractalResult;
+use fg_core::error::{FractalError, FractalResult};
+use fg_core::models::Oid;
+use fg_core::safe_join;
 use fg_native::policy_vault::PolicyVaultStore;
+use fg_native::{MutationOutcome, RefRecord, RepoDocument};
+
+use crate::refs::validate_ref_name;
 
 use super::codec::{decode_and_verify_frame, derive_lineage_mac_key, encode_receipt_body};
 use super::{
@@ -52,8 +57,14 @@ impl LineageLedger {
     ///
     /// # Errors
     ///
-    /// Returns [`FractalError`] when string lengths exceed `u16` bounds or disk I/O fails.
+    /// Returns [`FractalError`] when `cell_id` is unsafe, string lengths exceed `u16` bounds, or disk I/O fails.
     pub fn record(&self, params: &LineageRecordParams<'_>) -> FractalResult<FractalLineageReceipt> {
+        if !params.cell_id.is_empty() && !is_valid_cell_id(params.cell_id) {
+            return Err(FractalError::PolicyViolation(format!(
+                "invalid lineage cell_id '{}': must be kebab/identifier safe without traversal",
+                params.cell_id
+            )));
+        }
         let timestamp_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -93,14 +104,33 @@ impl LineageLedger {
     pub fn record_best_effort(repo_or_git_dir: &Path, params: &LineageRecordParams<'_>) {
         let ledger = Self::open(repo_or_git_dir);
         if let Ok(receipt) = ledger.record(params) {
-            if !receipt.commit_oid_hex.is_empty() && !receipt.cell_id.is_empty() {
-                let telemetry_ref = ledger
-                    .common_dir
-                    .join(format!("{LINEAGE_TELEMETRY_PREFIX}{}", receipt.cell_id));
-                if let Some(parent) = telemetry_ref.parent() {
-                    let _ = fs::create_dir_all(parent);
+            if !receipt.commit_oid_hex.is_empty() && is_valid_cell_id(&receipt.cell_id) {
+                let rel_ref = format!("{LINEAGE_TELEMETRY_PREFIX}{}", receipt.cell_id);
+                if validate_ref_name(&rel_ref).is_ok() {
+                    let container = fg_native::container_path(&ledger.common_dir);
+                    if container.is_file() {
+                        if let Ok(oid) = Oid::from_hex(&receipt.commit_oid_hex) {
+                            let _ = RepoDocument::mutate_sections_atomic(&container, |txn| {
+                                if txn.refs()?.get(&rel_ref).is_some_and(|r| r.oid == oid) {
+                                    return Ok(MutationOutcome::Unchanged(()));
+                                }
+                                txn.refs_mut()?.upsert(RefRecord {
+                                    name: rel_ref.clone(),
+                                    oid,
+                                    peeled: None,
+                                })?;
+                                Ok(MutationOutcome::Commit(()))
+                            });
+                        }
+                        return;
+                    }
+                    if let Ok(telemetry_ref) = safe_join(&ledger.common_dir, &rel_ref) {
+                        if let Some(parent) = telemetry_ref.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let _ = fs::write(&telemetry_ref, format!("{}\n", receipt.commit_oid_hex));
+                    }
                 }
-                let _ = fs::write(&telemetry_ref, format!("{}\n", receipt.commit_oid_hex));
             }
         }
     }
@@ -140,4 +170,15 @@ impl LineageLedger {
                 )
         }))
     }
+}
+
+/// Validates that a `cell_id` is a non-empty kebab-case/alphanumeric identifier with no traversal.
+fn is_valid_cell_id(cell_id: &str) -> bool {
+    !cell_id.is_empty()
+        && cell_id.len() <= 128
+        && !cell_id.starts_with('-')
+        && !cell_id.ends_with('-')
+        && cell_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }

@@ -437,11 +437,11 @@ if (-not (Invoke-GuardBatch -GroupName "prepush-rules")) {
 
 # --- auto-refactor 引擎全量门禁与回归套件 ---
 if ($runAr) {
-    $codeRust = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/gate-rust.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-RUST-08"
+    $codeRust = Invoke-GateStep -FilePath "pwsh" -ArgumentList @("-NoProfile", "-File", "auto-refactor/scripts/ps1/gate-rust.ps1") -WorkingDirectory $repoRoot -StepId "ENGINE-RUST-08"
     $codeBuild = Invoke-GateStep -FilePath $npmCmd -ArgumentList @("run", "build") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-BUILD-09"
-    $codeFacade = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/validate-facade-governance.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-FACADE-10"
-    $codeSelf = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/gate-self.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-SELF-11"
-    $codeTest = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/test-parallel.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-TESTS-12"
+    $codeFacade = Invoke-GateStep -FilePath $npmCmd -ArgumentList @("run", "validate-facade-governance") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-FACADE-10"
+    $codeSelf = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("dist/index.js", "self-gate", "self") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-SELF-11"
+    $codeTest = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/dist/test-parallel.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-TESTS-12"
     if ($codeRust -ne 0 -or $codeBuild -ne 0 -or $codeFacade -ne 0 -or $codeSelf -ne 0 -or $codeTest -ne 0) {
         $failed = $true
     }
@@ -455,7 +455,7 @@ if ($runAr) {
 
 # --- auto-refactor 多维自审与质量基线 ---
 if ($runAr) {
-    $code = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/validate-self-multidimensional-audit.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-BASELINE-13"
+    $code = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/dist/validate-self-multidimensional-audit.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-BASELINE-13"
     if ($code -ne 0) {
         $failed = $true
     }
@@ -603,8 +603,8 @@ if ($codeCascade41 -ne 0) {
 if ($runAr) {
     $codeFormat42 = Invoke-GateStep -FilePath $npmCmd -ArgumentList @("run", "format:check") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-FORMAT-42"
     $codeLint43 = Invoke-GateStep -FilePath $npmCmd -ArgumentList @("run", "lint") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-LINT-43"
-    $codeComments44 = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/gate-comments.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-COMMENTS-44"
-    $codeRedundancy45 = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("scripts/validate-redundancy-governance.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-REDUNDANCY-45"
+    $codeComments44 = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("dist/index.js", "self-gate", "comments") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-COMMENTS-44"
+    $codeRedundancy45 = Invoke-GateStep -FilePath $nodeCmd -ArgumentList @("dist/cli/self-gate-redundancy.js") -WorkingDirectory $autoRefactorDir -StepId "ENGINE-REDUNDANCY-45"
     if ($codeFormat42 -ne 0 -or $codeLint43 -ne 0 -or $codeComments44 -ne 0 -or $codeRedundancy45 -ne 0) {
         $failed = $true
     }

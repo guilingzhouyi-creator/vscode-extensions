@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 世界网关集群 (World Gateway Domain))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_session_action_helper.gd
 # 架构定位: Domain Protocol Action Helper / Session & Archive Actions
-# 依赖与触发: 上游: WorldGatewayProtocolHandler | 下游: WorldGatewayFSM, AccountRepository, WorldArchiveRepository, EscMenuBackendService | 配置: config/infrastructure/contracts.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayProtocolHandler | 下游: WorldGatewayFSM, AccountRepository,
+# WorldArchiveRepository, EscMenuBackendService | 配置: config/infrastructure/contracts.json | 信号:
+# 无
 # 职责说明: 承接世界网关协议中的网关入站、选档/建档、入界（含序章分流标记）、删档、离界与模式切换动作。
 # 退出语义与设计依据: 卡拉尔领域第一性原理 (Inv-GATEWAY-AUTH-2)
 # ==============================================================================
@@ -48,6 +50,7 @@ static func handle_select_or_create_world(
     var target_mode: int = int(request_payload.get("target_mode", WorldGatewayModel.GameMode.SINGLE_PLAYER))
     var target_world_id := str(request_payload.get("world_id", ""))
     var target_slot_id := str(request_payload.get("slot_id", ""))
+    # 按需创建缺失单机世界档案并加载账号仓储
     if not target_world_id.is_empty() and bool(request_payload.get("create_if_missing", true)):
         var world_repository := WorldArchiveRepository.get_instance()
         if world_repository != null and not world_repository.has_world(target_world_id):
@@ -56,6 +59,7 @@ static func handle_select_or_create_world(
     if account_repository != null and not account_repository.is_loaded():
         account_repository.load_all()
     var account := account_repository.find_by_id(active_gateway.context.account_id) if account_repository != null else null
+    # 按账号已有槽位或默认新建槽位执行模式与世界选择
     var selection_result: Dictionary
     var custom_mods: Array = request_payload.get("custom_mods", []) if request_payload.get("custom_mods") is Array else []
     if account != null:
@@ -123,19 +127,12 @@ static func handle_exit_world_to_gateway(
     request_payload: Dictionary,
     active_gateway: WorldGatewayFSM
 ) -> UnifiedResponseEnvelopeDTO:
-    if bool(request_payload.get("auto_save", false)):
-        var esc_proxy := ClientRequestEnvelopeDTO.from_dto(request.to_dto())
-        esc_proxy.action_type = "ESC_EXIT_TO_GATEWAY"
-        return EscMenuBackendService.handle_esc_action(esc_proxy, active_gateway)
-    var scrub_result := active_gateway.exit_to_gateway()
-    var is_scrub_succeeded := bool(scrub_result.get("success", false))
-    if is_scrub_succeeded:
-        HumanControlLeaseManager.release_lease()
-    return UnifiedProtocolFactory.create_response(
-        request.request_id, is_scrub_succeeded, scrub_result,
-        "" if is_scrub_succeeded else String(scrub_result.get("error_code", "ERR_EXIT_GATEWAY_FAILED")),
-        "Exited world and returned to gateway" if is_scrub_succeeded else String(scrub_result.get("message", "Failed to exit world"))
-    )
+    var esc_request := ClientRequestEnvelopeDTO.from_dto(request.to_dto())
+    esc_request.action_type = EscMenuProtocol.ACTION_EXIT_TO_GATEWAY
+    esc_request.payload = request_payload.duplicate(true)
+    if not WorldSessionRuntimeService.has_active_world() and not request_payload.has("auto_save"):
+        esc_request.payload["auto_save"] = false
+    return EscMenuBackendService.handle_esc_action(esc_request, active_gateway)
 
 
 ## 处理 SWITCH_GATEWAY_MODE：安全清洗当前叠层并切换单机/联机运行模式
@@ -145,6 +142,7 @@ static func handle_switch_gateway_mode(
     active_gateway: WorldGatewayFSM
 ) -> UnifiedResponseEnvelopeDTO:
     var new_mode: int = int(request_payload.get("target_mode", WorldGatewayModel.GameMode.SINGLE_PLAYER))
+    # 加载当前账号并组装目标模式的槽位状态列表
     var switch_account_repository := AccountRepository.get_instance()
     if switch_account_repository != null and not switch_account_repository.is_loaded():
         switch_account_repository.load_all()
@@ -155,11 +153,13 @@ static func handle_switch_gateway_mode(
         slots_argument = [{"slot_id": target_slot, "is_first_creation": true}]
     else:
         slots_argument = AccountSlotBindingSolver.to_gateway_slot_states(switch_account, str(request_payload.get("world_id", "")))
+    # 委托状态机执行模式切换并附加角色选择元数据
     var switch_mods: Array = request_payload.get("custom_mods", []) if request_payload.get("custom_mods") is Array else []
     var switch_result := active_gateway.switch_gateway_mode(
         new_mode, request_payload.get("canary_flags", {}), slots_argument,
         str(request_payload.get("world_id", "")), str(request_payload.get("slot_id", "")), switch_mods
     )
+    switch_result["target_mode_capabilities"] = RunModeIsolationSolver.evaluate_mode_capabilities(new_mode)
     _attach_character_selection_metadata(switch_result, active_gateway)
     return UnifiedProtocolFactory.create_response(
         request.request_id, bool(switch_result.get("success", false)), switch_result,
@@ -168,6 +168,7 @@ static func handle_switch_gateway_mode(
     )
 
 
+## 向选档或切换模式响应附加角色创建需求与状态元数据
 static func _attach_character_selection_metadata(response_payload: Dictionary, active_gateway: WorldGatewayFSM) -> void:
     if not bool(response_payload.get("success", false)) or active_gateway == null or active_gateway.context == null:
         return

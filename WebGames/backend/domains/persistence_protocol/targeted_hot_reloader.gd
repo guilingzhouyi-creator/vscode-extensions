@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/persistence_protocol/targeted_hot_reloader.gd
 # 架构定位: Targeted Incremental Hot Reloader
-# 依赖与触发: 上游: GameConfig, VersionGovernance | 下游: ResourceDependencyDAG, AuxiliaryWorkerPool, EventBusCore
+# 依赖与触发: 上游: GameConfig, VersionGovernance | 下游: ResourceDependencyDAG, AuxiliaryWorkerPool,
+# EventBusCore
 # 职责说明: 定向增量热重载器：当某项配置、文案或资源发生变更时，依据资源依赖 DAG
 #           精准计算受影响的失效子图，仅定向重载相关节点；加载失败时安全回退旧缓存，
 #           杜绝因局部更新而粗暴重启整个存储或配置系统。
@@ -92,7 +93,7 @@ func trigger_reload(changed_node: String, reload_resolver: Callable = Callable()
 		"rollback_performed": false
 	}
 
-## 测试重置
+## 清空依赖 DAG 与缓存存储，重置单例以便测试重新装配
 static func reset_for_tests() -> void:
 	if _instance != null:
 		_instance._dependency_dag.clear()

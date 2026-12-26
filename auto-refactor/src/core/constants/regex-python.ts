@@ -116,10 +116,10 @@ export const PY_FOR_MULTI_VAR_PATTERN = /^for\s+([A-Za-z0-9_,\s]+)\s+in\b/;
 export const PYTHON_EMPTY_BODY_PATTERN = /^pass\s*$/;
 
 /** Matches Python if statement header line. */
-export const PYTHON_IF_HEADER_PATTERN = /^\s*if\s+[^:]+:\s*$/;
+export const PYTHON_IF_HEADER_PATTERN = /^(\s*)if\s+.*:\s*$/;
 
-/** Matches Python def or class declaration header. */
-export const PYTHON_DECL_HEADER_PATTERN = /^\s*(?:def|class)\s+[a-zA-Z_]\w*\b/;
+/** Matches Python function or class declaration header. */
+export const PYTHON_DECL_HEADER_PATTERN = /^\s*(?:def|class)\s+[A-Za-z0-9_]+/;
 
 // Creates a fresh global scanner for stripping parentheses.
 export function createParenStripScanner(): RegExp {

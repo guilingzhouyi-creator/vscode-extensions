@@ -63,10 +63,11 @@ pub struct PackIndex {
     oid_table_start: usize,
     offset_table_start: usize,
     large_offset_table_start: usize,
+    mphf_sidecar: Option<super::idx_mphf::PackIdxMphfSidecar>,
 }
 
 impl PackIndex {
-    /// Loads and validates an index file.
+    /// Loads and validates an index file, attaching any CRC-verified `.txmph` O(1) sidecar.
     ///
     /// # Errors
     ///
@@ -75,7 +76,11 @@ impl PackIndex {
     pub fn load(path: impl Into<PathBuf>) -> FractalResult<Self> {
         let path = path.into();
         let bytes = fs::read(&path)?;
-        Self::parse(path, bytes)
+        let mut parsed = Self::parse(path, bytes)?;
+        let idx_crc = fg_core::crc32c(&parsed.bytes);
+        parsed.mphf_sidecar =
+            super::idx_mphf::PackIdxMphfSidecar::load_for_idx(&parsed.path, idx_crc);
+        Ok(parsed)
     }
 
     /// Parses an index already held in memory.
@@ -104,11 +109,31 @@ impl PackIndex {
         }
         let fanout_start = V2_HEADER_LEN;
         let object_count = read_fanout_last(&bytes, fanout_start, &path)?;
-        let oid_table_start = fanout_start + FANOUT_BUCKETS * FANOUT_ENTRY_LEN;
-        let crc_table_start = oid_table_start + object_count * OID_LEN;
-        let offset_table_start = crc_table_start + object_count * CRC_ENTRY_LEN;
-        let large_offset_table_start = offset_table_start + object_count * OFFSET_ENTRY_LEN;
-        if large_offset_table_start + TRAILING_CHECKSUM_LEN > bytes.len() {
+        let overflow_err = || {
+            FractalError::CorruptStore(format!(
+                "pack index '{}' object count {object_count} overflows table layout",
+                path.display()
+            ))
+        };
+        let oid_table_start = fanout_start
+            .checked_add(FANOUT_BUCKETS * FANOUT_ENTRY_LEN)
+            .ok_or_else(overflow_err)?;
+        let crc_table_start = object_count
+            .checked_mul(OID_LEN)
+            .and_then(|span| oid_table_start.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let offset_table_start = object_count
+            .checked_mul(CRC_ENTRY_LEN)
+            .and_then(|span| crc_table_start.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let large_offset_table_start = object_count
+            .checked_mul(OFFSET_ENTRY_LEN)
+            .and_then(|span| offset_table_start.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let min_len = large_offset_table_start
+            .checked_add(TRAILING_CHECKSUM_LEN)
+            .ok_or_else(overflow_err)?;
+        if min_len > bytes.len() {
             return Err(FractalError::CorruptStore(format!(
                 "pack index '{}' declares {object_count} objects but is only {} bytes",
                 path.display(),
@@ -123,17 +148,31 @@ impl PackIndex {
             oid_table_start,
             offset_table_start,
             large_offset_table_start,
+            mphf_sidecar: None,
         })
     }
 
     /// Parses the version 1 layout: a bare fanout table followed by `(offset, oid)` pairs.
     fn parse_version_one(path: PathBuf, bytes: Vec<u8>) -> FractalResult<Self> {
         let object_count = read_fanout_last(&bytes, 0, &path)?;
+        let overflow_err = || {
+            FractalError::CorruptStore(format!(
+                "version 1 pack index '{}' object count {object_count} overflows table layout",
+                path.display()
+            ))
+        };
         // Each entry is a 4-byte offset before the 20-byte id.
-        let oid_table_start = FANOUT_BUCKETS * FANOUT_ENTRY_LEN + OFFSET_ENTRY_LEN;
+        let fanout_bytes = FANOUT_BUCKETS * FANOUT_ENTRY_LEN;
+        let oid_table_start = fanout_bytes + OFFSET_ENTRY_LEN;
         let entry_len = OFFSET_ENTRY_LEN + OID_LEN;
-        let end = FANOUT_BUCKETS * FANOUT_ENTRY_LEN + object_count * entry_len;
-        if end + TRAILING_CHECKSUM_LEN > bytes.len() {
+        let end = object_count
+            .checked_mul(entry_len)
+            .and_then(|span| fanout_bytes.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let min_len = end
+            .checked_add(TRAILING_CHECKSUM_LEN)
+            .ok_or_else(overflow_err)?;
+        if min_len > bytes.len() {
             return Err(FractalError::CorruptStore(format!(
                 "version 1 pack index '{}' declares {object_count} objects but is only {} bytes",
                 path.display(),
@@ -146,8 +185,9 @@ impl PackIndex {
             version: 1,
             object_count,
             oid_table_start,
-            offset_table_start: FANOUT_BUCKETS * FANOUT_ENTRY_LEN,
+            offset_table_start: fanout_bytes,
             large_offset_table_start: end,
+            mphf_sidecar: None,
         })
     }
 
@@ -169,6 +209,13 @@ impl PackIndex {
     /// Returns the byte offset of `oid` inside the pack, or `None` when the id is absent.
     pub fn lookup(&self, oid: &Oid) -> Option<u64> {
         let target = oid.as_bytes();
+        if target.len() == OID_LEN {
+            if let Some(ref sidecar) = self.mphf_sidecar {
+                return sidecar
+                    .lookup_oid_index(target, |idx| self.oid_slice_at(idx))
+                    .map(|found| self.offset_at(found));
+            }
+        }
         let fanout_start = if self.version == 1 { 0 } else { V2_HEADER_LEN };
         let (low, high) = fanout_range(&self.bytes, fanout_start, target[0]);
         let stride = if self.version == 1 {
@@ -179,6 +226,38 @@ impl PackIndex {
         let found =
             binary_search_oid_table(&self.bytes, self.oid_table_start, stride, low, high, target)?;
         Some(self.offset_at(found))
+    }
+
+    #[inline]
+    fn oid_slice_at(&self, index: usize) -> Option<&[u8]> {
+        let start = self.oid_start(index)?;
+        self.bytes.get(start..start + OID_LEN)
+    }
+
+    /// Reports whether an O(1) `.txmph` MPHF sidecar is active for this index.
+    #[inline]
+    #[must_use]
+    pub const fn has_mphf_sidecar(&self) -> bool {
+        self.mphf_sidecar.is_some()
+    }
+
+    /// Builds and atomically writes the companion `<pack>.txmph` sidecar for O(1) lookups.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] if 64-bit prefix keys collide, or propagates I/O errors.
+    pub fn build_and_save_mphf_sidecar(&mut self) -> FractalResult<PathBuf> {
+        let idx_crc = fg_core::crc32c(&self.bytes);
+        let sidecar = super::idx_mphf::PackIdxMphfSidecar::build_from_oids(
+            (idx_crc, self.object_count),
+            |i| self.oid_slice_at(i),
+        )
+        .ok_or_else(|| {
+            FractalError::ObjectCodec("failed to build collision-free .txmph MPHF".to_owned())
+        })?;
+        let out_path = sidecar.save_atomic(&self.path)?;
+        self.mphf_sidecar = Some(sidecar);
+        Ok(out_path)
     }
 
     /// Returns the object id stored at `index`.
@@ -195,40 +274,103 @@ impl PackIndex {
 
     /// Collects all object ids in the fanout bucket for `first_byte` whose hex string starts with `hex_prefix`.
     pub fn match_prefix(&self, first_byte: u8, hex_prefix: &str, out: &mut Vec<Oid>) {
+        let Some((prefix_bytes, full_len, odd_nibble)) = parse_hex_prefix(hex_prefix) else {
+            return;
+        };
         let fanout_start = if self.version == 1 { 0 } else { V2_HEADER_LEN };
         let (low, high) = fanout_range(&self.bytes, fanout_start, first_byte);
-        for index in low..high {
-            if let Some(oid) = self.oid_at(index) {
-                if oid.to_hex().starts_with(hex_prefix) {
-                    out.push(oid);
+        let start_index = self.lower_bound_prefix(low, high, &prefix_bytes[..full_len]);
+        for index in start_index..high {
+            let Some(start) = self.oid_start(index) else {
+                continue;
+            };
+            let Some(raw) = self.bytes.get(start..start + OID_LEN) else {
+                continue;
+            };
+            if raw[..full_len] > prefix_bytes[..full_len] {
+                break;
+            }
+            if raw[..full_len] != prefix_bytes[..full_len] {
+                continue;
+            }
+            if let Some(nibble) = odd_nibble {
+                let candidate_nibble = raw[full_len] >> 4;
+                if candidate_nibble > nibble {
+                    break;
+                }
+                if candidate_nibble != nibble {
+                    continue;
                 }
             }
+            let mut oid_raw = [0u8; OID_LEN];
+            oid_raw.copy_from_slice(raw);
+            out.push(Oid::from_bytes(oid_raw));
         }
+    }
+
+    /// Binary-searches `[low, high)` for the first entry whose leading bytes are `>= prefix`.
+    fn lower_bound_prefix(&self, mut left: usize, mut right: usize, prefix: &[u8]) -> usize {
+        if prefix.is_empty() {
+            return left;
+        }
+        while left < right {
+            let mid = left + (right - left) / 2;
+            let Some(start) = self.oid_start(mid) else {
+                break;
+            };
+            let Some(raw) = self.bytes.get(start..start + prefix.len()) else {
+                break;
+            };
+            if raw < prefix {
+                left = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        left
     }
 
     /// Returns the pack offset stored at `index`.
     pub fn offset_at(&self, index: usize) -> u64 {
         if self.version == 1 {
-            let base = self.offset_table_start + index * (OFFSET_ENTRY_LEN + OID_LEN);
+            let Some(base) = index
+                .checked_mul(OFFSET_ENTRY_LEN + OID_LEN)
+                .and_then(|span| self.offset_table_start.checked_add(span))
+            else {
+                return 0;
+            };
             return u64::from(read_be_u32(&self.bytes, base));
         }
-        let base = self.offset_table_start + index * OFFSET_ENTRY_LEN;
+        let Some(base) = index
+            .checked_mul(OFFSET_ENTRY_LEN)
+            .and_then(|span| self.offset_table_start.checked_add(span))
+        else {
+            return 0;
+        };
         let word = read_be_u32(&self.bytes, base);
         if word & LARGE_OFFSET_FLAG == 0 {
             return u64::from(word);
         }
         let slot = (word & !LARGE_OFFSET_FLAG) as usize;
-        let large_base = self.large_offset_table_start + slot * LARGE_OFFSET_ENTRY_LEN;
+        let Some(large_base) = slot
+            .checked_mul(LARGE_OFFSET_ENTRY_LEN)
+            .and_then(|span| self.large_offset_table_start.checked_add(span))
+        else {
+            return 0;
+        };
         read_be_u64(&self.bytes, large_base)
     }
 
     /// Byte offset of the object id stored at `index`, honouring the version 1 interleave.
     fn oid_start(&self, index: usize) -> Option<usize> {
         match self.version {
-            1 => Some(
-                self.offset_table_start + index * (OFFSET_ENTRY_LEN + OID_LEN) + OFFSET_ENTRY_LEN,
-            ),
-            _ => Some(self.oid_table_start + index * OID_LEN),
+            1 => index
+                .checked_mul(OFFSET_ENTRY_LEN + OID_LEN)
+                .and_then(|span| self.offset_table_start.checked_add(span))
+                .and_then(|base| base.checked_add(OFFSET_ENTRY_LEN)),
+            _ => index
+                .checked_mul(OID_LEN)
+                .and_then(|span| self.oid_table_start.checked_add(span)),
         }
     }
 
@@ -247,6 +389,37 @@ impl PackIndex {
             .collect();
         sorted_offsets.sort_unstable();
         fg_algorithms::EliasFano::from_slice(&sorted_offsets)
+    }
+}
+
+/// Parses an ASCII hex prefix (`0..=40` chars) into raw bytes plus an optional trailing high nibble.
+fn parse_hex_prefix(hex_prefix: &str) -> Option<([u8; OID_LEN], usize, Option<u8>)> {
+    let raw = hex_prefix.as_bytes();
+    if raw.len() > OID_LEN * 2 {
+        return None;
+    }
+    let mut prefix_bytes = [0u8; OID_LEN];
+    let full_len = raw.len() / 2;
+    for idx in 0..full_len {
+        let hi = hex_nibble(raw[idx * 2])?;
+        let lo = hex_nibble(raw[idx * 2 + 1])?;
+        prefix_bytes[idx] = (hi << 4) | lo;
+    }
+    let odd_nibble = if raw.len() % 2 == 1 {
+        Some(hex_nibble(raw[raw.len() - 1])?)
+    } else {
+        None
+    };
+    Some((prefix_bytes, full_len, odd_nibble))
+}
+
+#[inline]
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 

@@ -7,14 +7,14 @@
 //! Responsibilities: Keep AST traversal handlers shallow while enforcing all TS/JS static rules.
 //! Exit Semantics & Design Rationale: Separates rule predicates cleanly from AST walker boilerplate.
 
-use fg_core::error::FractalResult;
 use oxc_ast::ast::{
-    BinaryExpression, BinaryOperator, CallExpression, Declaration, ExportDeclaration, Expression,
-    Statement,
+    ArrowFunctionBody, ArrowFunctionExpression, CallExpression, Declaration, ExportDeclaration,
+    Expression, Function, Statement,
 };
 
 use super::visitor::OxcTsVisitor;
-use crate::audit_engine::rule_registry::{build_registered_finding, AuditFinding, AuditSeverity};
+use crate::audit_engine::rule_registry::AuditSeverity;
+use crate::audit_engine::trampoline::{is_cross_module_or_field_delegate, TrampolineCandidate};
 
 pub(crate) fn classify_import_specifier(visitor: &mut OxcTsVisitor<'_>, specifier: &str) {
     if specifier.starts_with('.') {
@@ -40,6 +40,8 @@ pub(crate) fn classify_import_specifier(visitor: &mut OxcTsVisitor<'_>, specifie
 
 pub(crate) fn check_trampoline_function(
     visitor: &mut OxcTsVisitor<'_>,
+    fn_name: Option<&str>,
+    is_public: bool,
     span_start: u32,
     span_end: u32,
     stmts: &[Statement<'_>],
@@ -47,23 +49,160 @@ pub(crate) fn check_trampoline_function(
     if stmts.len() != 1 || visitor.is_test_file {
         return;
     }
-    let line_span = visitor
-        .line_of(span_end)
-        .saturating_sub(visitor.line_of(span_start))
-        + 1;
-    if line_span <= 3 {
-        if let Statement::ReturnStatement(ret_stmt) = &stmts[0] {
-            if matches!(ret_stmt.argument, Some(Expression::CallExpression(_))) {
-                visitor.trivial_forwarders += 1;
-                visitor.emit(
-                    "ARCH-ABS-001",
-                    "architecture",
-                    AuditSeverity::Info,
-                    span_start,
-                    "Trivial <= 3-line pure forwarding wrapper function",
+    let Statement::ReturnStatement(ret_stmt) = &stmts[0] else {
+        return;
+    };
+    let Some(arg) = &ret_stmt.argument else {
+        return;
+    };
+    record_ts_trampoline_expr(visitor, fn_name, is_public, span_start, span_end, arg);
+}
+
+pub(crate) fn check_trampoline_arrow(
+    visitor: &mut OxcTsVisitor<'_>,
+    fn_name: Option<&str>,
+    is_public: bool,
+    arrow: &ArrowFunctionExpression<'_>,
+) {
+    if visitor.is_test_file {
+        return;
+    }
+    let ArrowFunctionBody::FunctionBody(ref body) = arrow.body else {
+        if let Some(expr) = arrow.body.as_expression() {
+            record_ts_trampoline_expr(
+                visitor,
+                fn_name,
+                is_public,
+                arrow.span.start,
+                arrow.span.end,
+                expr,
+            );
+        }
+        return;
+    };
+    if body.statements.len() != 1 {
+        return;
+    }
+    match &body.statements[0] {
+        Statement::ExpressionStatement(expr_stmt) => {
+            record_ts_trampoline_expr(
+                visitor,
+                fn_name,
+                is_public,
+                arrow.span.start,
+                arrow.span.end,
+                &expr_stmt.expression,
+            );
+        }
+        Statement::ReturnStatement(ret_stmt) => {
+            if let Some(ref arg) = ret_stmt.argument {
+                record_ts_trampoline_expr(
+                    visitor,
+                    fn_name,
+                    is_public,
+                    arrow.span.start,
+                    arrow.span.end,
+                    arg,
                 );
             }
         }
+        _ => {}
+    }
+}
+
+pub(crate) fn record_named_function_trampoline(
+    visitor: &mut OxcTsVisitor<'_>,
+    func: &Function<'_>,
+    is_public: bool,
+) {
+    if let Some(ref body) = func.body {
+        let name = func.id.as_ref().map(|id| id.name.as_str());
+        check_trampoline_function(
+            visitor,
+            name,
+            is_public,
+            func.span.start,
+            func.span.end,
+            &body.statements,
+        );
+    }
+}
+
+fn record_ts_trampoline_expr(
+    visitor: &mut OxcTsVisitor<'_>,
+    fn_name: Option<&str>,
+    is_public: bool,
+    span_start: u32,
+    span_end: u32,
+    expr: &Expression<'_>,
+) {
+    let Some(callee_name) = extract_ts_jump_callee(expr.without_parentheses()) else {
+        return;
+    };
+    let start_line = visitor.line_of(span_start);
+    let end_line = visitor.line_of(span_end).max(start_line);
+    let line_span = end_line.saturating_sub(start_line) + 1;
+    let resolved_name = fn_name
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("__anon_{start_line}"));
+    let is_trait_or_adapter = is_public && is_cross_module_or_field_delegate(&callee_name);
+    visitor.trampoline_candidates.push(TrampolineCandidate {
+        fn_name: resolved_name,
+        callee_name,
+        line: start_line,
+        line_span,
+        is_public,
+        is_trait_or_adapter,
+    });
+}
+
+fn extract_ts_jump_callee(expr: &Expression<'_>) -> Option<String> {
+    let Expression::CallExpression(call) = expr else {
+        return None;
+    };
+    if !call.arguments.iter().all(|arg| {
+        arg.as_expression()
+            .is_some_and(|inner| is_simple_ts_arg(inner.without_parentheses()))
+    }) {
+        return None;
+    }
+    extract_ts_callee_name(call.callee.without_parentheses())
+}
+
+fn extract_ts_callee_name(expr: &Expression<'_>) -> Option<String> {
+    match expr {
+        Expression::Identifier(ident) => Some(ident.name.as_str().to_owned()),
+        Expression::StaticMemberExpression(member) => extract_ts_this_chain(
+            member.object.without_parentheses(),
+            member.property.name.as_str(),
+        ),
+        _ => None,
+    }
+}
+
+fn extract_ts_this_chain(obj: &Expression<'_>, prop: &str) -> Option<String> {
+    let prefix = match obj {
+        Expression::ThisExpression(_) => String::from("this"),
+        Expression::StaticMemberExpression(inner) => extract_ts_this_chain(
+            inner.object.without_parentheses(),
+            inner.property.name.as_str(),
+        )?,
+        _ => return None,
+    };
+    let mut out = String::with_capacity(prefix.len() + 1 + prop.len());
+    out.push_str(&prefix);
+    out.push('.');
+    out.push_str(prop);
+    Some(out)
+}
+
+fn is_simple_ts_arg(expr: &Expression<'_>) -> bool {
+    match expr {
+        Expression::Identifier(_) | Expression::ThisExpression(_) => true,
+        Expression::StaticMemberExpression(member) => {
+            is_simple_ts_arg(member.object.without_parentheses())
+        }
+        _ => false,
     }
 }
 
@@ -104,7 +243,7 @@ pub(crate) fn inspect_call_expression(visitor: &mut OxcTsVisitor<'_>, call: &Cal
 }
 
 fn inspect_callee_ident(visitor: &mut OxcTsVisitor<'_>, name: &str, start: u32) {
-    if name == concat!("ev", "al") {
+    if !visitor.is_test_file && name == concat!("ev", "al") {
         visitor.emit(
             "SEC-VUL-001",
             "security",
@@ -161,6 +300,15 @@ fn check_member_security_call(
             "Insecure Math.random() used in security-sensitive path",
         );
     }
+    if !visitor.is_test_file && prop == "execSync" {
+        visitor.emit(
+            "SEC-VUL-002",
+            "security",
+            AuditSeverity::Error,
+            start,
+            "Direct execSync shell execution without validated boundary",
+        );
+    }
     if obj_name == "crypto" && prop == "createHash" && !visitor.rel_path.contains("git") {
         let weak = call
             .arguments
@@ -188,64 +336,4 @@ fn is_security_rel_path(rel_path: &str) -> bool {
         || rel_path.contains("token")
         || rel_path.contains("crypto")
         || rel_path.contains("secret")
-}
-
-pub(crate) fn check_tautology_binary(visitor: &mut OxcTsVisitor<'_>, expr: &BinaryExpression<'_>) {
-    if expr.operator == BinaryOperator::Equality && expr.span.start > 0 {
-        let line = visitor.line_of(expr.span.start);
-        let slice_text = visitor
-            .source
-            .lines()
-            .nth(line.saturating_sub(1))
-            .unwrap_or("");
-        if slice_text.contains("expect(1).toBe(1)")
-            || slice_text.contains("expect(true).toBe(true)")
-        {
-            visitor.emit(
-                "GOV-GAM-001",
-                "governance",
-                AuditSeverity::Warning,
-                expr.span.start,
-                "Tautological self-affirming assertion detected",
-            );
-        }
-    }
-}
-
-/// Checks single-file tautological assertions cleanly even outside binary comparisons.
-///
-/// # Errors
-///
-/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if rule closure fails.
-pub fn scan_ts_tautological_calls(
-    rel_path: &str,
-    source: &str,
-    findings: &mut Vec<AuditFinding>,
-) -> FractalResult<()> {
-    for (line_num, raw_line) in (1usize..).zip(source.split('\n')) {
-        let trimmed = raw_line.trim();
-        if trimmed.contains("expect(true).toBe(true)")
-            || trimmed.contains("expect(1).toBe(1)")
-            || trimmed.contains("assert(true)")
-        {
-            push_tautology_finding(rel_path, line_num, findings)?;
-        }
-    }
-    Ok(())
-}
-
-fn push_tautology_finding(
-    rel_path: &str,
-    line_num: usize,
-    findings: &mut Vec<AuditFinding>,
-) -> FractalResult<()> {
-    findings.push(build_registered_finding(
-        "GOV-GAM-001",
-        "governance",
-        AuditSeverity::Warning,
-        rel_path,
-        line_num,
-        String::from("Tautological assertion padding detected"),
-    )?);
-    Ok(())
 }

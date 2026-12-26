@@ -1,7 +1,7 @@
 # 02. 自定义分析器插件与语义模式扩展规范
 
 > **所属层级**：L4 规则引擎与内置分析器 (`docs/04-analyzers-and-rules/`)  
-> **对应代码真源**：`src/core/analyzer-registry.ts`、`src/core/load-analyzer.ts`、`src/core/ast/unified-ast-visitor.ts`、`src/core/types.ts`、`src/core/rules/types.ts`、`src/core/scoring/dimensionRuleTable.ts`
+> **对应代码真源**：`src/core/analyzer-registry.ts`、`src/core/load-analyzer.ts`、`src/core/ast/unified-ast-visitor.ts`、`src/core/types.ts`、`src/core/rules/types.ts`、`src/core/scoring/dimension-rule-table.ts`
 
 ---
 
@@ -184,7 +184,7 @@ export class DomainBoundaryListener implements AstNodeListener {
 - 所有分析结果与诊断状态必须封装于方法局部上下文或单文件生命周期的 `Listener` 中，防止并发扫描时的交叉数据污染。
 
 ### 5.3 防刷分与质量门禁约束（Scoring Tamper-Proofing）
-- **维度权重绑定**：插件产出的 `Issue` 必须在 `src/core/scoring/dimensionRuleTable.ts` 中映射至明确的质量维度（如 `architecture`、`security`、`maintainability` 等）；
+- **维度权重绑定**：插件产出的 `Issue` 必须在 `src/core/scoring/dimension-rule-table.ts` 中映射至明确的质量维度（如 `architecture`、`security`、`maintainability` 等）；
 - **门禁防刷分守卫**：未在维度表声明的规则将回退至 `techDebtRisk` 扣分，严禁利用自定义空壳规则恶意稀释技术债扣分比率，全仓由 `npm run validate-scoring-coverage` 门禁实施确定性闭环看守。
 
 ---

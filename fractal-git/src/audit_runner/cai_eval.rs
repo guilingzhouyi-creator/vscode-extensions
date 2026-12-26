@@ -6,10 +6,9 @@
 //! Responsibilities: Preserve deterministic SHA1/SM3 manifest hashing and zero-panic counts.
 //! Exit Semantics & Design Rationale: Keeps `eval.rs` short and focused on orchestration.
 
-use std::collections::BTreeSet;
-
 use fg_algorithms::scoring::CaiInputs;
 use fg_core::crypto::sm3_hash;
+use fg_core::{FastFxBuildHasher, FastFxMap};
 use fg_gate::audit_engine::{
     is_test_code_path, AuditFinding, AuditSeverity, SnapshotAuditBundle, SnapshotFileSlice,
 };
@@ -32,17 +31,16 @@ pub(super) fn compute_adrq_yield_pair(
 }
 
 pub(super) fn compute_pattern_penalty(findings: &[AuditFinding]) -> f64 {
-    findings
-        .iter()
-        .filter(|finding| finding.rule_id == "GOV-GAM-001" || finding.rule_id == "ARCH-ABS-001")
-        .map(|finding| {
-            if finding.rule_id == "GOV-GAM-001" {
-                20.0
-            } else {
-                5.0
-            }
-        })
-        .sum()
+    let mut total = 0.0_f64;
+    for finding in findings {
+        match finding.rule_id.as_str() {
+            "GOV-GAM-001" => total += 20.0,
+            "HYG-WRAP-002" => total += 25.0,
+            "HYG-WRAP-001" if finding.severity == AuditSeverity::Error => total += 15.0,
+            _ => {}
+        }
+    }
+    total
 }
 
 pub(super) fn build_cai_inputs(
@@ -55,13 +53,14 @@ pub(super) fn build_cai_inputs(
     let mut domain_eloc = 0usize;
     let mut crit_int = 0usize;
     let mut crit_ext = 0usize;
-    let mut unique_pkgs = BTreeSet::new();
+    let mut unique_pkgs: FastFxMap<&str, ()> =
+        FastFxMap::with_capacity_and_hasher(16, FastFxBuildHasher::default());
 
     for outcome in &bundle.file_outcomes {
         internal_calls += outcome.internal_imports.len();
         external_calls += outcome.external_packages.len();
         for pkg in &outcome.external_packages {
-            unique_pkgs.insert(pkg.as_str());
+            unique_pkgs.insert(pkg.as_str(), ());
         }
         let lower = outcome.file.as_str();
         if !is_test_code_path(lower) {
@@ -98,9 +97,14 @@ pub(super) fn build_cai_inputs(
 
 pub(super) fn compute_manifest_sm3_hex(slices: &[SnapshotFileSlice<'_>]) -> String {
     let mut entries: Vec<(&str, String)> = Vec::with_capacity(slices.len());
+    let mut header = String::with_capacity(24);
     for slice in slices {
+        use std::fmt::Write as _;
+
         let mut sha = Sha1::new();
-        sha.update(format!("blob {}\0", slice.content.len()).as_bytes());
+        header.clear();
+        let _ = write!(header, "blob {}\0", slice.content.len());
+        sha.update(header.as_bytes());
         sha.update(slice.content);
         entries.push((slice.rel_path, hex_codec::encode(sha.finalize())));
     }

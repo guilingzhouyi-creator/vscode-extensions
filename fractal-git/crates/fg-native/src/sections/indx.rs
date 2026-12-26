@@ -47,13 +47,13 @@ pub const FLAG_INTENT_TO_ADD: u8 = 1 << 2;
 const KNOWN_FLAGS: u8 = FLAG_ASSUME_VALID | FLAG_SKIP_WORKTREE | FLAG_INTENT_TO_ADD;
 
 /// Byte width of the stat cache carried by every record.
-const STAT_LEN: usize = 56;
+pub(super) const STAT_LEN: usize = 56;
 
 /// Byte width of the fixed tail that follows the variable-length path in each record.
 ///
 /// `mode` (4) + `oid` (20) + `stage` (1) + `flags` (1) + stat cache. Derived from the member widths
 /// rather than restated, so the capacity hint cannot drift away from the encoder.
-const RECORD_TAIL_LEN: usize = 4 + 20 + 1 + 1 + STAT_LEN;
+pub(super) const RECORD_TAIL_LEN: usize = 4 + 20 + 1 + 1 + STAT_LEN;
 
 /// Cached filesystem metadata used to decide whether a worktree file is still clean.
 ///
@@ -162,6 +162,51 @@ impl IndxSection {
         &self.entries
     }
 
+    /// Builds an index from an unordered entry batch in `O(N log N)` (or `O(N)` when already
+    /// strictly ascending), validating paths and flags and retaining the last duplicate per key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeError::CountExceeded`] when input exceeds [`MAX_RECORD_COUNT`], and
+    /// propagates [`NativeError::InvalidPath`] or [`NativeError::UnknownDiscriminant`].
+    pub fn from_entries(mut entries: Vec<IndexEntry>) -> NativeResult<Self> {
+        if entries.len() > MAX_RECORD_COUNT {
+            return Err(NativeError::CountExceeded {
+                field: "index",
+                declared: entries.len(),
+                ceiling: MAX_RECORD_COUNT,
+            });
+        }
+        for entry in &entries {
+            validate_path(entry.path.as_str(), entry.mode)?;
+            validate_flags(entry.flags)?;
+        }
+        let mut sorted_unique = true;
+        for pair in entries.windows(2) {
+            if pair[0].sort_key() >= pair[1].sort_key() {
+                sorted_unique = false;
+                break;
+            }
+        }
+        if !sorted_unique {
+            entries.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
+            let len = entries.len();
+            let mut write_idx = 0usize;
+            for read_idx in 0..len {
+                let keep = read_idx + 1 == len
+                    || entries[read_idx].sort_key() != entries[read_idx + 1].sort_key();
+                if keep {
+                    if write_idx != read_idx {
+                        entries.swap(write_idx, read_idx);
+                    }
+                    write_idx += 1;
+                }
+            }
+            entries.truncate(write_idx);
+        }
+        Ok(Self { entries })
+    }
+
     /// Inserts or replaces an entry, preserving ascending order.
     ///
     /// # Errors
@@ -209,6 +254,11 @@ impl IndxSection {
         self.get(path, IndexStage::Normal)
     }
 
+    /// Consumes the section and returns owned entries without cloning paths.
+    pub fn into_entries(self) -> Vec<IndexEntry> {
+        self.entries
+    }
+
     /// Reports whether any conflict stage exists for a path.
     pub fn has_conflict(&self, path: &str) -> bool {
         // Entries are kept sorted by `(path, stage)`, so the three conflict stages for one path
@@ -244,9 +294,15 @@ impl IndxSection {
             });
         }
 
+        let entry_count =
+            u32::try_from(self.entries.len()).map_err(|_| NativeError::CountExceeded {
+                field: "index",
+                declared: self.entries.len(),
+                ceiling: MAX_RECORD_COUNT,
+            })?;
         let mut writer =
             FieldWriter::with_capacity(4 + self.entries.len() * (RECORD_TAIL_LEN + 32));
-        writer.write_u32(self.entries.len() as u32);
+        writer.write_u32(entry_count);
 
         for entry in &self.entries {
             validate_path(entry.path.as_str(), entry.mode)?;
@@ -254,7 +310,7 @@ impl IndxSection {
 
             writer.write_string("entry_path", entry.path.as_str())?;
             writer.write_u32(entry.mode.to_u32());
-            writer.write_oid(&entry.oid);
+            writer.write_oid(&entry.oid)?;
             writer.write_u8(entry.stage.to_u8());
             writer.write_u8(entry.flags);
             write_stat(&mut writer, &entry.stat);
@@ -284,7 +340,7 @@ impl IndxSection {
             });
         }
 
-        let mut entries: Vec<IndexEntry> = Vec::with_capacity(declared.min(1024));
+        let mut entries: Vec<IndexEntry> = Vec::with_capacity(declared.min(65_536));
 
         for position in 0..declared {
             let path = reader.read_string("entry_path")?;
@@ -327,7 +383,7 @@ impl IndxSection {
 /// # Errors
 ///
 /// Returns [`NativeError::UnknownFileMode`] for any word outside the five defined modes.
-fn decode_mode(mode: u32) -> NativeResult<FileMode> {
+pub(super) fn decode_mode(mode: u32) -> NativeResult<FileMode> {
     FileMode::from_u32(mode).map_err(|_| NativeError::UnknownFileMode { mode })
 }
 
@@ -336,7 +392,7 @@ fn decode_mode(mode: u32) -> NativeResult<FileMode> {
 /// # Errors
 ///
 /// Returns [`NativeError::UnknownIndexStage`] for any byte above three.
-fn decode_stage(stage: u8) -> NativeResult<IndexStage> {
+pub(super) fn decode_stage(stage: u8) -> NativeResult<IndexStage> {
     IndexStage::from_u8(stage).map_err(|_| NativeError::UnknownIndexStage { stage })
 }
 
@@ -358,7 +414,7 @@ fn write_stat(writer: &mut FieldWriter, stat: &StatCache) {
 /// # Errors
 ///
 /// Returns [`NativeError::FieldOverrun`] when fewer than [`STAT_LEN`] bytes remain.
-fn read_stat(reader: &mut FieldReader<'_>) -> NativeResult<StatCache> {
+pub(super) fn read_stat(reader: &mut FieldReader<'_>) -> NativeResult<StatCache> {
     Ok(StatCache {
         mtime_secs: reader.read_i64("stat_mtime_secs")?,
         mtime_nanos: reader.read_u32("stat_mtime_nanos")?,
@@ -377,7 +433,7 @@ fn read_stat(reader: &mut FieldReader<'_>) -> NativeResult<StatCache> {
 /// # Errors
 ///
 /// Returns [`NativeError::UnknownDiscriminant`] naming `entry_flags` for any undefined bit.
-fn validate_flags(flags: u8) -> NativeResult<()> {
+pub(super) fn validate_flags(flags: u8) -> NativeResult<()> {
     if flags & !KNOWN_FLAGS == 0 {
         Ok(())
     } else {
@@ -400,7 +456,7 @@ fn validate_flags(flags: u8) -> NativeResult<()> {
 /// Returns [`NativeError::InvalidPath`] for an empty path, an absolute path, a Windows drive or
 /// backslash separator, an empty or dot component, or a trailing slash that disagrees with the
 /// entry kind.
-fn validate_path(path: &str, mode: FileMode) -> NativeResult<()> {
+pub(super) fn validate_path(path: &str, mode: FileMode) -> NativeResult<()> {
     if path.is_empty() {
         return Err(NativeError::InvalidPath {
             reason: "path is empty",
@@ -693,7 +749,7 @@ mod tests {
         writer.write_u32(1);
         writer.write_string("entry_path", "a.txt").expect("write");
         writer.write_u32(0o100_600);
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(0);
         writer.write_u8(0);
         writer.extend_zeros(super::STAT_LEN);
@@ -709,7 +765,7 @@ mod tests {
         writer.write_u32(1);
         writer.write_string("entry_path", "a.txt").expect("write");
         writer.write_u32(FileMode::RegularFile.to_u32());
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(7);
         writer.write_u8(0);
         writer.extend_zeros(super::STAT_LEN);
@@ -726,7 +782,7 @@ mod tests {
         for path in ["z.txt", "a.txt"] {
             writer.write_string("entry_path", path).expect("write");
             writer.write_u32(FileMode::RegularFile.to_u32());
-            writer.write_oid(&oid_from(0x01));
+            writer.write_oid(&oid_from(0x01)).expect("write oid");
             writer.write_u8(0);
             writer.write_u8(0);
             writer.extend_zeros(super::STAT_LEN);
@@ -747,7 +803,7 @@ mod tests {
         for _ in 0..2 {
             writer.write_string("entry_path", "a.txt").expect("write");
             writer.write_u32(FileMode::RegularFile.to_u32());
-            writer.write_oid(&oid_from(0x01));
+            writer.write_oid(&oid_from(0x01)).expect("write oid");
             writer.write_u8(0);
             writer.write_u8(0);
             writer.extend_zeros(super::STAT_LEN);
@@ -784,12 +840,46 @@ mod tests {
     }
 
     #[test]
+    fn from_entries_sorts_deduplicates_and_validates() {
+        let first_a = entry("a.txt", 0x01);
+        let mut last_a = entry("a.txt", 0x02);
+        last_a.flags = FLAG_SKIP_WORKTREE;
+        let b = entry("b.txt", 0x03);
+        let c = entry("c.txt", 0x04);
+
+        let built = IndxSection::from_entries(vec![c.clone(), first_a, b.clone(), last_a.clone()])
+            .expect("from_entries must succeed");
+        let mut expected = IndxSection::new();
+        expected.upsert(entry("a.txt", 0x01)).expect("upsert 1");
+        expected.upsert(c.clone()).expect("upsert 2");
+        expected.upsert(b.clone()).expect("upsert 3");
+        expected.upsert(last_a.clone()).expect("upsert 4");
+        assert_eq!(built, expected);
+
+        let fast_sorted = IndxSection::from_entries(vec![last_a, b, c]).expect("sorted fast path");
+        assert_eq!(fast_sorted, expected);
+        let encoded = fast_sorted.encode().expect("encode");
+        assert_eq!(IndxSection::decode(&encoded).expect("decode"), expected);
+
+        let invalid_path = IndxSection::from_entries(vec![entry("../escape", 0x05)]);
+        assert!(matches!(invalid_path, Err(NativeError::InvalidPath { .. })));
+
+        let mut bad_flag = entry("d.txt", 0x06);
+        bad_flag.flags = 0x80;
+        let invalid_flag = IndxSection::from_entries(vec![bad_flag]);
+        assert!(matches!(
+            invalid_flag,
+            Err(NativeError::UnknownDiscriminant { .. })
+        ));
+    }
+
+    #[test]
     fn rejects_truncated_stat_cache() {
         let mut writer = FieldWriter::new();
         writer.write_u32(1);
         writer.write_string("entry_path", "a.txt").expect("write");
         writer.write_u32(FileMode::RegularFile.to_u32());
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(0);
         writer.write_u8(0);
         writer.extend_zeros(super::STAT_LEN - 4);

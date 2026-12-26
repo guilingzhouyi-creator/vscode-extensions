@@ -18,24 +18,26 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
-
-use fg_core::models::Oid;
 use fg_native::sections::head::HeadState as NativeHeadState;
-use fg_native::RepoDocument;
+use fg_native::sections::indx::IndxSection;
+use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::validate_ref_name;
 use fractal_git::DiskRefStore;
+use std::collections::BTreeMap;
 
 use super::checkout::{
-    check_switch_conflicts, execute_checkout_or_switch, remove_stale_files, update_dirc_index,
-    CheckoutOptions,
+    check_switch_conflicts, execute_checkout_or_switch, remove_stale_files, CheckoutOptions,
 };
 use super::common::{fail_fatal, fail_io, fail_usage, reject, CliContext};
+use super::container_transaction::run_container_txn;
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
+use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::flatten_commit_tree;
+use super::workflow_state::{
+    mutate_wkfl_section, prev_head_from_disk, prev_head_from_native, read_prev_head,
+};
 
 /// Dispatches the `switch` command (`taxis switch` / `taxis sw`).
 pub fn handle_switch(ctx: &CliContext) {
@@ -46,15 +48,11 @@ pub fn handle_switch(ctx: &CliContext) {
     execute_checkout_or_switch(ctx, opts);
 }
 
-/// Resolves `-` / `@{-1}` via `.git/PREV_HEAD`, failing cleanly when no previous branch exists.
+/// Resolves `-` / `@{-1}` via TAXC `WKFL.prev_head` or `PREV_HEAD`, failing cleanly when absent.
 pub(crate) fn resolve_previous_head_target(view: &RepoView, opts: &mut CheckoutOptions) {
-    let prev_path = view.git_dir().join("PREV_HEAD");
-    if let Ok(prev_str) = fs::read_to_string(&prev_path) {
-        let trimmed = prev_str.trim();
-        if !trimmed.is_empty() {
-            opts.target = trimmed.to_string();
-            return;
-        }
+    if let Some(prev) = read_prev_head(view.git_dir()) {
+        opts.target = prev;
+        return;
     }
     if opts.is_switch {
         fail_fatal("invalid reference: @{-1}");
@@ -81,7 +79,11 @@ pub(crate) fn validate_branch_fork(
     let bypass_ctx = if opts.bypass_branch_guard {
         Some(fg_gate::BranchBypassContext {
             reason: opts.bypass_reason.clone().unwrap_or_default(),
-            human_authorized: fg_gate::authority::resolve_authority_secret(view.git_dir()).is_ok(),
+            human_authorized: fg_gate::authority::verify_human_authority(
+                view.git_dir(),
+                opts.auth_token.as_deref(),
+            )
+            .is_ok(),
         })
     } else {
         None
@@ -108,7 +110,9 @@ pub(crate) fn validate_branch_fork(
     }
 
     if opts.force_create {
-        let human_auth = fg_gate::authority::resolve_authority_secret(view.git_dir()).is_ok();
+        let human_auth =
+            fg_gate::authority::verify_human_authority(view.git_dir(), opts.auth_token.as_deref())
+                .is_ok();
         if let Err(reset_err) =
             fg_gate::BranchGuard::check_force_branch_reset(&floor, new_branch, human_auth)
         {
@@ -146,6 +150,10 @@ pub(crate) fn execute_orphan_branch(view: &RepoView, opts: &CheckoutOptions, bra
         );
     }
 
+    super::workflow_state::assert_native_container_or_reject(
+        view.git_dir(),
+        if opts.is_switch { "switch" } else { "checkout" },
+    );
     if opts.is_switch {
         let head_oid_opt = view
             .head_commit()
@@ -159,54 +167,44 @@ pub(crate) fn execute_orphan_branch(view: &RepoView, opts: &CheckoutOptions, bra
         let empty = BTreeMap::new();
         let _ = check_switch_conflicts(view, &current_files, &empty, opts.force);
         remove_stale_files(view.work_root(), &current_files, &empty);
-        update_dirc_index(view.git_dir(), &[]);
     }
 
-    let ref_store = DiskRefStore::new(view.git_dir());
-    record_prev_head(view.git_dir(), &ref_store, Some(branch), None);
     let sym_target = format!("refs/heads/{branch}");
-    if let Err(err) = ref_store.update_head_symbolic(&sym_target) {
-        fail_io("update symbolic HEAD for orphan branch", err);
-    }
-    let container_path = fg_native::container_path(view.git_dir());
-    if container_path.is_file() {
-        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            doc.head = NativeHeadState::Symbolic { target: sym_target };
-            let _ = doc.save_atomic(&container_path);
+    let clear_index = opts.is_switch;
+    if is_linked_worktree(view.git_dir()) {
+        let ref_store = DiskRefStore::new(view.git_dir());
+        if let Ok(head) = ref_store.head() {
+            if let Some(prev) = prev_head_from_disk(&head, Some(branch), None) {
+                if let Err(err) = mutate_wkfl_section(view.git_dir(), |wkfl| {
+                    wkfl.prev_head = Some(prev);
+                    true
+                }) {
+                    fail_io("update linked workflow prev_head for orphan branch", err);
+                }
+            }
         }
+        if let Err(err) = ref_store.update_head_symbolic(&sym_target) {
+            fail_io("update linked symbolic HEAD for orphan branch", err);
+        }
+        if clear_index {
+            if let Err(err) = StagingIndex::save_atomic(view.git_dir(), &[]) {
+                fail_io("clear linked staging index for orphan branch", err);
+            }
+        }
+    } else if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        if let Some(prev) = prev_head_from_native(txn.head()?, Some(branch), None) {
+            txn.wkfl_mut()?.prev_head = Some(prev);
+        }
+        *txn.head_mut()? = NativeHeadState::Symbolic { target: sym_target };
+        if clear_index {
+            *txn.indx_mut()? = IndxSection::new();
+        }
+        Ok(MutationOutcome::Commit(Ok(())))
+    }) {
+        fail_io("update container for orphan branch", err);
     }
     if !opts.quiet {
         eprintln!("Switched to a new branch '{branch}'");
-    }
-}
-
-/// Records the active branch or OID into `PREV_HEAD` when switching to a different branch or commit.
-pub(crate) fn record_prev_head(
-    git_dir: &Path,
-    ref_store: &DiskRefStore,
-    next_branch: Option<&str>,
-    next_oid: Option<Oid>,
-) {
-    if let Ok(head_state) = ref_store.head() {
-        let (prev_name, is_same_target) = match head_state {
-            fg_topology::refs::HeadState::Symbolic { name, .. } => {
-                let short = name
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(&name)
-                    .to_string();
-                let next_short = next_branch.map(|b| b.strip_prefix("refs/heads/").unwrap_or(b));
-                let same = next_short == Some(short.as_str());
-                (short, same)
-            }
-            fg_topology::refs::HeadState::Detached(oid) => {
-                let same = next_branch.is_none() && next_oid == Some(oid);
-                (oid.to_hex(), same)
-            }
-            fg_topology::refs::HeadState::Absent => (String::new(), true),
-        };
-        if !prev_name.is_empty() && !is_same_target {
-            let _ = fs::write(git_dir.join("PREV_HEAD"), format!("{prev_name}\n"));
-        }
     }
 }
 
@@ -227,6 +225,7 @@ pub(crate) fn parse_switch_options(args: &[String]) -> CheckoutOptions {
     let mut facade_type: Option<String> = None;
     let mut bypass_branch_guard = false;
     let mut bypass_reason: Option<String> = None;
+    let mut auth_token: Option<String> = None;
     let mut force_create = false;
     let mut detach = false;
     let mut force = false;
@@ -282,6 +281,13 @@ pub(crate) fn parse_switch_options(args: &[String]) -> CheckoutOptions {
             }
             "--bypass-reason" | "--reason" => {
                 bypass_reason = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+            }
+            "--token" => {
+                auth_token = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+            }
+            _ if arg.starts_with("--token=") => {
+                auth_token = Some(arg["--token=".len()..].to_owned());
+                cursor += 1;
             }
             "-c" | "--create" => {
                 new_branch = Some(take_flag_value(args, &mut cursor, arg));
@@ -340,6 +346,7 @@ pub(crate) fn parse_switch_options(args: &[String]) -> CheckoutOptions {
         facade_type,
         bypass_branch_guard,
         bypass_reason,
+        auth_token,
     }
 }
 

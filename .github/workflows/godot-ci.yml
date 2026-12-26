@@ -83,7 +83,38 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Setup Node.js（供 auto-refactor 静态分析门禁使用）
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: auto-refactor/package-lock.json
+
+      - name: Setup Rust toolchain（编译 auto-refactor 原生加速核心）
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build（auto-refactor）
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: auto-refactor/crates
+
+      - name: 构建 auto-refactor（CLI 与原生 addon）
+        working-directory: .
+        run: |
+          set -euo pipefail
+          npm ci --prefix auto-refactor --legacy-peer-deps --no-audit --no-fund
+          bash auto-refactor/scripts/sh/build-native.sh
+          npm --prefix auto-refactor run build
+
       # 不重试：脚本编译失败是确定性的，重跑一次不会变绿
+      - name: 缓存 Godot 资源导入缓存（.godot/imported）
+        uses: actions/cache@v4
+        with:
+          path: WebGames/.godot/imported
+          key: godot-imported-${{ env.GODOT_VERSION }}-${{ hashFiles('WebGames/project.godot', 'WebGames/**/*.import', 'WebGames/**/*.png', 'WebGames/**/*.svg', 'WebGames/**/*.wav', 'WebGames/**/*.ogg', 'WebGames/**/*.tscn', 'WebGames/**/*.tres') }}
+          restore-keys: |
+            godot-imported-${{ env.GODOT_VERSION }}-
+
       - name: 导入工程（生成 .godot 类缓存，失败即中断）
         run: godot --headless --import
 

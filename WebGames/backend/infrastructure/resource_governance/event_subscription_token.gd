@@ -1,13 +1,14 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · Resource Governance)
 # 文件路径: res://backend/infrastructure/resource_governance/event_subscription_token.gd
-# 架构定位: Memory Governor / Bounded Cache
-# 依赖与触发: 上游: GameBootstrap, ViewRouter, 资源消费方 | 下游: BoundedResourceCache, CachePolicySpec | 配置: config/infrastructure/resource.json | 信号: 缓存淘汰 / 内存预警事件
-# 职责说明: 资源域事件订阅治理令牌：绑定订阅者上下文与资源生命周期，确保在宿主销毁时自动反注册，消除跨域弱引用悬挂。
+# 架构定位: Signal Subscription Lifecycle Token
+# 依赖与触发: 上游: ScopedEventSubscriber | 下游: Godot Signal | 配置: 无 | 信号: 无
+# 职责说明: 资源域事件订阅治理令牌：绑定信号源与目标回调，确保销毁时幂等断连，
+#           避免跨域悬挂信号回调。
 # 退出语义与设计依据: 有界资源与内存生命周期治理标准
 # ==============================================================================
 
-## EventSubscriptionToken：Memory Governor / Bounded Cache
+## EventSubscriptionToken：信号订阅生命周期托管令牌
 class_name EventSubscriptionToken extends RefCounted
 
 var source_signal: Signal

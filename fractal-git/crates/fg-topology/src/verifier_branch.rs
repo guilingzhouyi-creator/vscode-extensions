@@ -45,6 +45,13 @@ impl TopologyVerifier {
     ///
     /// Returns [`FractalError::TopologyBreach`] when rebasing onto an unrelated ancestor.
     pub fn assert_legal_rebase(source: &FractalRef, upstream: &FractalRef) -> FractalResult<()> {
+        if source.is_ephemeral_checkpoint() || upstream.is_ephemeral_checkpoint() {
+            return Err(FractalError::TopologyBreach {
+                source_ref: source.to_git_ref(),
+                target_ref: upstream.to_git_ref(),
+                reason: "Ephemeral checkpoint refs cannot be directly rebased; use 'taxis checkpoint promote' so Ring 0 gates run".into(),
+            });
+        }
         if let Some(ref expected_parent) = source.parent() {
             if expected_parent == upstream || source == upstream {
                 return Ok(());
@@ -94,10 +101,10 @@ impl TopologyVerifier {
                     "deleting Tier 2 cell main 'cell/{cell_id}/main' requires verified human authority credentials"
                 ),
             }),
-            other if other.is_telemetry() => Err(FractalError::TopologyBreach {
+            other if other.is_telemetry() || other.is_audit_tree() => Err(FractalError::TopologyBreach {
                 source_ref: other.to_git_ref(),
                 target_ref: "delete".to_owned(),
-                reason: "telemetry reference is append-only and cannot be deleted".to_owned(),
+                reason: "telemetry/audit reference is append-only and cannot be deleted".to_owned(),
             }),
             _ => Ok(()),
         }

@@ -34,25 +34,17 @@
     "coding-craft",
     "complexity-budget",
     "facade-discipline",
-    "defensive-security-and-taint-safety",
-    "debugging-and-error-recovery",
-    "constraint-driven-development",
-    "tiered-cache-and-wal-persistence"
+    "gate-governance",
+    "constraint-driven-development"
   ],
   "rigidAxioms": [
-    "10-subsystem unidirectional hierarchy: fg-core/object/index/algorithms/pools/storage/native/topology/transport/gate; zero circular deps.",
-    "Rust rule closure: Zero raw unwrap/expect/panic!/unreachable!; all errors propagate via thiserror (FGT-*, RSM-*).",
-    "Type-state architecture: Sealed traits, compile-time type-state machines, #[repr(transparent)] newtypes, #[must_use].",
-    "Zero transient heap allocation: Ban &String/&Vec<T> params (RSM-STR-001); epoch pool reuse; ban gratuitous .clone() (RSM-CLONE-001).",
-    "Guard clauses & flat control flow: Use let-else (RSM-ELSE-001) for CC <= 15 and Depth <= 4; TryFrom for casts (RSM-CAST-001).",
-    "Lock-free concurrency: CAS epoch lock-free primitives for indexing/staging; zero Mutex/RwLock on hot paths (FGT-LCK-001 / FGT-CAS-001).",
-    "Strict unsafe audit: Every unsafe block requires adjacent // SAFETY: proof; unsafe surface strictly non-increasing (FGT-SAF-001).",
-    "Kernel-facade parity: Rust kernel & TS facade 100% byte equivalent (FGT-ALG-001); constants in fg-core::constants; zero Clippy warnings."
+    "Unidirectional 10-crate DAG, Type-State invariants, thiserror typed errors, zero panic!/unwrap (FGT-*, RSM-*).",
+    "Zero loop alloc (RSM-STR-001 / RSM-CLONE-001), lock-free CAS hot paths (FGT-LCK-001 / FGT-CAS-001), let-else CC <= 15 (RSM-ELSE-001 / RSM-CAST-001).",
+    "Non-increasing unsafe surface with // SAFETY: proofs (FGT-SAF-001) and 100% binary Git parity (FGT-ALG-001)."
   ],
   "localVerification": [
     "node .agents/skills/rust-engineering/scripts/validate-rust-conformance.js",
-    "node fractal-git/scripts/common/check-zero-alloc-boundary.js",
-    "node fractal-git/scripts/common/validate-crate-topology.js",
+    "cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --project-root fractal-git",
     "pwsh -File fractal-git/scripts/ps1/gate-rust.ps1",
     "pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1",
     "cargo test --workspace --manifest-path fractal-git/Cargo.toml"

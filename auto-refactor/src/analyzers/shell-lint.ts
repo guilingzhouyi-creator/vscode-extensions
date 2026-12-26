@@ -254,7 +254,7 @@ export class ShellLintAnalyzer implements Analyzer {
             this.checkArraySyntax(trimmed, i, emit);
             this.checkEchoPortability(trimmed, i, emit);
             checkUnquotedVariables(line, maskedTrimmed, i, emit);
-            checkShellDynamicSecurity(trimmed, i, emit);
+            checkShellDynamicSecurity(trimmed, i, emit, maskedTrimmed);
             checkShellSafety(lineCtx, hasTtyGuard, emit);
             checkShellStrictExitCapture(trimmed, i, hasE, emit);
 
@@ -561,6 +561,11 @@ export class ShellLintAnalyzer implements Analyzer {
 
         for (const match of aliasMatches) {
             const alias = match[1].toLowerCase();
+            // Skip PowerShell hashtable keys or property assignments (`key = value`).
+            const afterAliasIdx = (match.index ?? 0) + match[0].length;
+            if (/^\s*=/.test(maskedTrimmed.slice(afterAliasIdx))) {
+                continue;
+            }
             // In PowerShell, `foreach ($var in $col)` is a language statement keyword,
             // not a pipeline alias for `ForEach-Object`.
             const isForeachStatement =

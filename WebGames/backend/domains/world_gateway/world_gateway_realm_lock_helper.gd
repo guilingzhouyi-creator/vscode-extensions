@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_realm_lock_helper.gd
 # 架构定位: Domain Support Helper / Realm MOD Authority & World Lock Sync
-# 依赖与触发: 上游: WorldGatewayFSM | 下游: WorldGatewayModHelper, WorldModAffinityManager, Tier3ContentOverrideLoader, AntiBridgeGuard | 配置: config/domains/world_gateway.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayFSM | 下游: WorldGatewayModHelper, WorldModAffinityManager,
+# Tier3ContentOverrideLoader, AntiBridgeGuard | 配置: config/domains/world_gateway.json | 信号: 无
 # 职责说明: 负责联机界域授权清单挂载、非官方第三方模组清洗卸载以及单机世界存档 MOD 锁的一致性核验。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -35,6 +36,7 @@ static func mount_authorized_realm_packages(
     WorldSessionRuntimeService.set_active_mod_context(gateway_fsm.active_mods, gateway_fsm.adapted_mod_manifest)
 
 
+## 从授权候选包字典构建精简的已验证 MOD 描述符列表
 static func _build_verified_descriptors(authorized_candidates: Array) -> Array:
     var verified_active_descriptors: Array = []
     for candidate_pkg in authorized_candidates:
@@ -119,6 +121,7 @@ static func ensure_single_player_world_mods_ready(
     return {"success": true}
 
 
+## 核验世界锁定的 MOD 列表并按需卸载重挂以保持与锁一致
 static func _reconcile_locked_world_mods(
     gateway_fsm: Variant,
     affinity_manager: WorldModAffinityManager,
@@ -151,6 +154,7 @@ static func _reconcile_locked_world_mods(
     return {"success": true}
 
 
+## 判断状态机当前已挂载 MOD 与适应清单是否与世界锁完全一致
 static func _is_mounted_state_matching_lock(
     gateway_fsm: Variant,
     locked_packs: Array,
@@ -192,6 +196,7 @@ static func _is_mounted_state_matching_lock(
     return true
 
 
+## 校验条目数组中的包 ID 集合是否与期望键集完全吻合
 static func _id_array_matches_keys(entries: Array, expected_keys: Dictionary) -> bool:
     var seen_keys: Dictionary = {}
     for entry_variant in entries:
@@ -202,6 +207,7 @@ static func _id_array_matches_keys(entries: Array, expected_keys: Dictionary) ->
     return seen_keys.size() == expected_keys.size()
 
 
+## 按 pack_id 建立本地已安装包的 SHA-256 摘要索引
 static func _index_installed_digests(installed_packs: Array) -> Dictionary:
     var digest_map: Dictionary = {}
     for installed_entry in installed_packs:
@@ -211,6 +217,7 @@ static func _index_installed_digests(installed_packs: Array) -> Dictionary:
     return digest_map
 
 
+## 从字典或对象形态的 MOD 条目安全提取小写 SHA-256 摘要
 static func _extract_pack_digest(pack_entry: Variant) -> String:
     if pack_entry is Dictionary:
         return String((pack_entry as Dictionary).get("content_sha256", "")).strip_edges().to_lower()
@@ -219,6 +226,7 @@ static func _extract_pack_digest(pack_entry: Variant) -> String:
     return ""
 
 
+## 按锁定 pack_id 列表从已安装包集合提取对应元数据记录
 static func _collect_installed_records_for_ids(locked_ids: Array, installed_packs: Array) -> Array:
     var installed_map: Dictionary = {}
     for installed_entry in installed_packs:
@@ -233,6 +241,7 @@ static func _collect_installed_records_for_ids(locked_ids: Array, installed_pack
     return collected_records
 
 
+## 从锁定包 ID 列表过滤掉已缺失包，得到可安全降级重挂列表
 static func _filter_remount_ids(locked_ids: Array, missing_packs: Array) -> Array:
     var missing_set: Dictionary = {}
     for missing_entry in missing_packs:
@@ -245,6 +254,7 @@ static func _filter_remount_ids(locked_ids: Array, missing_packs: Array) -> Arra
     return remount_ids
 
 
+## 构建缺少基础内容 MOD 的统一失败响应字典
 static func _build_no_base_mod_failure(effective_world_id: String) -> Dictionary:
     return {
         "success": false,
@@ -254,6 +264,7 @@ static func _build_no_base_mod_failure(effective_world_id: String) -> Dictionary
     }
 
 
+## 构建世界 MOD 锁文件校验失败的统一错误响应字典
 static func _build_lock_verification_failure(effective_world_id: String, verify_outcome: Dictionary) -> Dictionary:
     return {
         "success": false,
@@ -267,6 +278,7 @@ static func _build_lock_verification_failure(effective_world_id: String, verify_
     }
 
 
+## 汇总当前活跃挂载 MOD 的完整安装记录以供写锁使用
 static func _collect_selected_pack_records_for_lock(active_mods: Array, installed_packs: Array) -> Array:
     if active_mods.is_empty():
         return []

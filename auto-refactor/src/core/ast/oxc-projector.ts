@@ -113,6 +113,7 @@ interface ObservableSyntaxFlags {
     readonly isBinding: boolean;
     readonly isScope: boolean;
     readonly topLevel: boolean;
+    readonly namedForIndex: boolean;
 }
 
 /**
@@ -124,8 +125,6 @@ export class OxcProjector implements NodeProjector {
     readonly root: unknown;
     private readonly ctx: Ctx;
     private readonly policy: ProjectionPolicy;
-    /** Mode B: function raw node -> its direct non-skippable RAW children (engine descent). */
-    private readonly functionSubtrees = new Map<OxcNode, OxcNode[]>();
     /** Mode B: raw subtree node -> projected subtree node (non-functionLike; engine + X share). */
     private readonly subtreeCache = new Map<OxcNode, NormalizedNode>();
     /** Mode B: raw subtree node -> its non-skippable RAW children (built once by buildSubtree). */
@@ -136,6 +135,8 @@ export class OxcProjector implements NodeProjector {
      * The map is filled as child sequences are collected, so a projected literal can recover its
      * great-grandparent even though the engine only threads two levels.
      */
+    private projectedRoot: NormalizedNode | null = null;
+    private topLevelChildrenCache: NormalizedNode[] | null = null;
     private readonly parentOf = new WeakMap<OxcNode, OxcNode>();
 
     /**
@@ -160,6 +161,56 @@ export class OxcProjector implements NodeProjector {
         return Boolean(rawNode) && (rawNode as OxcNode).type === AST_NODE_PROGRAM;
     }
 
+    private classifyProjectNode(
+        rawNode: OxcNode,
+        parentRaw: unknown | undefined,
+    ): {
+        readonly nodeType: string;
+        readonly kind: NodeKind;
+        readonly fnLike: boolean;
+        readonly isLiteral: boolean;
+        readonly isClassDefining: boolean;
+        readonly isBinding: boolean;
+        readonly isScope: boolean;
+        readonly topLevel: boolean;
+        readonly isObservable: boolean;
+    } {
+        const nodeType = rawNode.type;
+        const kind = oxcKindOf(rawNode);
+        const fnLike = kind === NodeKind.Function || kind === NodeKind.Method;
+        const isLiteral = kind === NodeKind.NumericLiteral || kind === NodeKind.StringLiteral;
+        const isClassDefining =
+            nodeType === NODE_KIND_CLASS_DECLARATION || nodeType === NODE_KIND_CLASS_EXPRESSION;
+        const isBinding = oxcIntroducesBinding(rawNode);
+        const isScope = CONTROL_OR_BLOCK.has(nodeType) || nodeType === AST_NODE_STATIC_BLOCK;
+        const topLevel =
+            Boolean(parentRaw) && this.isSourceFile(parentRaw) && TOP_LEVEL_DECL.has(nodeType);
+        const namedForIndex =
+            (this.policy.needLiterals &&
+                (kind === NodeKind.Variable || kind === NodeKind.Constant)) ||
+            (kind === NodeKind.Call &&
+                (this.policy.needLiterals || this.policy.needSymbols === true));
+        const isObservable = this.isObservableSyntax({
+            fnLike,
+            isClassDefining,
+            isBinding,
+            isScope,
+            topLevel,
+            namedForIndex,
+        });
+        return {
+            nodeType,
+            kind,
+            fnLike,
+            isLiteral,
+            isClassDefining,
+            isBinding,
+            isScope,
+            topLevel,
+            isObservable,
+        };
+    }
+
     /**
      * Project one raw oxc node on demand, consulting the Mode B subtree cache first.
      *
@@ -178,53 +229,48 @@ export class OxcProjector implements NodeProjector {
         const rawNode = raw as OxcNode;
         const cached = this.subtreeCache.get(rawNode);
         if (cached) return cached;
-        if (this.isSourceFile(rawNode)) return { kind: NodeKind.SourceFile };
+        if (this.isSourceFile(rawNode)) return this.getProjectedSourceFile(rawNode);
 
-        const nodeType = rawNode.type;
-        const kind = oxcKindOf(rawNode);
-        const fnLike = kind === NodeKind.Function || kind === NodeKind.Method;
-        const isLiteral = kind === NodeKind.NumericLiteral || kind === NodeKind.StringLiteral;
-        const isClassDefining =
-            nodeType === NODE_KIND_CLASS_DECLARATION || nodeType === NODE_KIND_CLASS_EXPRESSION;
-        const isBinding = oxcIntroducesBinding(rawNode);
-        const isScope = CONTROL_OR_BLOCK.has(nodeType) || nodeType === AST_NODE_STATIC_BLOCK;
-        const topLevel =
-            Boolean(parentRaw) && this.isSourceFile(parentRaw) && TOP_LEVEL_DECL.has(nodeType);
-        const isObservable = this.isObservableSyntax({
-            fnLike,
-            isClassDefining,
-            isBinding,
-            isScope,
-            topLevel,
-        });
-
-        if (this.shouldCollapseToPlaceholder(nodeType, isLiteral, isObservable, rawNode)) {
+        const info = this.classifyProjectNode(rawNode, parentRaw);
+        if (
+            this.shouldCollapseToPlaceholder(
+                info.nodeType,
+                info.isLiteral,
+                info.isObservable,
+                rawNode,
+            )
+        ) {
             return OTHER_PLACEHOLDER;
         }
 
-        const startOffset = this.resolveProjectorStartOffset(rawNode, fnLike, isClassDefining);
+        const startOffset = this.resolveProjectorStartOffset(
+            rawNode,
+            info.fnLike,
+            info.isClassDefining,
+        );
         const normalizedTarget = this.buildProjectedNode({
             rawNode,
-            kind,
-            fnLike,
-            isClassDefining,
-            isBinding,
-            isScope,
+            kind: info.kind,
+            fnLike: info.fnLike,
+            isClassDefining: info.isClassDefining,
+            isBinding: info.isBinding,
+            isScope: info.isScope,
             startOffset,
-            topLevel,
+            topLevel: info.topLevel,
         });
         this.applyProjectedMetadata(normalizedTarget, rawNode, {
             parentRaw: parentRaw as OxcNode | undefined,
             grandparentRaw: grandparentRaw as OxcNode | undefined,
-            isLiteral,
-            fnLike,
+            isLiteral: info.isLiteral,
+            fnLike: info.fnLike,
         });
         return normalizedTarget;
     }
 
     private isObservableSyntax(flags: ObservableSyntaxFlags): boolean {
-        const { fnLike, isClassDefining, isBinding, isScope, topLevel } = flags;
-        return fnLike || isClassDefining || isBinding ? true : isScope || topLevel;
+        const { fnLike, isClassDefining, isBinding, isScope, topLevel, namedForIndex } = flags;
+        if (fnLike || isClassDefining || isBinding) return true;
+        return isScope || topLevel || namedForIndex;
     }
 
     private shouldCollapseToPlaceholder(
@@ -254,21 +300,51 @@ export class OxcProjector implements NodeProjector {
         return hasExportedOffset ? (rawNode[PROP_EXPORT_START] as number) : rawNode.start;
     }
 
+    private resolveCalleeName(rawNode: OxcNode): string | undefined {
+        const callee = rawNode.callee;
+        if (
+            !callee ||
+            typeof callee.start !== TYPEOF_NUMBER ||
+            typeof callee.end !== TYPEOF_NUMBER
+        ) {
+            return undefined;
+        }
+        const text = this.ctx.src.slice(callee.start, callee.end).trim();
+        if (text.length === 0) return undefined;
+        const dot = text.lastIndexOf('.');
+        return dot >= 0 ? text.slice(dot + 1) : text;
+    }
+
+    private resolveCalleeReceiver(rawNode: OxcNode): string | undefined {
+        const callee = rawNode.callee;
+        if (!callee || callee.type !== 'MemberExpression' || !callee.object) {
+            return undefined;
+        }
+        const obj = callee.object;
+        if (typeof obj.start !== TYPEOF_NUMBER || typeof obj.end !== TYPEOF_NUMBER) {
+            return undefined;
+        }
+        const fullExprText = this.ctx.src.slice(obj.start, obj.end).trim();
+        if (!fullExprText) return undefined;
+        const dot = fullExprText.indexOf('.');
+        return dot > 0 ? fullExprText.slice(0, dot).trim() : fullExprText;
+    }
+
     private resolveProjectedName(
         rawNode: OxcNode,
-        fnLike: boolean,
-        isClassDefining: boolean,
-        isBinding: boolean,
+        isCall: boolean,
+        declaration: boolean,
     ): string | undefined {
-        if (!this.policy.needNames) return undefined;
-        if (fnLike || isClassDefining || isBinding) {
-            return oxcNameOf(rawNode, this.ctx) ?? undefined;
-        }
-        return undefined;
+        if (isCall) return this.resolveCalleeName(rawNode);
+        const wantsNames =
+            this.policy.needNames || this.policy.needSymbols || this.policy.needLiterals;
+        if (!wantsNames || !declaration) return undefined;
+        return oxcNameOf(rawNode, this.ctx) ?? undefined;
     }
 
     private resolveProjectedBindingName(rawNode: OxcNode, isBinding: boolean): string | undefined {
-        if (!this.policy.needNames || !isBinding) return undefined;
+        const wantsNames = Boolean(this.policy.needNames || this.policy.needSymbols);
+        if (!wantsNames || !isBinding) return undefined;
         return oxcBindingNameOf(rawNode, this.ctx) ?? undefined;
     }
 
@@ -277,9 +353,15 @@ export class OxcProjector implements NodeProjector {
         startOffset: number,
         isLiteral: boolean,
         fnLike: boolean,
+        isCall: boolean,
+        declaration: boolean,
     ): { start?: Position; end?: Position } {
-        if (!this.policy.needPositions) return {};
-        if (!isLiteral && !fnLike) return {};
+        const wantsSymbols = this.policy.needSymbols === true;
+        const needsPos =
+            isCall ||
+            (Boolean(this.policy.needPositions) && (isLiteral || fnLike)) ||
+            (wantsSymbols && declaration);
+        if (!needsPos) return {};
         return {
             start: oxcPosOf(startOffset, this.ctx),
             end: oxcPosOf(rawNode.end, this.ctx),
@@ -297,11 +379,20 @@ export class OxcProjector implements NodeProjector {
     private buildProjectedNode(ctx: NodeProjectionContext): NormalizedNode {
         const isLiteral =
             ctx.kind === NodeKind.NumericLiteral || ctx.kind === NodeKind.StringLiteral;
+        const isCall = ctx.kind === NodeKind.Call;
+        const declaration =
+            ctx.fnLike ||
+            ctx.isClassDefining ||
+            ctx.isBinding ||
+            (this.policy.needLiterals &&
+                (ctx.kind === NodeKind.Variable || ctx.kind === NodeKind.Constant));
         const pos = this.resolveProjectedPositions(
             ctx.rawNode,
             ctx.startOffset,
             isLiteral,
             ctx.fnLike,
+            isCall,
+            declaration,
         );
         return {
             kind: ctx.kind,
@@ -311,12 +402,8 @@ export class OxcProjector implements NodeProjector {
                     : undefined,
             start: pos.start,
             end: pos.end,
-            name: this.resolveProjectedName(
-                ctx.rawNode,
-                ctx.fnLike,
-                ctx.isClassDefining,
-                ctx.isBinding,
-            ),
+            name: this.resolveProjectedName(ctx.rawNode, isCall, declaration),
+            calleeReceiver: isCall ? this.resolveCalleeReceiver(ctx.rawNode) : undefined,
             branchWeight: oxcBranchWeightOf(ctx.rawNode),
             functionLike: ctx.fnLike,
             isClassDefining: ctx.isClassDefining,
@@ -371,7 +458,7 @@ export class OxcProjector implements NodeProjector {
             this.applyConstBoundAndTolerated(projectedNode, rawNode, parentRaw, grandparentRaw);
         }
         if (this.policy.needComplexity && fnLike) {
-            projectedNode.children = this.projectSubtree(rawNode, parentRaw, grandparentRaw);
+            projectedNode.children = this.buildSubtree(rawNode, parentRaw);
         }
     }
 
@@ -397,13 +484,93 @@ export class OxcProjector implements NodeProjector {
         return outStatements;
     }
 
-    private resolveFunctionChildren(fnNode: OxcNode): OxcNode[] {
-        let childNodes = this.functionSubtrees.get(fnNode);
-        if (!childNodes) {
-            childNodes = this.collectRawChildrenOf(fnNode);
-            this.functionSubtrees.set(fnNode, childNodes);
+    private getProjectedSourceFile(rawProgram: OxcNode): NormalizedNode {
+        if (this.projectedRoot) return this.projectedRoot;
+        const rootNode: NormalizedNode = {
+            kind: NodeKind.SourceFile,
+            rawKind: AST_NODE_PROGRAM,
+            start:
+                typeof rawProgram.start === TYPEOF_NUMBER
+                    ? oxcPosOf(rawProgram.start, this.ctx)
+                    : undefined,
+            end:
+                typeof rawProgram.end === TYPEOF_NUMBER
+                    ? oxcPosOf(rawProgram.end, this.ctx)
+                    : undefined,
+        };
+        Object.defineProperty(rootNode, 'children', {
+            configurable: true,
+            enumerable: true,
+            get: (): NormalizedNode[] => this.getTopLevelChildren(rawProgram),
+        });
+        this.projectedRoot = rootNode;
+        return rootNode;
+    }
+
+    private getTopLevelChildren(rawProgram: OxcNode): NormalizedNode[] {
+        if (this.topLevelChildrenCache) return this.topLevelChildrenCache;
+        const statements = this.flattenTopLevelExports(rawProgram);
+        const projected: NormalizedNode[] = new Array(statements.length);
+        for (let i = 0; i < statements.length; i++) {
+            projected[i] = this.buildTopLevelShallowNode(statements[i]);
         }
-        return childNodes;
+        this.topLevelChildrenCache = projected;
+        return projected;
+    }
+
+    private shouldProjectTopLevelPos(kind: NodeKind, fnLike: boolean): boolean {
+        return (
+            fnLike ||
+            kind === NodeKind.NumericLiteral ||
+            kind === NodeKind.StringLiteral ||
+            kind === NodeKind.Call ||
+            kind === NodeKind.Variable ||
+            kind === NodeKind.Constant ||
+            kind === NodeKind.SourceFile ||
+            kind === NodeKind.Class
+        );
+    }
+
+    private resolveTopLevelNodeName(
+        stmt: OxcNode,
+        kind: NodeKind,
+        namedDecl: boolean,
+    ): string | undefined {
+        if (kind === NodeKind.Call) return this.resolveCalleeName(stmt);
+        return namedDecl ? (oxcNameOf(stmt, this.ctx) ?? undefined) : undefined;
+    }
+
+    private buildTopLevelShallowNode(stmt: OxcNode): NormalizedNode {
+        const rawType = stmt.type;
+        const kind = oxcKindOf(stmt);
+        const fnLike = kind === NodeKind.Function || kind === NodeKind.Method;
+        const isClassDefining =
+            rawType === NODE_KIND_CLASS_DECLARATION || rawType === NODE_KIND_CLASS_EXPRESSION;
+        const introducesBinding = oxcIntroducesBinding(stmt);
+        const topLevel = TOP_LEVEL_DECL.has(rawType);
+        const exported =
+            topLevel && (Boolean(stmt[PROP_EXPORTED]) || rawType === AST_NODE_TS_EXPORT_ASSIGNMENT);
+        const needsPos = this.shouldProjectTopLevelPos(kind, fnLike);
+        const startOffset = this.resolveProjectorStartOffset(stmt, fnLike, isClassDefining);
+        const namedDecl =
+            fnLike ||
+            isClassDefining ||
+            introducesBinding ||
+            kind === NodeKind.Variable ||
+            kind === NodeKind.Constant;
+
+        return {
+            kind,
+            rawKind: rawType,
+            start: needsPos ? oxcPosOf(startOffset, this.ctx) : undefined,
+            end: needsPos ? oxcPosOf(stmt.end, this.ctx) : undefined,
+            name: this.resolveTopLevelNodeName(stmt, kind, namedDecl),
+            functionLike: fnLike,
+            isClassDefining,
+            introducesBinding,
+            topLevel,
+            exported,
+        };
     }
 
     /**
@@ -417,18 +584,11 @@ export class OxcProjector implements NodeProjector {
         if (this.isSourceFile(rawNode)) {
             return this.flattenTopLevelExports(rawNode);
         }
-        if (this.policy.needComplexity && oxcIsFnLikeNode(rawNode)) {
-            return this.resolveFunctionChildren(rawNode);
-        }
         if (this.policy.needComplexity) {
             const cached = this.rawChildrenCache.get(rawNode);
             if (cached) return cached;
         }
-        const childNodes = this.collectRawChildrenOf(rawNode);
-        if (this.policy.needComplexity && childNodes.length > 0) {
-            this.rawChildrenCache.set(rawNode, childNodes);
-        }
-        return childNodes;
+        return this.collectRawChildrenOf(rawNode);
     }
 
     private collectRawChildrenOf(rawNode: OxcNode): OxcNode[] {
@@ -548,40 +708,25 @@ export class OxcProjector implements NodeProjector {
         outNodes.push(rawCandidateNode);
     }
 
-    private projectSubtree(
-        fnNode: OxcNode,
-        parentRaw: OxcNode | undefined,
-        _grandparentRaw: OxcNode | undefined,
-    ): NormalizedNode[] {
-        const rawChildren: OxcNode[] = [];
-        const children = this.buildSubtree(fnNode, parentRaw, rawChildren);
-        this.functionSubtrees.set(fnNode, rawChildren);
-        return children;
-    }
-
-    private buildSubtree(
-        fnNode: OxcNode,
-        parentRaw: OxcNode | undefined,
-        rawOut: OxcNode[] | null,
-    ): NormalizedNode[] {
+    private buildSubtree(node: OxcNode, parentRaw: OxcNode | undefined): NormalizedNode[] {
+        const rawChildren = this.collectRawChildrenOf(node);
+        this.rawChildrenCache.set(node, rawChildren);
         const projectedChildren: NormalizedNode[] = [];
-        const rawChildren: OxcNode[] = [];
-        for (const rawChild of this.collectRawChildrenOf(fnNode)) {
-            rawChildren.push(rawChild);
-            if (rawOut) rawOut.push(rawChild);
-            const projectedChild = this.buildCheapProjectedNode(rawChild, fnNode, parentRaw);
+        for (const rawChild of rawChildren) {
+            const projectedChild = this.buildCheapProjectedNode(rawChild, node, parentRaw);
             projectedChildren.push(projectedChild);
             if (!oxcIsFnLikeNode(rawChild)) {
-                projectedChild.children = this.buildSubtree(rawChild, fnNode, null);
+                projectedChild.children = this.buildSubtree(rawChild, node);
             }
         }
-        if (rawChildren.length > 0) this.rawChildrenCache.set(fnNode, rawChildren);
         return projectedChildren;
     }
 
     private applyCheapFunctionProps(projectedNode: NormalizedNode, fnNode: OxcNode): void {
-        if (this.policy.needNames) projectedNode.name = oxcNameOf(fnNode, this.ctx) ?? undefined;
-        if (this.policy.needPositions) {
+        if (this.policy.needNames || this.policy.needSymbols || this.policy.needLiterals) {
+            projectedNode.name = oxcNameOf(fnNode, this.ctx) ?? undefined;
+        }
+        if (this.policy.needPositions || this.policy.needSymbols) {
             projectedNode.start = oxcPosOf(fnNode.start, this.ctx);
             projectedNode.end = oxcPosOf(fnNode.end, this.ctx);
         }
@@ -592,23 +737,50 @@ export class OxcProjector implements NodeProjector {
         }
     }
 
+    private applyClassOrBindingProps(
+        projectedNode: NormalizedNode,
+        rawNode: OxcNode,
+        wantsSymbols: boolean,
+    ): void {
+        const nodeType = rawNode.type;
+        if (nodeType === NODE_KIND_CLASS_DECLARATION || nodeType === NODE_KIND_CLASS_EXPRESSION) {
+            projectedNode.isClassDefining = true;
+            if (this.policy.needNames || wantsSymbols || this.policy.needLiterals) {
+                projectedNode.name = oxcNameOf(rawNode, this.ctx) ?? undefined;
+            }
+            if (wantsSymbols) {
+                projectedNode.start = oxcPosOf(rawNode.start, this.ctx);
+                projectedNode.end = oxcPosOf(rawNode.end, this.ctx);
+            }
+            return;
+        }
+        if (oxcIntroducesBinding(rawNode)) {
+            projectedNode.introducesBinding = true;
+            if (this.policy.needNames || wantsSymbols) {
+                projectedNode.bindingName = oxcBindingNameOf(rawNode, this.ctx) ?? undefined;
+            }
+        }
+    }
+
     private applyNonFunctionProps(
         projectedNode: NormalizedNode,
         rawNode: OxcNode,
         lineage: NonFunctionLineage,
     ): void {
         const { parentRaw, grandparentRaw, isLiteral } = lineage;
-        const nodeType = rawNode.type;
-        if (nodeType === NODE_KIND_CLASS_DECLARATION || nodeType === NODE_KIND_CLASS_EXPRESSION) {
-            projectedNode.isClassDefining = true;
-            if (this.policy.needNames) {
-                projectedNode.name = oxcNameOf(rawNode, this.ctx) ?? undefined;
-            }
-        } else if (oxcIntroducesBinding(rawNode)) {
-            projectedNode.introducesBinding = true;
-            if (this.policy.needNames) {
-                projectedNode.bindingName = oxcBindingNameOf(rawNode, this.ctx) ?? undefined;
-            }
+        const wantsSymbols = this.policy.needSymbols === true;
+        if ((wantsSymbols || this.policy.needLiterals) && projectedNode.kind === NodeKind.Call) {
+            projectedNode.name = this.resolveCalleeName(rawNode);
+            projectedNode.calleeReceiver = this.resolveCalleeReceiver(rawNode);
+            projectedNode.start = oxcPosOf(rawNode.start, this.ctx);
+            projectedNode.end = oxcPosOf(rawNode.end, this.ctx);
+        }
+        this.applyClassOrBindingProps(projectedNode, rawNode, wantsSymbols);
+        if (
+            this.policy.needLiterals &&
+            (projectedNode.kind === NodeKind.Variable || projectedNode.kind === NodeKind.Constant)
+        ) {
+            projectedNode.name = oxcNameOf(rawNode, this.ctx) ?? undefined;
         }
         if (isLiteral && this.policy.needLiterals) {
             projectedNode.text = oxcLiteralText(rawNode, this.ctx);

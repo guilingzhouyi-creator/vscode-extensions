@@ -178,11 +178,7 @@ function handleByteEqual(
     ctx.routingState.byteEqual++;
     const l2Result = ctx.fpContext.l2Enabled ? ctx.cache.lookupL2(fph, contentHash) : null;
     if (l2Result) {
-        const result = remapCachedResult(
-            { issues: l2Result.issues, metric: l2Result.metric },
-            l2Result.p,
-            params.rel,
-        );
+        const result = remapCachedResult(l2Result, l2Result.p, params.rel);
         ctx.perFile[params.fileIndex] = result;
         ctx.sessionBucket.set(params.rel, result);
         ctx.routingState.l2Hit++;
@@ -341,11 +337,7 @@ function tryResolveUnchangedL1(params: UnchangedFileParams, ctx: DiffRoutingCont
           )
         : null;
     if (byPath) {
-        const result = remapCachedResult(
-            { issues: byPath.issues, metric: byPath.metric },
-            byPath.p,
-            params.rel,
-        );
+        const result = remapCachedResult(byPath, byPath.p, params.rel);
         ctx.perFile[params.fileIndex] = result;
         ctx.sessionBucket.set(params.rel, result);
         ctx.routingState.l1Hit++;
@@ -362,11 +354,7 @@ function tryResolveUnchangedL2(
 ): boolean {
     const l2Result = ctx.fpContext.l2Enabled ? ctx.cache.lookupL2(fph, contentHash) : null;
     if (!l2Result) return false;
-    const result = remapCachedResult(
-        { issues: l2Result.issues, metric: l2Result.metric },
-        l2Result.p,
-        params.rel,
-    );
+    const result = remapCachedResult(l2Result, l2Result.p, params.rel);
     ctx.perFile[params.fileIndex] = result;
     ctx.sessionBucket.set(params.rel, result);
     ctx.routingState.l2Hit++;
@@ -436,7 +424,7 @@ export async function processUnchangedFile(
     params: UnchangedFileParams,
     ctx: DiffRoutingContext,
 ): Promise<void> {
-    if (tryResolveUnchangedL1(params, ctx)) {
+    if (!ctx.opts.verifyDiskContent && tryResolveUnchangedL1(params, ctx)) {
         return;
     }
     let buf: Buffer;

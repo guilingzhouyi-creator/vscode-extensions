@@ -14,8 +14,6 @@ import { SEVERITY_WARNING } from '../../types';
 
 /** Canonical rule ID for monolithic template rendering complexity. */
 export const RULE_ARCH_TEMPLATE_COMPLEXITY = 'ARCH-TMP-001';
-/** @deprecated Backward-compatible alias for RULE_ARCH_TEMPLATE_COMPLEXITY. */
-export const ARCH_TMP_RULE_ID = 'ARCH-TMP-001';
 
 const ANALYZER_NAME = 'architecture';
 const CATEGORY_ARCH_DESIGN = 'architecture_design';

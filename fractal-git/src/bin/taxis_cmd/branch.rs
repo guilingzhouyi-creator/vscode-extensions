@@ -7,30 +7,24 @@
 //!   and multi-agent fractal ref hierarchy verification.
 //! Exit Semantics & Design Rationale:
 //!   - Exits 0 on successful query or mutation; exits non-zero on illegal topology or missing ref.
-//!   - Synchronizes ref changes across both native TAXC container and `.git/refs/heads/`.
+//!   - Persists branch reference mutations atomically through `DiskRefStore`.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
-use fg_algorithms::traverse::DagWalker;
-use fg_native::sections::refs::RefRecord;
-use fg_native::RepoDocument;
 use fg_topology::lineage::LineageEventKind;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::validate_ref_name;
 use fractal_git::{DiskRefStore, FractalRef, Oid, RefStore};
 
-use super::branch_migrate::{
-    migrate_card_branch, sync_container_ref_move, CardMigrationTarget, ContainerRefMove,
-};
 use super::branch_ops::{
     assert_branch_vault_healthy, create_cascade_branch, guard_branch_creation, guard_branch_delete,
     guard_branch_rename, record_branch_lineage, BranchCascadeRequest, BranchCreateSpec,
     BranchLineageEntry,
 };
-use super::commit_walk::parse_commit_record;
+use super::commit_walk::is_ancestor_commit;
 use super::common::{fail_fatal, fail_usage, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 
@@ -50,12 +44,24 @@ struct BranchOptions {
     cascade: Option<String>,
     facade: Option<String>,
     base: Option<String>,
-    migrate: Option<(String, Option<String>)>,
 }
 
 /// Dispatches fractal branch topology verification, listing, creation, and deletion.
 pub fn handle_branch(ctx: &CliContext) {
     let opts = parse_branch_options(&ctx.args);
+
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(&ctx.git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if is_normal_mode
+        && (opts.verify.is_some()
+            || opts.cascade.is_some()
+            || opts.facade.is_some()
+            || ctx.args.iter().any(|arg| {
+                arg == "--bypass-branch-guard" || arg == "--token" || arg.starts_with("--token=")
+            }))
+    {
+        super::repo_mode::assert_strict_mode_or_reject(&ctx.git_dir, "fractal branch governance");
+    }
 
     if let Some((src, dst)) = opts.verify {
         verify_branch_merge(&src, &dst);
@@ -67,19 +73,8 @@ pub fn handle_branch(ctx: &CliContext) {
         Err(open_err) => fail_fatal(open_err),
     };
 
-    if let Some((old_card, new_card)) = opts.migrate {
-        migrate_card_branch(
-            &view,
-            CardMigrationTarget {
-                old_name: &old_card,
-                explicit_new: new_card.as_deref(),
-            },
-            ctx,
-        );
-        return;
-    }
-
     if let Some(ref slug) = opts.cascade {
+        super::workflow_state::assert_native_container_or_reject(view.git_dir(), "branch");
         let base_override = opts
             .base
             .as_deref()
@@ -97,12 +92,12 @@ pub fn handle_branch(ctx: &CliContext) {
     }
 
     if let Some((old_name, new_name)) = opts.rename {
-        rename_branch(&view, old_name.as_deref(), &new_name, ctx);
+        rename_branch(&view, (old_name.as_deref(), &new_name), ctx);
         return;
     }
 
     if let Some(target) = opts.delete {
-        delete_branch(&view, &target, opts.force_delete, ctx);
+        delete_branch(&view, (&target, opts.force_delete), ctx);
         return;
     }
 
@@ -120,6 +115,10 @@ pub fn handle_branch(ctx: &CliContext) {
     super::branch_list::list_branches_with_options(&view, &listing, ctx);
 }
 
+fn fail_unknown_branch_option(other: &str) -> ! {
+    fail_usage(format!("unknown option `{other}` for `branch`"));
+}
+
 /// Parses CLI arguments into structured branch command options.
 fn parse_branch_options(args: &[String]) -> BranchOptions {
     let mut opts = BranchOptions::default();
@@ -131,16 +130,6 @@ fn parse_branch_options(args: &[String]) -> BranchOptions {
 
     if args.len() >= 3 && args[0] == "verify" {
         opts.verify = Some((args[1].clone(), args[2].clone()));
-        return opts;
-    }
-
-    if args[0] == "migrate" {
-        if args.len() < 2 {
-            fail_usage(
-                "usage: taxis branch migrate <legacy-card-branch> [<canonical-card-branch>]",
-            );
-        }
-        opts.migrate = Some((args[1].clone(), args.get(2).cloned()));
         return opts;
     }
 
@@ -209,10 +198,17 @@ fn parse_branch_options(args: &[String]) -> BranchOptions {
             "--bypass-reason" | "--reason" if cursor + 1 < args.len() => {
                 cursor += 1;
             }
+            "--token" => {
+                if cursor + 1 >= args.len() {
+                    fail_usage("token required for --token");
+                }
+                cursor += 1;
+            }
+            other if other.starts_with("--token=") => {}
             other if !other.starts_with('-') => {
                 positional.push(other);
             }
-            other => fail_usage(format!("unknown option `{other}` for `branch`")),
+            other => fail_unknown_branch_option(other),
         }
         cursor += 1;
     }
@@ -295,7 +291,14 @@ pub(super) fn create_branch(
     };
 
     let git_dir = view.git_dir();
-    let parent_name = guard_branch_creation(view, &BranchCreateSpec { name, start_point }, ctx);
+    super::workflow_state::assert_native_container_or_reject(git_dir, "branch");
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    let parent_name = if is_normal_mode {
+        None
+    } else {
+        guard_branch_creation(view, &BranchCreateSpec { name, start_point }, ctx)
+    };
 
     let ref_store = DiskRefStore::new(git_dir);
     let full_ref = format!("refs/heads/{name}");
@@ -307,42 +310,33 @@ pub(super) fn create_branch(
         );
     }
 
-    let hook_runner = super::git_hooks::discover(git_dir, view.work_root());
-    let update = super::git_hooks::ReferenceUpdate {
-        previous: None,
-        next: target_oid.to_hex(),
-        name: full_ref.clone(),
-    };
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &[update], || {
-            ref_store
-                .update_ref(&full_ref, &target_oid, None)
-                .map_err(|write_err| format!("failed to write branch ref: {write_err}"))
-        })
-    {
-        reject(CliTag::ERROR, err_msg);
-    }
-
-    // Also persist into native container if present
-    let container_path = fg_native::container_path(git_dir);
-    if let Ok(mut doc) = RepoDocument::load(&container_path) {
-        let _ = doc.refs.upsert(RefRecord {
-            name: full_ref.clone(),
-            oid: target_oid,
-            peeled: None,
-        });
-        let _ = doc.save_atomic(&container_path);
-    }
-
-    record_branch_lineage(
+    super::pipeline_hooks::dispatch_lifecycle_phase(
         git_dir,
-        BranchLineageEntry {
-            event_kind: LineageEventKind::Fork,
-            source_ref: parent_name.as_deref().unwrap_or(""),
-            target_ref: name,
-            oid: target_oid,
-        },
+        view.work_root(),
+        fg_core::models::HookPhase::PreRefUpdate,
+        &full_ref,
+        &[],
+        false,
     );
+
+    if let Err(write_err) = ref_store.update_ref(&full_ref, &target_oid, None) {
+        reject(
+            CliTag::ERROR,
+            format!("failed to write branch ref: {write_err}"),
+        );
+    }
+
+    if !is_normal_mode {
+        record_branch_lineage(
+            git_dir,
+            BranchLineageEntry {
+                event_kind: LineageEventKind::Fork,
+                source_ref: parent_name.as_deref().unwrap_or(""),
+                target_ref: name,
+                oid: target_oid,
+            },
+        );
+    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -355,9 +349,15 @@ pub(super) fn create_branch(
 }
 
 /// Deletes a local branch.
-fn delete_branch(view: &RepoView, name: &str, force: bool, ctx: &CliContext) {
+fn delete_branch(view: &RepoView, target: (&str, bool), ctx: &CliContext) {
+    let (name, force) = target;
     let git_dir = view.git_dir();
-    assert_branch_vault_healthy(git_dir);
+    super::workflow_state::assert_native_container_or_reject(git_dir, "branch");
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if !is_normal_mode {
+        assert_branch_vault_healthy(git_dir);
+    }
 
     let current_branch = view.head_branch().ok().flatten();
     if let Some((curr, _)) = current_branch {
@@ -380,7 +380,9 @@ fn delete_branch(view: &RepoView, name: &str, force: bool, ctx: &CliContext) {
         _ => reject(CliTag::ERROR, format!("error: branch '{name}' not found")),
     };
 
-    guard_branch_delete(git_dir, name, force);
+    if !is_normal_mode {
+        guard_branch_delete(git_dir, (name, force), &ctx.args);
+    }
 
     // Git refuses to drop a branch whose commits no other reference reaches unless it is forced.
     if !force && !is_branch_merged_into_head(view, &existing_oid) {
@@ -392,36 +394,22 @@ fn delete_branch(view: &RepoView, name: &str, force: bool, ctx: &CliContext) {
         );
     }
 
-    // Remove the loose file, the packed entry, and the branch reflog in one step under reference-transaction.
-    let hook_runner = super::git_hooks::discover(git_dir, view.work_root());
-    let update = super::git_hooks::ReferenceUpdate {
-        previous: Some(existing_oid),
-        next: "0".repeat(40),
-        name: full_ref.clone(),
-    };
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &[update], || match ref_store
-            .delete_ref(&full_ref)
-        {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(format!("error: branch '{name}' not found")),
-            Err(delete_err) => Err(format!("delete branch '{name}': {delete_err}")),
-        })
-    {
-        reject(CliTag::ERROR, err_msg);
-    }
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        git_dir,
+        view.work_root(),
+        fg_core::models::HookPhase::PreRefUpdate,
+        &full_ref,
+        &[],
+        false,
+    );
 
-    // Remove from native container if present
-    let container_path = fg_native::container_path(git_dir);
-    if let Ok(mut doc) = RepoDocument::load(&container_path) {
-        let mut new_refs = fg_native::sections::refs::RefsSection::new();
-        for r in doc.refs.records() {
-            if r.name != full_ref {
-                let _ = new_refs.upsert(r.clone());
-            }
-        }
-        doc.refs = new_refs;
-        let _ = doc.save_atomic(&container_path);
+    match ref_store.delete_ref(&full_ref) {
+        Ok(true) => {}
+        Ok(false) => reject(CliTag::ERROR, format!("error: branch '{name}' not found")),
+        Err(delete_err) => reject(
+            CliTag::ERROR,
+            format!("delete branch '{name}': {delete_err}"),
+        ),
     }
 
     if ctx.json_mode {
@@ -448,20 +436,19 @@ fn is_branch_merged_into_head(view: &RepoView, branch_oid: &Oid) -> bool {
     let Some((_, head_oid)) = view.effective_head_commit().ok().flatten() else {
         return false;
     };
-    let mut parents_of = |oid: &Oid| -> Vec<Oid> {
-        view.object(oid)
-            .ok()
-            .and_then(|object| parse_commit_record(*oid, &object.payload).ok())
-            .map(|record| record.parents)
-            .unwrap_or_default()
-    };
-    DagWalker::is_ancestor(branch_oid, &head_oid, &mut parents_of)
+    is_ancestor_commit(view, branch_oid, &head_oid)
 }
 
 /// Renames a branch reference.
-fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &CliContext) {
+fn rename_branch(view: &RepoView, names: (Option<&str>, &str), ctx: &CliContext) {
+    let (old_name, new_name) = names;
     let git_dir = view.git_dir();
-    assert_branch_vault_healthy(git_dir);
+    super::workflow_state::assert_native_container_or_reject(git_dir, "branch");
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if !is_normal_mode {
+        assert_branch_vault_healthy(git_dir);
+    }
     if new_name == "HEAD" || validate_ref_name(&format!("refs/heads/{new_name}")).is_err() {
         fail_fatal(format!("'{new_name}' is not a valid branch name"));
     }
@@ -474,7 +461,9 @@ fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &
         },
     };
 
-    guard_branch_rename(git_dir, &effective_old, new_name);
+    if !is_normal_mode {
+        guard_branch_rename(git_dir, &effective_old, new_name);
+    }
 
     let ref_store = DiskRefStore::new(git_dir);
     let old_full_ref = format!("refs/heads/{effective_old}");
@@ -495,33 +484,29 @@ fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &
         );
     }
 
-    let hook_runner = super::git_hooks::discover(git_dir, view.work_root());
-    let delete_update = super::git_hooks::ReferenceUpdate {
-        previous: Some(oid),
-        next: "0".repeat(40),
-        name: old_full_ref.clone(),
-    };
-    let create_update = super::git_hooks::ReferenceUpdate {
-        previous: None,
-        next: oid.to_hex(),
-        name: new_full_ref.clone(),
-    };
-    let updates = [delete_update, create_update];
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &updates, || {
-            let rename_message = format!("Branch: renamed {old_full_ref} to {new_full_ref}");
-            if let Err(write_err) =
-                ref_store.update_ref_with_message(&new_full_ref, &oid, None, &rename_message)
-            {
-                return Err(format!("rename branch '{new_name}': {write_err}"));
-            }
-            if let Err(delete_err) = ref_store.delete_ref(&old_full_ref) {
-                return Err(format!("rename branch '{effective_old}': {delete_err}"));
-            }
-            Ok(())
-        })
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        git_dir,
+        view.work_root(),
+        fg_core::models::HookPhase::PreRefUpdate,
+        &new_full_ref,
+        &[],
+        false,
+    );
+
+    let rename_message = format!("Branch: renamed {old_full_ref} to {new_full_ref}");
+    if let Err(write_err) =
+        ref_store.update_ref_with_message(&new_full_ref, &oid, None, &rename_message)
     {
-        reject(CliTag::ERROR, err_msg);
+        reject(
+            CliTag::ERROR,
+            format!("rename branch '{new_name}': {write_err}"),
+        );
+    }
+    if let Err(delete_err) = ref_store.delete_ref(&old_full_ref) {
+        reject(
+            CliTag::ERROR,
+            format!("rename branch '{effective_old}': {delete_err}"),
+        );
     }
 
     let is_active = view
@@ -534,25 +519,18 @@ fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &
             reject(CliTag::ERROR, format!("write symbolic HEAD: {err}"));
         }
     }
-    sync_container_ref_move(
-        git_dir,
-        &ContainerRefMove {
-            old_full_ref: &old_full_ref,
-            new_full_ref: &new_full_ref,
-            oid,
-            update_head: is_active,
-        },
-    );
 
-    record_branch_lineage(
-        git_dir,
-        BranchLineageEntry {
-            event_kind: LineageEventKind::Rename,
-            source_ref: &effective_old,
-            target_ref: new_name,
-            oid,
-        },
-    );
+    if !is_normal_mode {
+        record_branch_lineage(
+            git_dir,
+            BranchLineageEntry {
+                event_kind: LineageEventKind::Rename,
+                source_ref: &effective_old,
+                target_ref: new_name,
+                oid,
+            },
+        );
+    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({

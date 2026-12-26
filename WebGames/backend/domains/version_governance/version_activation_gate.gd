@@ -2,8 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/version_governance/version_activation_gate.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/version_governance.json | 信号: EventBus 领域广播
-# 职责说明: 贯彻“有文件 != 允许运行”的最高安全红线，在引擎装配点与进世界网关点实施强阻断
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/version_governance.json | 信号: EventBus 领域广播
+# 职责说明: 执行“有文件不等于允许运行”的版本准入校验，在引擎装配点与进世界网关点实施阻断
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -21,7 +22,7 @@ static func evaluate_startup_eligibility(installed_version: String, token: Activ
 		return {
 			"allowed": false,
 			"error_code": "ACTIVATION_TOKEN_MISSING",
-			"reason": "未持有版本运行授权令牌"
+			"reason": GameConfig.resolve_i18n_text("protocol.governance.token_missing")
 		}
 
 	var now_seconds := int(Time.get_unix_time_from_system())
@@ -29,14 +30,17 @@ static func evaluate_startup_eligibility(installed_version: String, token: Activ
 		return {
 			"allowed": false,
 			"error_code": "ACTIVATION_TOKEN_EXPIRED",
-			"reason": "运行授权令牌已失效或过期"
+			"reason": GameConfig.resolve_i18n_text("protocol.governance.token_expired")
 		}
 
 	if token.authorized_version != installed_version:
 		return {
 			"allowed": false,
 			"error_code": "VERSION_AUTHORIZATION_MISMATCH",
-			"reason": "授权令牌版本(%s)与已安装版本(%s)不匹配" % [token.authorized_version, installed_version]
+			"reason": GameConfig.resolve_i18n_text("protocol.governance.version_mismatch", {
+				"authorized": token.authorized_version,
+				"installed": installed_version
+			})
 		}
 
 	return {"allowed": true, "reason": "AUTHORIZED"}

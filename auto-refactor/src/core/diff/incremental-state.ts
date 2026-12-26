@@ -27,6 +27,7 @@
 
 import type { NormalizedNode, ReusedSpan } from '../ast/multilang';
 import { NodeKind } from '../ast/multilang';
+import { computeLineStarts } from './edit-diff';
 
 /**
  * Pack a 1-based (line, column) position into one numeric memo key, avoiding the 16-bit
@@ -68,14 +69,6 @@ export interface LiteralRecord {
     line: number;
 }
 
-function computeLineStarts(content: string): number[] {
-    const starts: number[] = [0];
-    for (let i = 0; i < content.length; i++) {
-        if (content.charCodeAt(i) === CHAR_CODE_LF) starts.push(i + 1);
-    }
-    return starts;
-}
-
 /** 1-based line containing `byte` (binary search over line starts). */
 function getLineOfByte(lineStarts: number[], byteOffset: number): number {
     let lowerIndex = 0;
@@ -93,8 +86,6 @@ function getLineOfByte(lineStarts: number[], byteOffset: number): number {
  * `col < 1,000,000`.
  */
 const FN_KEY_COLUMN_STRIDE = 1000000;
-/** Character code of '\n' (line feed) recognized by the line-start scanner. */
-const CHAR_CODE_LF = 10;
 /** Decimal radix for parsing the AR_INCREMENTAL_MAX_FILES override. */
 const DECIMAL_RADIX = 10;
 /** Number of bytes in one kibibyte (2^10); unit base for the RSS soft cap. */

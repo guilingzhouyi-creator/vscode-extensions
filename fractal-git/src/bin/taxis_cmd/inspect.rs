@@ -1,10 +1,10 @@
 //! Module: taxis_cmd::inspect — Repository Inspection Commands
 //! File Path: src/bin/taxis_cmd/inspect.rs
 //! Architecture Role: Read-only queries that answer "what is in this repository and what does the
-//!   tool think about it": `grep`, `shortlog`, `describe`, `count-objects`, `check-attr` and `var`.
+//!   tool think about it": `grep`, `shortlog`, `describe`, and `count-objects`.
 //! Dependencies & Triggers: Dispatched by the corresponding names in the command table.
 //! Responsibilities: Search tracked content, summarise authorship, name a commit relative to tags,
-//!   report object counts and sizes, resolve attribute lookups, and echo configuration values.
+//!   and report object counts and sizes.
 //! Exit Semantics & Design Rationale:
 //!   - `grep` exits 1 when nothing matched and 0 when something did, matching Git. That distinction
 //!     is the whole value of the command in a script; reporting 0 for "no match" would make
@@ -28,7 +28,7 @@ use super::commit_walk::parse_commit_record;
 use super::common::{fail_fatal, fail_usage, print_json, CliContext};
 use super::repo_view::RepoView;
 
-pub use super::inspect_grep::{handle_grep, EXIT_NO_MATCH};
+pub use super::inspect_grep::handle_grep;
 
 /// Prints usage for `taxis count-objects`.
 pub fn print_count_objects_help() {
@@ -40,46 +40,6 @@ pub fn print_count_objects_help() {
     );
 }
 
-/// Prints usage for `taxis check-attr`.
-pub fn print_check_attr_help() {
-    println!(
-        "Usage: taxis check-attr <attribute>... [--] <path>...\n\n\
-         Report the value of attributes for given paths, or 'unspecified' when unset."
-    );
-}
-
-/// Prints usage for `taxis var`.
-pub fn print_var_help() {
-    println!(
-        "Usage: taxis var [-l] <name>\n\n\
-         Report a configuration value.\n\n\
-         Options:\n\
-           -l, --list          List every configured variable and its value"
-    );
-}
-
-/// Finds any commit reachable from a ref, used when HEAD itself is unborn.
-///
-/// The engineering edition lands commits on a sandbox ref while HEAD still names the protected
-/// trunk, so "HEAD is unborn" does not mean "the repository is empty". Returning the first commit
-/// tip keeps read-only queries useful instead of reporting emptiness that is not there.
-fn any_commit_tip(view: &RepoView) -> Option<Oid> {
-    let references = fractal_git::DiskRefStore::new(view.git_dir())
-        .list_all()
-        .ok()?;
-    let mut candidates: Vec<(String, Oid)> = references;
-    candidates.sort_by(|left, right| left.0.cmp(&right.0));
-    for (_name, oid) in candidates {
-        let peeled = view.peel(&oid).unwrap_or(oid);
-        if let Ok(object) = view.object(&peeled) {
-            if object.kind == fg_core::models::ObjectKind::Commit {
-                return Some(peeled);
-            }
-        }
-    }
-    None
-}
-
 /// Dispatches `taxis shortlog`.
 pub fn handle_shortlog(ctx: &CliContext) {
     let verbose = ctx.args.iter().any(|arg| arg == "-v" || arg == "--verbose");
@@ -89,22 +49,16 @@ pub fn handle_shortlog(ctx: &CliContext) {
     }
 
     let view = RepoView::open_or_exit(ctx);
-    // HEAD is unborn whenever the first commit landed on a sandbox ref, which the engineering
-    // edition does by default. Falling back to every ref keeps the command answering the question
-    // that was asked instead of reporting "nothing" while commits plainly exist.
-    let start = match view.head_commit() {
-        Ok(Some(oid)) => oid,
-        Ok(None) => match any_commit_tip(&view) {
-            Some(oid) => oid,
-            None => {
-                if ctx.json_mode {
-                    print_json(&serde_json::json!({
-                        "engine": "taxis", "operation": "shortlog", "authors": []
-                    }));
-                }
-                return;
+    let start = match view.effective_head_commit() {
+        Ok(Some((_, oid))) => oid,
+        Ok(None) => {
+            if ctx.json_mode {
+                print_json(&serde_json::json!({
+                    "engine": "taxis", "operation": "shortlog", "authors": []
+                }));
             }
-        },
+            return;
+        }
         Err(head_err) => fail_fatal(format!("read HEAD: {head_err}")),
     };
 
@@ -124,7 +78,7 @@ pub fn handle_shortlog(ctx: &CliContext) {
         authors
             .entry(record.author_name)
             .or_default()
-            .push(record.message.lines().next().unwrap_or("").to_string());
+            .push(first_line_owned(&record.message));
         stack.extend(record.parents.iter().copied());
     }
 
@@ -153,7 +107,7 @@ pub fn handle_shortlog(ctx: &CliContext) {
 
 /// Parses `describe` CLI arguments, returning `None` if `--help` was printed.
 fn parse_describe_args(args: &[String]) -> Option<Option<String>> {
-    let mut revision: Option<String> = None;
+    let mut revision: Option<&str> = None;
     for argument in args {
         let token = argument.as_str();
         if token == "-h" || token == "--help" {
@@ -173,12 +127,16 @@ fn parse_describe_args(args: &[String]) -> Option<Option<String>> {
             fail_usage(format!("describe: unknown option '{token}'"));
         }
         if revision.is_none() {
-            revision = Some(token.to_string());
+            revision = Some(token);
         } else {
             fail_usage(format!("describe: unexpected argument '{token}'"));
         }
     }
-    Some(revision)
+    Some(revision.map(str::to_owned))
+}
+
+fn first_line_owned(msg: &str) -> String {
+    msg.lines().next().unwrap_or("").to_owned()
 }
 
 /// Resolves the target commit OID for `describe`.
@@ -190,8 +148,7 @@ fn resolve_describe_target(view: &RepoView, revision: Option<String>) -> Oid {
     }
     match view.effective_head_commit() {
         Ok(Some((_, oid))) => oid,
-        Ok(None) => any_commit_tip(view)
-            .unwrap_or_else(|| fail_fatal("no commit exists yet; nothing to describe")),
+        Ok(None) => fail_fatal("no commit exists yet; nothing to describe"),
         Err(head_err) => fail_fatal(format!("read HEAD: {head_err}")),
     }
 }
@@ -215,14 +172,13 @@ pub fn handle_describe(ctx: &CliContext) {
 
 /// Finds the nearest annotated or lightweight tag reachable from `target`.
 fn nearest_tag(view: &RepoView, target: Oid) -> Option<(String, usize)> {
-    let references = fractal_git::DiskRefStore::new(view.git_dir())
-        .list_all()
-        .ok()?;
+    let references = view.list_all_refs().ok()?;
     let mut tags: Vec<(String, Oid)> = Vec::new();
-    for (name, oid) in references {
-        if let Some(short) = name.strip_prefix("refs/tags/") {
+    for (mut name, oid) in references {
+        if name.starts_with("refs/tags/") {
+            name.drain(.."refs/tags/".len());
             let peeled = view.peel(&oid).unwrap_or(oid);
-            tags.push((short.to_string(), peeled));
+            tags.push((name, peeled));
         }
     }
     if tags.is_empty() {
@@ -265,12 +221,16 @@ pub fn handle_count_objects(ctx: &CliContext) {
         return;
     }
 
-    let objects_dir = ctx.git_dir.join("objects");
+    let objects_dir = match super::repo_view::locate_git_dir(&ctx.git_dir) {
+        Ok(git_dir) => super::repo_view::resolve_common_dir(&git_dir).join("objects"),
+        Err(_) => super::repo_view::resolve_common_dir(&ctx.git_dir).join("objects"),
+    };
     let mut loose_count = 0usize;
     let mut loose_bytes = 0u64;
     if let Ok(entries) = std::fs::read_dir(&objects_dir) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
             // Loose objects live in two-character fan-out directories; anything else (`pack`, `info`)
             // is accounted for separately.
             if name.len() != 2 || !entry.path().is_dir() {
@@ -290,7 +250,8 @@ pub fn handle_count_objects(ctx: &CliContext) {
     let mut pack_bytes = 0u64;
     if let Ok(entries) = std::fs::read_dir(&pack_dir) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
             if name.ends_with(".pack") {
                 pack_count += 1;
                 pack_bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -325,254 +286,5 @@ pub fn handle_count_objects(ctx: &CliContext) {
         println!("size-garbage: 0");
     } else {
         println!("{loose_count} objects, {} kilobytes", loose_bytes / 1024);
-    }
-}
-
-/// Dispatches `taxis check-attr`.
-pub fn handle_check_attr(ctx: &CliContext) {
-    if ctx.args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        print_check_attr_help();
-        return;
-    }
-
-    // Git's argument order is `<attr>... [--] <path>...`; without `--` the split is ambiguous, so
-    // the first path-shaped argument starts the path list.
-    let separator = ctx.args.iter().position(|arg| arg == "--");
-    let (attribute_args, path_args) = match separator {
-        Some(index) => (&ctx.args[..index], &ctx.args[index + 1..]),
-        None => {
-            let split = ctx.args.len().saturating_sub(1);
-            (&ctx.args[..split], &ctx.args[split..])
-        }
-    };
-    if attribute_args.is_empty() || path_args.is_empty() {
-        fail_usage("check-attr requires at least one attribute and one path");
-    }
-
-    let view = RepoView::open_or_exit(ctx);
-    let attributes = match view.attributes() {
-        Ok(loaded) => loaded,
-        Err(attr_err) => fail_fatal(format!("read attributes: {attr_err}")),
-    };
-
-    for path in path_args {
-        for attribute in attribute_args {
-            let value = attributes
-                .lookup(path, attribute)
-                .unwrap_or_else(|| "unspecified".to_string());
-            if ctx.json_mode {
-                print_json(&serde_json::json!({
-                    "path": path, "attribute": attribute, "value": value
-                }));
-            } else {
-                println!("{path}: {attribute}: {value}");
-            }
-        }
-    }
-}
-
-/// Resolves standard Git logical variables (GIT_AUTHOR_IDENT, GIT_EDITOR, etc.).
-fn resolve_git_var(var_name: &str, entries: &[fg_index::config::ConfigEntry]) -> Option<String> {
-    match var_name {
-        "GIT_AUTHOR_IDENT" | "GIT_COMMITTER_IDENT" => {
-            let name = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "user.name")
-                .and_then(|e| e.value())
-                .map(String::from)
-                .or_else(|| std::env::var("GIT_AUTHOR_NAME").ok())
-                .unwrap_or_else(|| "Tester".to_string());
-            let email = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "user.email")
-                .and_then(|e| e.value())
-                .map(String::from)
-                .or_else(|| std::env::var("GIT_AUTHOR_EMAIL").ok())
-                .unwrap_or_else(|| "test@example.com".to_string());
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Some(format!("{name} <{email}> {now} +0000"))
-        }
-        "GIT_EDITOR" => {
-            let editor = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "core.editor")
-                .and_then(|e| e.value().map(String::from))
-                .or_else(|| std::env::var("GIT_EDITOR").ok())
-                .or_else(|| std::env::var("VISUAL").ok())
-                .or_else(|| std::env::var("EDITOR").ok())
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        "notepad".into()
-                    } else {
-                        "vi".into()
-                    }
-                });
-            Some(editor)
-        }
-        "GIT_PAGER" => {
-            let pager = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "core.pager")
-                .and_then(|e| e.value().map(String::from))
-                .or_else(|| std::env::var("GIT_PAGER").ok())
-                .or_else(|| std::env::var("PAGER").ok())
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        "cat".into()
-                    } else {
-                        "less".into()
-                    }
-                });
-            Some(pager)
-        }
-        "GIT_DEFAULT_BRANCH" => {
-            let branch = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "init.defaultbranch")
-                .and_then(|e| e.value().map(String::from))
-                .unwrap_or_else(|| "main".into());
-            Some(branch)
-        }
-        _ => None,
-    }
-}
-
-/// Dispatches `taxis var`.
-pub fn handle_var(ctx: &CliContext) {
-    let mut list_all = false;
-    let mut name: Option<String> = None;
-    for argument in &ctx.args {
-        match argument.as_str() {
-            "-h" | "--help" => {
-                print_var_help();
-                return;
-            }
-            "-l" | "--list" => list_all = true,
-            other if other.starts_with('-') && other.len() > 1 => {
-                fail_usage(format!("var: unknown option '{other}'"));
-            }
-            other if name.is_none() => name = Some(other.to_string()),
-            other => fail_usage(format!("var: unexpected argument '{other}'")),
-        }
-    }
-
-    let config_path = ctx.git_dir.join("config");
-    let entries = match fg_index::config::read_config(&config_path) {
-        Ok(loaded) => loaded,
-        Err(config_err) => fail_fatal(format!("read config: {config_err}")),
-    };
-
-    if list_all || name.is_none() {
-        print_all_git_vars(&entries, ctx.json_mode);
-        return;
-    }
-
-    let wanted = name.unwrap_or_default();
-    if let Some(val) = resolve_git_var(&wanted, &entries) {
-        emit_single_var_value(&wanted, &val, ctx.json_mode);
-        return;
-    }
-
-    match entries
-        .iter()
-        .find(|entry| entry.key().to_dotted() == wanted)
-    {
-        Some(entry) => emit_single_var_value(&wanted, entry.value().unwrap_or(""), ctx.json_mode),
-        // An unset variable is not an error for `var`: echoing nothing is how a script detects an
-        // absent value, and exiting non-zero would make the check indistinguishable from a failure.
-        None => std::process::exit(EXIT_NO_MATCH),
-    }
-}
-
-fn print_all_git_vars(entries: &[fg_index::config::ConfigEntry], json_mode: bool) {
-    for standard in &[
-        "GIT_AUTHOR_IDENT",
-        "GIT_COMMITTER_IDENT",
-        "GIT_EDITOR",
-        "GIT_PAGER",
-        "GIT_DEFAULT_BRANCH",
-    ] {
-        if let Some(val) = resolve_git_var(standard, entries) {
-            emit_var_key_value(standard, &val, json_mode);
-        }
-    }
-    for entry in entries {
-        let key = entry.key().to_dotted();
-        emit_var_key_value(&key, entry.value().unwrap_or(""), json_mode);
-    }
-}
-
-fn emit_var_key_value(key: &str, value: &str, json_mode: bool) {
-    if json_mode {
-        print_json(&serde_json::json!({ "key": key, "value": value }));
-    } else {
-        println!("{key}={value}");
-    }
-}
-
-fn emit_single_var_value(key: &str, value: &str, json_mode: bool) {
-    if json_mode {
-        print_json(&serde_json::json!({ "key": key, "value": value }));
-    } else {
-        println!("{value}");
-    }
-}
-
-/// Dispatches `taxis stripspace`.
-pub fn handle_stripspace(ctx: &CliContext) {
-    let mut strip_comments = false;
-    let mut comment_lines = false;
-
-    for arg in &ctx.args {
-        match arg.as_str() {
-            "-s" | "--strip-comments" => strip_comments = true,
-            "-c" | "--comment-lines" => comment_lines = true,
-            _ => {}
-        }
-    }
-
-    let mut input = String::new();
-    if let Err(err) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {
-        fail_fatal(format!("reading stripspace input: {err}"));
-    }
-
-    if comment_lines {
-        for line in input.lines() {
-            if line.is_empty() {
-                println!("#");
-            } else {
-                println!("# {line}");
-            }
-        }
-        return;
-    }
-
-    let mut cleaned_lines = Vec::new();
-    let mut empty_pending = false;
-
-    for line in input.lines() {
-        let trimmed_end = line.trim_end();
-        if strip_comments && trimmed_end.trim_start().starts_with('#') {
-            continue;
-        }
-
-        if trimmed_end.is_empty() {
-            if !cleaned_lines.is_empty() {
-                empty_pending = true;
-            }
-        } else {
-            if empty_pending {
-                cleaned_lines.push(String::new());
-                empty_pending = false;
-            }
-            cleaned_lines.push(trimmed_end.to_string());
-        }
-    }
-
-    for line in &cleaned_lines {
-        println!("{line}");
     }
 }

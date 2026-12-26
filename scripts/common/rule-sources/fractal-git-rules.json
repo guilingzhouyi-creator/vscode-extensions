@@ -1,7 +1,7 @@
 {
   "schema": "fractal-git-rules/v1",
   "generatedAt": "2026-10-24T08:32:58.507Z",
-  "totalRules": 37,
+  "totalRules": 46,
   "rules": [
     {
       "id": "FGT-COR-001",
@@ -64,6 +64,41 @@
       "summary": "Fractal Git domain gate guard: AST complexity constraints (CC <= 15), non-blocking I/O, and platform portability"
     },
     {
+      "id": "FGT-HOOK-CUSTOM",
+      "family": "HOOK",
+      "severity": "error",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "summary": "Custom lifecycle hook pipeline guard: record and reject operations blocked by configured policy-vault lifecycle hooks"
+    },
+    {
+      "id": "FGT-HOOK-NO-RUNNER",
+      "family": "HOOK",
+      "severity": "error",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "summary": "Constrained subprocess runner availability guard: fail closed when a ConstrainedCommand hook has no registered runner"
+    },
+    {
+      "id": "FGT-HOOK-SPAWN",
+      "family": "HOOK",
+      "severity": "error",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "summary": "Custom hook process spawn guard: block and record anomaly when a constrained custom hook subprocess fails to spawn"
+    },
+    {
+      "id": "FGT-HOOK-TIMEOUT",
+      "family": "HOOK",
+      "severity": "error",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "summary": "Custom hook wall-clock budget guard: terminate the hook process tree and block when execution exceeds timeout_ms"
+    },
+    {
+      "id": "FGT-HOOK-WASM-UNSUPPORTED",
+      "family": "HOOK",
+      "severity": "error",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "summary": "Wasm hook sandbox reservation guard: fail closed on unimplemented WasmReserved custom hook runtime declarations"
+    },
+    {
       "id": "FGT-CAS-001",
       "family": "CAS",
       "severity": "warning",
@@ -92,6 +127,34 @@
       "family": "SAF",
       "severity": "error",
       "summary": "Documented unsafe block safety proof guard: Prohibit bare undocumented unsafe blocks in Rust crates"
+    },
+    {
+      "id": "FGT-SEC-HOOK-MUTATION",
+      "family": "SEC",
+      "severity": "error",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "summary": "Custom hook container anti-mutation guard: block and log anomaly when a hook modifies protected .taxis state during a blocking phase"
+    },
+    {
+      "id": "FGT-SEC-HOOK-PATH",
+      "family": "SEC",
+      "severity": "error",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "summary": "Custom hook path confinement guard: reject hook program or pin paths that escape the workspace root or target .taxis internals"
+    },
+    {
+      "id": "FGT-SEC-HOOK-SHELL",
+      "family": "SEC",
+      "severity": "error",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "summary": "Custom hook shell invocation guard: block unpinned shell binaries and forbidden inline execution flags"
+    },
+    {
+      "id": "FGT-SEC-HOOK-TAMPER",
+      "family": "SEC",
+      "severity": "error",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "summary": "Custom hook SM3 pin integrity guard: fail closed and quarantine anomaly on missing or mismatched pinned target SM3 digests"
     },
     {
       "id": "FGT-ERR-001",

@@ -13,7 +13,14 @@
 //! Domain Governance Rules: FGT-MSG-004 (vocabulary), FGT-MSG-005 (unresolved markers),
 //!   FGT-MSG-008 (batch codenames).
 
+#[path = "lexicon_terms.rs"]
+mod lexicon_terms;
+
 use super::ac_matcher::AcMatcher;
+use lexicon_terms::{
+    DISMISSIVE_TERMS, HYPERBOLE_TERMS, MULTIWORD_FORBIDDEN_PHRASES, PROMOTIONAL_TERMS,
+    PROVISIONAL_TERMS,
+};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -30,249 +37,6 @@ pub struct LexiconFinding {
     /// Human readable explanation.
     pub message: String,
 }
-
-/// Provisional or offhand wording that must not stand in for a technical statement.
-const PROVISIONAL_TERMS: &[&str] = &[
-    "wip",
-    "temp",
-    "tmp",
-    "hack",
-    "hacky",
-    "hacks",
-    "placeholder",
-    "placeholders",
-    "bandaid",
-    "stopgap",
-    "patchy",
-    "tentative",
-    "provisional",
-    "临时",
-    "暂存",
-    "暂时",
-    "凑合",
-    "随便",
-    "粗略",
-    "先这样",
-    "待处理",
-    "后续再看",
-    "占位",
-    "随便改改",
-    "打补丁",
-    "临时方案",
-    "草率",
-];
-
-/// Stylistic hyperbole that asserts quality instead of describing behaviour.
-const HYPERBOLE_TERMS: &[&str] = &[
-    "perfect",
-    "perfection",
-    "flawless",
-    "ultimate",
-    "bulletproof",
-    "unbeatable",
-    "invincible",
-    "godtier",
-    "peerless",
-    "industrialgrade",
-    "enterprisegrade",
-    "stateoftheart",
-    "bestinclass",
-    "oracle",
-    "oracles",
-    "绝对",
-    "彻底",
-    "完美",
-    "完美无瑕",
-    "极致",
-    "终极",
-    "史无前例",
-    "彻底解决",
-    "完全消除",
-    "永不",
-    "绝不",
-    "绝无",
-    "工业级",
-    "顶尖",
-    "顶级",
-    "天花板",
-    "最强",
-    "无懈可击",
-    "超强",
-    "万能",
-    "零缺陷",
-    "永不崩溃",
-    "九重门禁",
-    "9重防御",
-    "九重防御",
-    "案卷施工",
-    "四阶段案卷",
-    "规则金字塔",
-    "神喻",
-    "神谕",
-];
-
-/// Peerless and dismissive wording that carries no technical meaning.
-const DISMISSIVE_TERMS: &[&str] = &[
-    "garbage",
-    "rubbish",
-    "trash",
-    "shitty",
-    "horrible",
-    "terrible",
-    "worthless",
-    "disaster",
-    "catastrophe",
-    "useless",
-    "idiotic",
-    "垃圾",
-    "一团糟",
-    "稀烂",
-    "稀碎",
-    "毫无意义",
-    "彻底失败",
-    "毫无价值",
-    "致命缺陷",
-    "严重崩溃",
-    "烂代码",
-    "废物",
-];
-
-/// Promotional and meta narrative vocabulary.
-const PROMOTIONAL_TERMS: &[&str] = &[
-    "gamechanger",
-    "groundbreaking",
-    "paradigmshift",
-    "revolutionary",
-    "monumental",
-    "milestone",
-    "humble",
-    "pragmatic",
-    "pragmatism",
-    "低调中肯",
-    "求真务实",
-    "宣扬性词汇",
-    "移除宣扬性词汇",
-    "调整文案语调",
-    "风格升级",
-    "实事求是",
-    "语调优化",
-    "拒绝浮夸",
-    "自吹自擂",
-    "标杆",
-    "跨时代",
-    "划时代",
-    "重磅",
-    "里程碑式",
-    "突破性",
-    "颠覆性",
-    "重塑",
-    "飞跃",
-    "震撼",
-    "史诗级",
-    "跨越式",
-    "全部pass",
-    "全部通过",
-    "退出码0全部验证完毕",
-    "门禁全部pass",
-    "全部验证完毕",
-    "完美闭环",
-    "彻底清零",
-    "全量通过并合规",
-    "零违规零错误",
-    "零缺陷全部达标",
-];
-
-/// Multi-word or hyphenated English phrases synced with `commit-msg-forbidden-terms.json`.
-const MULTIWORD_FORBIDDEN_PHRASES: &[&str] = &[
-    "quick fix",
-    "quick-fix",
-    "quick-and-dirty",
-    "for now",
-    "ad hoc",
-    "ad-hoc",
-    "band aid",
-    "band-aid",
-    "half baked",
-    "half-baked",
-    "rough draft",
-    "casual commit",
-    "update code",
-    "fix bug",
-    "silver bullet",
-    "zero bug",
-    "zero-bug",
-    "god tier",
-    "god-tier",
-    "industrial grade",
-    "industrial-grade",
-    "enterprise grade",
-    "enterprise-grade",
-    "state of the art",
-    "state-of-the-art",
-    "best in class",
-    "best-in-class",
-    "completely solved",
-    "fully eliminated",
-    "never fails",
-    "never fail",
-    "absolutely safe",
-    "absolutely correct",
-    "absolutely flawless",
-    "100% safe",
-    "100% secure",
-    "100% fixed",
-    "100% working",
-    "100% reliable",
-    "100% guaranteed",
-    "total crap",
-    "complete mess",
-    "useless code",
-    "broken beyond repair",
-    "game changer",
-    "game-changer",
-    "paradigm shift",
-    "epoch making",
-    "epoch-making",
-    "quantum leap",
-    "milestone breakthrough",
-    "tone down",
-    "low key",
-    "low-key",
-    "stay humble",
-    "truth seeking",
-    "truth-seeking",
-    "down to earth",
-    "down-to-earth",
-    "meta narrative",
-    "meta-narrative",
-    "style refactoring",
-    "style upgrade",
-    "factual and pragmatic",
-    "perfect closed loop",
-    "perfect closed-loop",
-    "completely cleared",
-    "zero violations",
-    "zero violation",
-    "exit code 0",
-    "return code 0",
-    "exit status 0",
-    "without errors",
-    "without error",
-    "all tests pass",
-    "all tests passed",
-    "all tests green",
-    "all gates pass",
-    "all gates passed",
-    "all green",
-    "100% pass",
-    "100% passed",
-    "nine-fold gate",
-    "nine-fold gates",
-    "nine-fold defense",
-    "9-fold gate",
-    "9-fold gates",
-    "9-fold defense",
-];
 
 /// Every CJK forbidden term across all four categories requiring containment matching.
 const CJK_CONTAINMENT_TERMS: &[&str] = &[
@@ -606,7 +370,7 @@ fn mask_uppercase_rule_ids(line: &str) -> Cow<'_, str> {
         return Cow::Borrowed(line);
     }
     let bytes = line.as_bytes();
-    let mut masked: Option<Vec<u8>> = None;
+    let mut masked: Vec<u8> = Vec::new();
     let mut idx = 0usize;
     while idx < bytes.len() {
         if bytes[idx].is_ascii_uppercase() {
@@ -622,20 +386,26 @@ fn mask_uppercase_rule_ids(line: &str) -> Cow<'_, str> {
             let prev_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
             let next_ok = idx == bytes.len() || !bytes[idx].is_ascii_alphanumeric();
             if prev_ok && next_ok && is_uppercase_rule_shape(slice) {
-                let buf = masked.get_or_insert_with(|| line.as_bytes().to_vec());
-                buf[start..idx].fill(b' ');
+                mask_rule_span(&mut masked, bytes, start..idx);
             }
         } else {
             idx += 1;
         }
     }
-    match masked {
-        Some(buf) => match String::from_utf8(buf) {
-            Ok(text) => Cow::Owned(text),
-            Err(_) => Cow::Borrowed(line),
-        },
-        None => Cow::Borrowed(line),
+    if masked.is_empty() {
+        return Cow::Borrowed(line);
     }
+    match String::from_utf8(masked) {
+        Ok(text) => Cow::Owned(text),
+        Err(_) => Cow::Borrowed(line),
+    }
+}
+
+fn mask_rule_span(masked: &mut Vec<u8>, bytes: &[u8], span: std::ops::Range<usize>) {
+    if masked.is_empty() {
+        masked.extend_from_slice(bytes);
+    }
+    masked[span].fill(b' ');
 }
 
 /// Returns compiled Aho-Corasick matcher for multi-word forbidden phrases.
@@ -741,16 +511,6 @@ fn for_each_token<'a, F: FnMut(&'a str)>(lower: &'a str, mut callback: F) {
     }
 }
 
-/// Splits lower-cased text into word and CJK-run tokens.
-///
-/// Retained for external callers; internally `for_each_token` operates with zero vector allocations.
-#[allow(dead_code)]
-pub fn tokenize(lower: &str) -> Vec<&str> {
-    let mut tokens = Vec::with_capacity(lower.len() / 8 + 4);
-    for_each_token(lower, |token| tokens.push(token));
-    tokens
-}
-
 /// Whether a character belongs to a CJK block.
 fn is_cjk_char(character: char) -> bool {
     let code = character as u32;
@@ -834,7 +594,8 @@ fn find_unresolved_marker(lower_line: &str) -> Option<String> {
 /// so each word paid the `char`-predicate trimming cost twice.
 fn find_batch_codename(lower_line: &str) -> Option<String> {
     let mut previous: Option<&str> = None;
-    let mut pairing: Option<String> = None;
+    let mut pairing: Option<(&str, &str)> = None;
+    let mut bare: Option<&str> = None;
     for raw_word in lower_line.split_whitespace() {
         let cleaned = raw_word.trim_matches(|character: char| !character.is_alphanumeric());
         if cleaned.is_empty() {
@@ -842,20 +603,24 @@ fn find_batch_codename(lower_line: &str) -> Option<String> {
         }
         // A bare codename outranks any pairing seen earlier.
         if is_batch_token(cleaned) {
-            return Some(cleaned.to_string());
+            bare = Some(cleaned);
+            break;
         }
         if pairing.is_none() {
             if let Some(first) = previous {
                 if matches!(first, "sprint" | "pass" | "phase" | "段" | "批次")
                     && cleaned.chars().all(|character| character.is_ascii_digit())
                 {
-                    pairing = Some(format!("{first} {cleaned}"));
+                    pairing = Some((first, cleaned));
                 }
             }
         }
         previous = Some(cleaned);
     }
-    pairing
+    if let Some(token) = bare {
+        return Some(token.to_owned());
+    }
+    pairing.map(|(first, second)| format!("{first} {second}"))
 }
 
 /// Whether a single token is a bare batch codename.

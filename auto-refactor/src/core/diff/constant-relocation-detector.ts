@@ -5,7 +5,7 @@
  *     for constants, enabling Anti-Gaming debouncing and stable entity tracking across diffs.
  * Dependencies & Triggers: Consumes ConstantEntity & ConstantSemanticFingerprint from
  *     core/intelligence/constant-identity.ts; re-exports extractConstantEntities from
- *     constant-entity-extractor.ts; consumed by patchQuality.ts, diffScore.ts,
+ *     constant-entity-extractor.ts; consumed by patch-quality.ts, diff-score.ts,
  *     and diffClassifier.ts.
  * Responsibilities:
  *     1. Perform bidirectional matching between Before and After constant entities.

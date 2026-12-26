@@ -22,18 +22,10 @@ pub(crate) const MAX_INSERT_LEN: usize = 127;
 pub(crate) const OPCODE_COPY: u8 = 0x80;
 
 /// Encodes a variable-length integer into Git's 7-bit little-endian delta header varint format.
-pub fn write_varint(mut value: usize, buffer: &mut Vec<u8>) {
-    loop {
-        let mut byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value > 0 {
-            byte |= 0x80;
-            buffer.push(byte);
-        } else {
-            buffer.push(byte);
-            break;
-        }
-    }
+#[inline(always)]
+pub fn write_varint(value: usize, buffer: &mut Vec<u8>) {
+    let (buf, len) = fg_core::math::encode_git_leb128(value as u64);
+    buffer.extend_from_slice(&buf[..len]);
 }
 
 /// Emits one Git copy opcode and its variable-length operand bytes.

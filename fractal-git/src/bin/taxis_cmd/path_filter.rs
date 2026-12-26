@@ -57,16 +57,19 @@ pub fn matches_any_pathspec(candidate_path: &str, pathspecs: &[String]) -> bool 
     false
 }
 
-/// Resolves a path within a tree object to its object ID.
+/// Resolves a path within a tree object to its `(mode, oid)` entry in O(tree_depth).
 /// Returns `None` if the path or any intermediate subtree does not exist.
-pub fn resolve_path_in_tree(
+pub fn resolve_entry_in_tree(
     view: &RepoView,
     root_tree_oid: &Oid,
     target_path: &str,
-) -> Option<Oid> {
+) -> Option<super::tree_view::TreeEntry> {
     let clean_path = target_path.trim_start_matches("./").trim_matches('/');
     if clean_path.is_empty() {
-        return Some(*root_tree_oid);
+        return Some(super::tree_view::TreeEntry {
+            mode: fg_core::models::FileMode::Directory,
+            oid: *root_tree_oid,
+        });
     }
 
     let mut current_tree_oid = *root_tree_oid;
@@ -78,7 +81,10 @@ pub fn resolve_path_in_tree(
         let entry_match = tree_ref.find_entry(segment_name).ok()??;
 
         if segment_index + 1 == segments.len() {
-            return Some(entry_match.oid);
+            return Some(super::tree_view::TreeEntry {
+                mode: entry_match.mode,
+                oid: entry_match.oid,
+            });
         }
         if !entry_match.mode.is_tree() {
             return None;
@@ -86,6 +92,16 @@ pub fn resolve_path_in_tree(
         current_tree_oid = entry_match.oid;
     }
     None
+}
+
+/// Resolves a path within a tree object to its object ID.
+/// Returns `None` if the path or any intermediate subtree does not exist.
+pub fn resolve_path_in_tree(
+    view: &RepoView,
+    root_tree_oid: &Oid,
+    target_path: &str,
+) -> Option<Oid> {
+    resolve_entry_in_tree(view, root_tree_oid, target_path).map(|entry| entry.oid)
 }
 
 /// Evaluates whether a commit modified any of the specified pathspecs relative to its parent(s).

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/account/account_repository.gd
 # 架构定位: Domain Repository / Persistence Engine
-# 依赖与触发: 上游: AuthService, GameBootstrap | 下游: FileAccess, DirAccess, AccountProfile | 配置: config/domains/account.json | 信号: 无
+# 依赖与触发: 上游: AuthService, GameBootstrap | 下游: FileAccess, DirAccess, AccountProfile | 配置:
+# config/domains/account.json | 信号: 无
 # 职责说明: 负责全域账号的物理仓储、双层缓存索引（ID与用户名）与原子持久化落盘。
 # 退出语义与设计依据: 业务域第一性原理 / 账号与槽位生命周期契约 / 事务型存档原子写入规范
 # ==============================================================================
@@ -126,7 +127,6 @@ func get_all_accounts() -> Dictionary:
 	return _accounts_cache.duplicate(false)
 
 # ==============================================================================
-# 四、数据装载与防损坏自愈引擎
 # ==============================================================================
 
 ## 从物理磁盘读取 registry_file，反序列化还原所有 AccountProfile 并建双层索引
@@ -156,7 +156,6 @@ func load_all() -> Dictionary:
 	if bool(load_result.get("success", false)):
 		return load_result
 
-	# 正档解析失败，触发防损坏自愈流程
 	if _auto_restore_enabled():
 		var backup_path := file_path + _get_backup_suffix()
 		if FileAccess.file_exists(backup_path):
@@ -173,6 +172,7 @@ func load_all() -> Dictionary:
 
 	return load_result
 
+## 从指定注册表 JSON 文件解析并重建账号内存索引
 func _load_from_file(file_path: String) -> Dictionary:
 	var file := FileAccess.open(file_path, FileAccess.READ)
 	if file == null:
@@ -206,6 +206,7 @@ func _load_from_file(file_path: String) -> Dictionary:
 
 	return {"success": true, "count": _accounts_cache.size(), "error_code": ""}
 
+## 反序列化单条原始账号字典并写入缓存与用户名反向索引
 func _register_raw_account(raw_account_payload: Variant) -> void:
 	if not raw_account_payload is Dictionary:
 		return
@@ -216,6 +217,7 @@ func _register_raw_account(raw_account_payload: Variant) -> void:
 	if not account.username.is_empty():
 		_username_index[account.username.to_lower()] = account.account_id
 
+## 扫描账号目录下的独立单账号分片文件以恢复注册表缓存
 func _recover_from_shards(accounts_directory: String) -> int:
 	var directory_access := DirAccess.open(accounts_directory)
 	if directory_access == null:
@@ -233,6 +235,7 @@ func _recover_from_shards(accounts_directory: String) -> int:
 	directory_access.list_dir_end()
 	return recovered
 
+## 读取并注册单个独立账号分片 JSON 文件
 func _load_and_register_single_shard(shard_file_path: String) -> bool:
 	if not FileAccess.file_exists(shard_file_path):
 		return false
@@ -289,11 +292,13 @@ func save_account(account: AccountProfile) -> Dictionary:
 		var shard_json := JSON.stringify(shard_payload, "\t")
 		var shard_write_result := _atomic_write_file(shard_path, shard_json)
 		if not bool(shard_write_result.get("success", false)):
+			_restore_failed_account_index(account, previous_account)
 			return {"success": false, "error_code": "SHARD_WRITE_FAILED", "detail": shard_write_result.get("error_code", "")}
 
 	# 2. 全局注册表原子落盘
 	var registry_write_result := _save_registry_internal()
 	if not bool(registry_write_result.get("success", false)):
+		_restore_failed_account_index(account, previous_account)
 		return {"success": false, "error_code": "REGISTRY_WRITE_FAILED", "detail": registry_write_result.get("error_code", "")}
 
 	return {
@@ -302,6 +307,15 @@ func save_account(account: AccountProfile) -> Dictionary:
 		"username": account.username,
 		"error_code": ""
 	}
+
+## 持久化失败时撤回本次内存索引变更
+func _restore_failed_account_index(account: AccountProfile, previous_account: AccountProfile) -> void:
+	_username_index.erase(account.username.to_lower())
+	if previous_account == null:
+		_accounts_cache.erase(account.account_id)
+		return
+	_accounts_cache[account.account_id] = previous_account
+	_username_index[previous_account.username.to_lower()] = previous_account.account_id
 
 ## 删除指定账号并原子落盘
 func delete_account(account_id: String) -> bool:
@@ -327,6 +341,7 @@ func delete_account(account_id: String) -> bool:
 	var save_result := _save_registry_internal()
 	return bool(save_result.get("success", false))
 
+## 将当前全部账号缓存序列化并通过原子写落盘至全局注册表
 func _save_registry_internal() -> Dictionary:
 	var registry_path := get_registry_file_path()
 	var accounts_directory := registry_path.get_base_dir()
@@ -353,6 +368,7 @@ func _save_registry_internal() -> Dictionary:
 # 六、底层事务原子写与文件操作
 # ==============================================================================
 
+## 调用底层原子写入器持久化文本并映射阶段错误码
 func _atomic_write_file(file_path: String, content: String) -> Dictionary:
 	var is_atomic_enabled: bool = _atomic_write_enabled()
 	var policy: String = GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "storage/backup_fail_policy", "abort")
@@ -377,22 +393,28 @@ func _atomic_write_file(file_path: String, content: String) -> Dictionary:
 		return {"success": false, "error_code": TemplateFormatter.format("BACKUP_FAILED: {error}", {"error": error_code})}
 	return {"success": false, "error_code": TemplateFormatter.format("RENAME_FAILED: {error}", {"error": error_code})}
 
+## 按配置开关清理账号目录下残留的临时文件
 func _cleanup_orphan_tmp_files(accounts_directory: String) -> void:
 	if not GameConfig.get_bool(DOMAIN_ACCOUNT_CONFIG, "storage/orphan_tmp_cleanup", true):
 		return
 	AtomicFileWriter.cleanup_orphan_tmp_files(accounts_directory, _get_tmp_suffix())
 
+## 读取是否启用原子文件写入开关
 func _atomic_write_enabled() -> bool:
 	return GameConfig.get_bool(DOMAIN_ACCOUNT_CONFIG, "storage/atomic_write", true)
 
+## 读取是否在主文件损坏时启用备份或分片自动恢复
 func _auto_restore_enabled() -> bool:
 	return GameConfig.get_bool(DOMAIN_ACCOUNT_CONFIG, "storage/auto_restore_enabled", true)
 
+## 读取是否启用独立单账号分片落盘开关
 func _save_individual_shards_enabled() -> bool:
 	return GameConfig.get_bool(DOMAIN_ACCOUNT_CONFIG, "storage/save_individual_shards", true)
 
+## 读取账号存储临时文件后缀配置
 func _get_tmp_suffix() -> String:
 	return GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "storage/tmp_suffix", DEFAULT_TMP_SUFFIX)
 
+## 读取账号存储备份文件后缀配置
 func _get_backup_suffix() -> String:
 	return GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "storage/backup_suffix", DEFAULT_BACKUP_SUFFIX)

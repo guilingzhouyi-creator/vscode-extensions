@@ -6,7 +6,7 @@
  *     enough syntax to blank out comments and literals without moving a single character, and it is
  *     the single place that maps a language or a file extension to that syntax.
  * Dependencies & Triggers: core types only; imported by `src/analyzers/*Modern.ts`, by the
- *     governance analyzer, and by content heuristics such as `core/intelligence/dataFlow.ts`.
+ *     governance analyzer, and by content heuristics such as `core/intelligence/data-flow.ts`.
  * Responsibilities: Split file content into raw lines and a same-length masked copy where comment,
  *     string/template and (opt-in) regular-expression bodies are spaces; carry block-comment/quote
  *     state across lines so multi-line constructs stay masked; publish the per-language comment,
@@ -46,6 +46,9 @@ export interface SourceMaskConfig {
 }
 
 import { sharedMemoryGovernor, CacheEvictionTier } from '../memory/memory-governor';
+import { defaultLanguageRegistry } from '../ast/language-registry';
+
+const RUNTIME_MASK_PRESETS = new Map<string, SourceMaskConfig>();
 
 /** Bitmask flag indicating a line is completely blank (whitespace only). */
 export const LINE_FLAG_BLANK = 1 << 0;
@@ -203,26 +206,10 @@ const DEFAULT_MASK: SourceMaskConfig = buildMaskConfig({
     hasMultilineTemplates: true,
 });
 
-/** File extension to canonical language id, for callers that only have a path. */
-const EXTENSION_LANGUAGE: Record<string, string> = {
-    '.ts': MASK_LANGUAGES.TYPESCRIPT,
-    '.tsx': MASK_LANGUAGES.TYPESCRIPT,
+/** Additional mask-only extensions not backed by a dedicated AST language spec. */
+const EXTRA_EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
     '.mts': MASK_LANGUAGES.TYPESCRIPT,
     '.cts': MASK_LANGUAGES.TYPESCRIPT,
-    '.js': MASK_LANGUAGES.JAVASCRIPT,
-    '.jsx': MASK_LANGUAGES.JAVASCRIPT,
-    '.mjs': MASK_LANGUAGES.JAVASCRIPT,
-    '.cjs': MASK_LANGUAGES.JAVASCRIPT,
-    '.py': MASK_LANGUAGES.PYTHON,
-    '.gd': MASK_LANGUAGES.GDSCRIPT,
-    '.rs': MASK_LANGUAGES.RUST,
-    '.go': MASK_LANGUAGES.GO,
-    '.sh': MASK_LANGUAGES.SHELL,
-    '.bash': MASK_LANGUAGES.SHELL,
-    '.zsh': MASK_LANGUAGES.SHELL,
-    '.ps1': MASK_LANGUAGES.POWERSHELL,
-    '.psm1': MASK_LANGUAGES.POWERSHELL,
-    '.psd1': MASK_LANGUAGES.POWERSHELL,
     '.html': MASK_LANGUAGES.JAVASCRIPT,
     '.htm': MASK_LANGUAGES.JAVASCRIPT,
     '.vue': MASK_LANGUAGES.TYPESCRIPT,
@@ -285,12 +272,21 @@ export function maskSourceText(content: string, config: SourceMaskConfig): Maske
     const raw = content.split('\n');
     const len = raw.length;
     const masked = new Array<string>(len);
+    const tables = getCompiledMaskTables(config);
+    const useFullRawMode = Boolean(config.rawStrings) || config.lineComment === COMMENT_HASH_LINE;
+    const useHtml =
+        !useFullRawMode && Boolean(config.htmlComment) && content.includes(HTML_COMMENT_OPEN);
     const state: MaskState = {
         inBlockComment: false,
         inHtmlComment: false,
         quoteCode: 0,
         rawString: null,
-        triggerTable: getTriggerTable(config),
+        triggerTable: useFullRawMode
+            ? tables.fullTable
+            : useHtml
+              ? tables.fastHtmlTable
+              : tables.fastTable,
+        searchRe: useFullRawMode ? null : useHtml ? tables.fastHtmlSearchRe : tables.fastSearchRe,
         close: config.blockComment?.close ?? '',
         config,
     };
@@ -311,6 +307,35 @@ export function maskSourceText(content: string, config: SourceMaskConfig): Maske
     return { raw, masked };
 }
 
+function clearMaskMemo(): void {
+    lastMaskContent = null;
+    lastMaskPreset = null;
+    lastMaskedSource = null;
+}
+
+/**
+ * Register or override a runtime source-masking preset for a language id.
+ *
+ * @param languageId - Canonical language identifier (e.g. `'zig'`).
+ * @param config - Comment and literal masking syntax for that language.
+ */
+export function registerSourceMaskConfig(languageId: string, config: SourceMaskConfig): void {
+    RUNTIME_MASK_PRESETS.set(languageId, Object.freeze({ ...config }));
+    if (lastMaskPreset !== null) clearMaskMemo();
+}
+
+/**
+ * Remove a previously registered runtime source-masking preset.
+ *
+ * @param languageId - Canonical language identifier to unregister.
+ * @returns True if a runtime preset existed and was removed, false otherwise.
+ */
+export function unregisterSourceMaskConfig(languageId: string): boolean {
+    const removed = RUNTIME_MASK_PRESETS.delete(languageId);
+    if (removed && lastMaskPreset !== null) clearMaskMemo();
+    return removed;
+}
+
 /**
  * Resolve a file path to a canonical language id.
  *
@@ -321,11 +346,14 @@ export function getLanguageIdFromPath(filePath: string): string | null {
     const lower = filePath.replace(/\\/g, '/').toLowerCase();
     const slash = lower.lastIndexOf('/');
     const dot = lower.lastIndexOf('.');
-    return dot <= slash ? null : (EXTENSION_LANGUAGE[lower.slice(dot)] ?? null);
+    if (dot <= slash) return null;
+    const ext = lower.slice(dot);
+    return (
+        defaultLanguageRegistry.getMaskLanguageForExtension(ext) ??
+        EXTRA_EXTENSION_LANGUAGE[ext] ??
+        null
+    );
 }
-
-/** Legacy alias for backward compatibility. */
-export const languageIdFromPath = getLanguageIdFromPath;
 
 /**
  * Resolve the masking syntax for a language id.
@@ -334,7 +362,8 @@ export const languageIdFromPath = getLanguageIdFromPath;
  * @returns The preset for that language, or the C-family default.
  */
 export function maskPresetForLanguage(languageId: string | null | undefined): SourceMaskConfig {
-    return languageId ? (SOURCE_MASK_PRESETS[languageId] ?? DEFAULT_MASK) : DEFAULT_MASK;
+    if (!languageId) return DEFAULT_MASK;
+    return RUNTIME_MASK_PRESETS.get(languageId) ?? SOURCE_MASK_PRESETS[languageId] ?? DEFAULT_MASK;
 }
 
 let lastMaskContent: string | null = null;
@@ -344,11 +373,7 @@ let lastMaskedSource: MaskedSource | null = null;
 sharedMemoryGovernor.register({
     name: 'SourceMask.lastMaskedSource',
     tier: CacheEvictionTier.Ephemeral,
-    clear: () => {
-        lastMaskContent = null;
-        lastMaskPreset = null;
-        lastMaskedSource = null;
-    },
+    clear: clearMaskMemo,
     getSize: () => (lastMaskedSource ? 1 : 0),
 });
 
@@ -482,9 +507,6 @@ export function getMaskedLines(content: string, languageId: string | null | unde
     return getMaskedSource(content, languageId).masked;
 }
 
-/** Legacy alias for backward compatibility. */
-export const maskedLinesOf = getMaskedLines;
-
 /**
  * Build the masked view of a file from its path alone.
  *
@@ -511,64 +533,119 @@ interface MaskState {
     quoteCode: number;
     /** Active raw string hash count, or null when scanning ordinary code. */
     rawString: number | null;
-    /** Precomputed 256-entry Latin-1 trigger table for the active config. */
+    /** Precomputed 128-entry ASCII trigger table for the active file variant. */
     triggerTable: Uint8Array;
+    /**
+     * Precompiled native RegExp trigger scanner for lines in normal state, or null when
+     * raw/fallback mode is active.
+     */
+    searchRe: RegExp | null;
     /** Block-comment closing delimiter, or empty string if none. */
     close: string;
     /** Active language masking syntax configuration. */
     config: SourceMaskConfig;
 }
 
-/** Trigger-character lookup table per config, built once per config instance. */
-const TRIGGER_TABLE_CACHE = new WeakMap<SourceMaskConfig, Uint8Array>();
+/** Precompiled trigger lookup tables and fast-path search regexes per config. */
+interface CompiledMaskTables {
+    fullTable: Uint8Array;
+    fastTable: Uint8Array;
+    fastHtmlTable: Uint8Array;
+    fastSearchRe: RegExp | null;
+    fastHtmlSearchRe: RegExp | null;
+}
+
+/** Trigger-character lookup tables per config, built once per config instance. */
+const COMPILED_TABLES_CACHE = new WeakMap<SourceMaskConfig, CompiledMaskTables>();
 
 /**
- * Populate quote and raw-string trigger entries in the lookup table.
+ * Build a pure ASCII character-class RegExp matching every TRIGGER_DIRECT entry in `table`.
  */
-function populateQuoteTriggers(table: Uint8Array, config: SourceMaskConfig): void {
-    if (config.quoteChars.includes(DOUBLE_QUOTE_STR) || config.rawStrings) {
-        table[CHAR_DOUBLE_QUOTE] = TRIGGER_DIRECT;
-        table[CHAR_LOWER_B] = TRIGGER_RAW_BC;
-        table[CHAR_LOWER_C] = TRIGGER_RAW_BC;
-        table[CHAR_LOWER_R] = TRIGGER_RAW_R;
+function buildTriggerSearchRegex(table: Uint8Array, includeHtmlOpen: boolean): RegExp | null {
+    const escaped: string[] = [];
+    for (let code = 0; code < ASCII_TABLE_SIZE; code++) {
+        if (table[code] === TRIGGER_DIRECT) {
+            escaped.push(`\\x${code.toString(16).padStart(2, '0')}`);
+        }
     }
-    for (let i = 0; i < config.quoteChars.length; i++) {
-        const code = config.quoteChars.charCodeAt(i);
-        if (code < ASCII_TABLE_SIZE) table[code] = TRIGGER_DIRECT;
-    }
+    if (escaped.length === 0) return includeHtmlOpen ? /<!--/ : null;
+    const charClass = `[${escaped.join('')}]`;
+    return includeHtmlOpen ? new RegExp(`${charClass}|<!--`) : new RegExp(charClass);
 }
 
 /**
- * Build the 128-entry lookup table for characters that can open a comment, literal or regex.
+ * Build and cache full and fast-path trigger tables for `config`.
  *
  * @param config - Comment and quote syntax of the language.
- * @returns A 128-byte lookup table cached by config identity.
+ * @returns Cached tables and native RegExp matchers keyed by config identity.
  */
-function getTriggerTable(config: SourceMaskConfig): Uint8Array {
-    const cached = TRIGGER_TABLE_CACHE.get(config);
+function buildFastMaskTable(config: SourceMaskConfig): Uint8Array {
+    const fastTable = new Uint8Array(ASCII_TABLE_SIZE);
+    if (config.rawStrings) fastTable[CHAR_DOUBLE_QUOTE] = TRIGGER_DIRECT;
+    for (let i = 0; i < config.quoteChars.length; i++) {
+        const code = config.quoteChars.charCodeAt(i);
+        if (code < ASCII_TABLE_SIZE) fastTable[code] = TRIGGER_DIRECT;
+    }
+    const lineChar = config.lineComment!.charCodeAt(0);
+    if (lineChar < ASCII_TABLE_SIZE) fastTable[lineChar] = TRIGGER_DIRECT;
+    const blockChar = config.blockComment?.open.charCodeAt(0);
+    if (blockChar !== undefined && blockChar < ASCII_TABLE_SIZE) {
+        fastTable[blockChar] = TRIGGER_DIRECT;
+    }
+    if (config.regexLiterals) fastTable[CHAR_SLASH] = TRIGGER_DIRECT;
+    return fastTable;
+}
+
+function getCompiledMaskTables(config: SourceMaskConfig): CompiledMaskTables {
+    const cached = COMPILED_TABLES_CACHE.get(config);
     if (cached) return cached;
 
-    const table = new Uint8Array(ASCII_TABLE_SIZE);
     if (!config.lineComment) {
-        table.fill(TRIGGER_DIRECT);
-        TRIGGER_TABLE_CACHE.set(config, table);
-        return table;
+        const table = new Uint8Array(ASCII_TABLE_SIZE).fill(TRIGGER_DIRECT);
+        const compiled: CompiledMaskTables = {
+            fullTable: table,
+            fastTable: table,
+            fastHtmlTable: table,
+            fastSearchRe: null,
+            fastHtmlSearchRe: null,
+        };
+        COMPILED_TABLES_CACHE.set(config, compiled);
+        return compiled;
     }
 
-    populateQuoteTriggers(table, config);
-    const lineChar = config.lineComment.charCodeAt(0);
-    if (lineChar < ASCII_TABLE_SIZE) table[lineChar] = TRIGGER_DIRECT;
-    if (config.blockComment && config.blockComment.open.length > 0) {
-        const blockChar = config.blockComment.open.charCodeAt(0);
-        if (blockChar < ASCII_TABLE_SIZE) table[blockChar] = TRIGGER_DIRECT;
-    }
-    if (config.regexLiterals) table[CHAR_SLASH] = TRIGGER_DIRECT;
-    if (config.htmlComment && table[CHAR_LESS_THAN] !== TRIGGER_DIRECT) {
-        table[CHAR_LESS_THAN] = TRIGGER_LT_PREFIX;
+    const fastTable = buildFastMaskTable(config);
+
+    const fastHtmlTable =
+        config.htmlComment && fastTable[CHAR_LESS_THAN] !== TRIGGER_DIRECT
+            ? (() => {
+                  const t = new Uint8Array(fastTable);
+                  t[CHAR_LESS_THAN] = TRIGGER_LT_PREFIX;
+                  return t;
+              })()
+            : fastTable;
+
+    const hasRawBase = config.quoteChars.includes(DOUBLE_QUOTE_STR) || Boolean(config.rawStrings);
+    const fullTable = hasRawBase ? new Uint8Array(fastHtmlTable) : fastHtmlTable;
+    if (hasRawBase) {
+        fullTable[CHAR_DOUBLE_QUOTE] = TRIGGER_DIRECT;
+        fullTable[CHAR_LOWER_B] = TRIGGER_RAW_BC;
+        fullTable[CHAR_LOWER_C] = TRIGGER_RAW_BC;
+        fullTable[CHAR_LOWER_R] = TRIGGER_RAW_R;
     }
 
-    TRIGGER_TABLE_CACHE.set(config, table);
-    return table;
+    const fastSearchRe = buildTriggerSearchRegex(fastTable, false);
+    const fastHtmlSearchRe = config.htmlComment
+        ? buildTriggerSearchRegex(fastTable, true)
+        : fastSearchRe;
+    const compiled: CompiledMaskTables = {
+        fullTable,
+        fastTable,
+        fastHtmlTable,
+        fastSearchRe,
+        fastHtmlSearchRe,
+    };
+    COMPILED_TABLES_CACHE.set(config, compiled);
+    return compiled;
 }
 
 /**
@@ -592,8 +669,17 @@ function scanQuotedSpan(
     quoteCode: number,
     state: MaskState,
 ): number {
+    const quoteChar = String.fromCharCode(quoteCode);
+    const firstEscape = line.indexOf('\\', startIndex);
+    const closeIdx = line.indexOf(quoteChar, startIndex);
+    if (firstEscape === -1 || (closeIdx !== -1 && closeIdx < firstEscape)) {
+        if (closeIdx === -1) return line.length;
+        state.quoteCode = 0;
+        return closeIdx + 1;
+    }
+
     const len = line.length;
-    let index = startIndex;
+    let index = firstEscape;
     while (index < len) {
         const code = line.charCodeAt(index);
         if (code === CHAR_BACKSLASH) {
@@ -972,15 +1058,51 @@ function isExtendedTriggerHit(line: string, index: number, trig: number): boolea
 }
 
 /**
+ * Walk backwards from an ASCII double quote to any `[bc]?r#*` raw-string opener at or after
+ * `minBound`.
+ */
+function adjustRawStringTrigger(line: string, quoteIdx: number, minBound: number): number {
+    const prev = line.charCodeAt(quoteIdx - 1);
+    if (prev !== CHAR_LOWER_R && prev !== CHAR_HASH) {
+        return quoteIdx;
+    }
+    let pos = quoteIdx - 1;
+    while (pos > minBound && line.charCodeAt(pos) === CHAR_HASH) {
+        pos--;
+    }
+    if (line.charCodeAt(pos) !== CHAR_LOWER_R) {
+        return quoteIdx;
+    }
+    if (pos > minBound) {
+        const prefix = line.charCodeAt(pos - 1);
+        if (prefix === CHAR_LOWER_B || prefix === CHAR_LOWER_C) {
+            pos--;
+        }
+    }
+    return isPrecededByIdentChar(line, pos) ? quoteIdx : pos;
+}
+
+/**
  * Advance `startIndex` to the next character that can trigger a comment, quote, or regex span.
  */
-function advanceToNextTrigger(line: string, startIndex: number, triggerTable: Uint8Array): number {
+function advanceToNextTrigger(
+    line: string,
+    startIndex: number,
+    triggerTable: Uint8Array,
+    checkRawBacktrack: boolean,
+): number {
     const len = line.length;
     for (let index = startIndex; index < len; index++) {
         const code = line.charCodeAt(index);
         const trig = triggerTable[code & 127];
         if (trig === 0 || code >= ASCII_TABLE_SIZE) continue;
-        if (trig === TRIGGER_DIRECT || isExtendedTriggerHit(line, index, trig)) {
+        if (trig === TRIGGER_DIRECT) {
+            if (checkRawBacktrack && code === CHAR_DOUBLE_QUOTE && index > startIndex) {
+                return adjustRawStringTrigger(line, index, startIndex);
+            }
+            return index;
+        }
+        if (isExtendedTriggerHit(line, index, trig)) {
             return index;
         }
     }
@@ -992,7 +1114,7 @@ function advanceToNextTrigger(line: string, startIndex: number, triggerTable: Ui
  */
 function advanceMaskIndex(line: string, nextPos: number, state: MaskState): number {
     if (!isNormalMaskState(state)) return nextPos;
-    return advanceToNextTrigger(line, nextPos, state.triggerTable);
+    return advanceToNextTrigger(line, nextPos, state.triggerTable, state.searchRe !== null);
 }
 
 /**
@@ -1076,7 +1198,16 @@ function maskLine(line: string, state: MaskState, config: SourceMaskConfig): str
     const len = line.length;
     if (len === 0) return line;
     if (isNormalMaskState(state)) {
-        const firstTrigger = advanceToNextTrigger(line, 0, state.triggerTable);
+        const searchRe = state.searchRe;
+        if (searchRe !== null) {
+            let firstTrigger = line.search(searchRe);
+            if (firstTrigger === -1) return line;
+            if (firstTrigger > 0 && line.charCodeAt(firstTrigger) === CHAR_DOUBLE_QUOTE) {
+                firstTrigger = adjustRawStringTrigger(line, firstTrigger, 0);
+            }
+            return maskLineFromIndex(line, firstTrigger, state, config);
+        }
+        const firstTrigger = advanceToNextTrigger(line, 0, state.triggerTable, false);
         if (firstTrigger >= len) return line;
         return maskLineFromIndex(line, firstTrigger, state, config);
     }

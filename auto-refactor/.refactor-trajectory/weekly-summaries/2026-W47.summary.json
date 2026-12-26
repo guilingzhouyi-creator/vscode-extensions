@@ -1,0 +1,35 @@
+{
+  "weekId": "2026-W47",
+  "startMs": 1795155605106,
+  "endMs": 1795155634164,
+  "totalRuns": 2,
+  "eloc": {
+    "processedTotal": 410894,
+    "uniqueTotal": 164261,
+    "changedTotal": 31092,
+    "semanticTotal": 24128
+  },
+  "qed": {
+    "mean": 0,
+    "min": 0,
+    "max": 0,
+    "kMean": 0
+  },
+  "debt": {
+    "totalAdded": 240,
+    "totalResolved": 91,
+    "totalRegressions": 42,
+    "netYield": -6.18,
+    "densityYield": -0.91
+  },
+  "meanCompositeScore": 98.99,
+  "gatePassRate": 50,
+  "stability": {
+    "zeroRegressionRuns": 1,
+    "zeroRegressionStreak": 1,
+    "semanticPurityRatio": 0.776,
+    "uniqueCoverageRatio": 0.3998,
+    "scoreFloor": 98.99,
+    "scoreCeiling": 98.99
+  }
+}

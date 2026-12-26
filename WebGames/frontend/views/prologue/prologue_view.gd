@@ -60,14 +60,17 @@ func on_screen_enter(screen_parameters: Dictionary = {}) -> void:
 	else:
 		load_prologue_node({})
 
+# facade: PrologueView 屏蔽私有标签页控制器，向外部状态机/测试契约提供稳定序章指令入口
 ## 向序章服务请求启动或读取当前 DAG 节点状态
 func load_prologue_node(request_payload: Dictionary = {}) -> Dictionary:
 	return _get_tabs().load_or_start_prologue(request_payload)
 
+# facade: PrologueView 屏蔽私有标签页控制器，向外部状态机/测试契约提供稳定分支抉择入口
 ## 触发选中一个序章分支选择 ID 并推进 DAG
 func choose_branch(choice_id: String) -> Dictionary:
 	return _get_tabs().advance_choice(choice_id)
 
+# facade: PrologueView 屏蔽私有标签页控制器，向外部状态机/测试契约提供稳定终结切屏入口
 ## 完结或跳过序章并交接到主页 HUD
 func complete_and_enter_hud(should_skip: bool = false) -> Dictionary:
 	return _get_tabs().complete_and_enter_hud(should_skip)

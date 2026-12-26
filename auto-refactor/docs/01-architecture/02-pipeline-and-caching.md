@@ -45,9 +45,9 @@ flowchart TD
 ```
 
 - **`manifest.json`**: Schema version gate (`CACHE_FORMAT_VERSION = 1`). Any version mismatch or missing numeric field triggers `rebuildManifest()` to purge and reinitialize the store.
-- **`fingerprints.jsonl` (L1)**: Stores `m` (`mtimeMs`), `s` (`size`), and `i` (`ino`). Matching `fs.statSync(filePath)` against L1 bypasses file reads and SHA-256 hashing completely.
-- **`results.jsonl` (L2)**: Stores composite `cacheKey` (`k`), normalized relative path (`p`), single-file `issues`, `metric`, and write timestamp (`ts`).
-- **`paths.jsonl` (L3)**: Maps normalized path (`pk`) to the latest `cacheKey` (`k`) for $O(1)$ hash-free lookup on warm scans.
+- **`fingerprints.jsonl` (L1)**: Stores `m` (`mtimeMs`), `s` (`size`), and `i` (`ino`) for persisted stat fingerprints.
+- **`results.jsonl` (L2)**: Stores composite `cacheKey` (`k`), normalized relative path (`p`), single-file `issues`, `metric`, and write timestamp (`ts`). Workspace scans and verified diff scans hash current file bytes before reusing a result.
+- **`paths.jsonl` (L3)**: Maps normalized path (`pk`) to the latest `cacheKey` (`k`). Diff callers that explicitly set `verifyDiskContent: false` can reuse a cached result by path after a metadata match. That mode can miss edits that preserve file size and modification time.
 
 ---
 

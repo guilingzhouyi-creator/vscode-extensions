@@ -127,6 +127,28 @@ describe('ARC2 & L1 crash recovery hardening', () => {
         expect(reloaded.get('src/recovered.ts')).toEqual(SAMPLE_FP_NEXT);
     });
 
+    it('falls back during settle when a checkpoint worker exits without a snapshot', async () => {
+        const workerFile = path.join(tempDir, 'empty-checkpoint-worker.js');
+        fs.writeFileSync(workerFile, 'process.exitCode = 0;\n');
+        const cacheDir = path.join(tempDir, 'cache');
+        const store = new CacheStore(cacheDir, tempDir);
+        store.writeL1('src/a.ts', SAMPLE_FP);
+        await store.flushAsync();
+
+        const internal = store as unknown as { l1Journal: L1Journal };
+        const journal = new L1Journal(store.dir, { checkpointBytes: 1, workerFile });
+        internal.l1Journal = journal;
+        expect(journal.load(new Map())).toBe(true);
+
+        store.writeL1('src/b.ts', SAMPLE_FP_NEXT);
+        await store.settleAsync();
+        expect(journal.isWorkerUnavailable).toBe(true);
+        expect(store.lastFlushError).toBeUndefined();
+        const reloaded = new CacheStore(cacheDir, tempDir);
+        expect(reloaded.lookupL1('src/a.ts')).toEqual(SAMPLE_FP);
+        expect(reloaded.lookupL1('src/b.ts')).toEqual(SAMPLE_FP_NEXT);
+    });
+
     it('clears lastFlushError during CacheStore settleAsync via fallback compaction', async () => {
         const cacheDir = path.join(tempDir, 'cache');
         const store = new CacheStore(cacheDir, tempDir);

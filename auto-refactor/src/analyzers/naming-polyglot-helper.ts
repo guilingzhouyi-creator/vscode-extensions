@@ -51,6 +51,10 @@ const MIN_POLYGLOT_VARIABLE_LENGTH = 3;
 const BENCHMARK_PREFIX = 'Benchmark';
 const FUZZ_PREFIX = 'Fuzz';
 const EXAMPLE_PREFIX = 'Example';
+const GO_TYPE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9]*$/;
+const PASCAL_CASE_RE = /^[A-Z][a-zA-Z0-9]*$/;
+const UPPER_SNAKE_RE = /^[A-Z][A-Z0-9_]*$/;
+const VAGUE_SET_CACHE = new WeakMap<readonly string[], ReadonlySet<string>>();
 
 /**
  * Builds a structured token-replacement remediation payload for polyglot naming findings.
@@ -311,7 +315,14 @@ export function isUntoleratedSingleLetter(varName: string): boolean {
  * @returns The configured blacklist, or the shared default when unset.
  */
 function resolveVagueBlacklist(pCtx: PolyglotNamingContext): ReadonlySet<string> {
-    return pCtx.opts.vagueBlacklist ? new Set(pCtx.opts.vagueBlacklist) : DEFAULT_VAGUE_BLACKLIST;
+    const custom = pCtx.opts.vagueBlacklist;
+    if (!custom) return DEFAULT_VAGUE_BLACKLIST;
+    let cached = VAGUE_SET_CACHE.get(custom);
+    if (!cached) {
+        cached = new Set(custom);
+        VAGUE_SET_CACHE.set(custom, cached);
+    }
+    return cached;
 }
 
 function auditVariableSingleLetterAndLength(
@@ -450,7 +461,7 @@ export function auditPolyglotVariable(
 function auditGoType(typeName: string, lineIdx: number, pCtx: PolyglotNamingContext): void {
     if (
         pCtx.opts.checkTypes !== false &&
-        (typeName.includes('_') || !/^[a-zA-Z][a-zA-Z0-9]*$/.test(typeName))
+        (typeName.includes('_') || !GO_TYPE_NAME_RE.test(typeName))
     ) {
         const suggested = toPascalCase(typeName);
         pCtx.issues.push(
@@ -597,7 +608,8 @@ function auditGoDeclarations(line: string, lineIdx: number, pCtx: PolyglotNaming
  * @param state - Mutable Go line scanning state.
  */
 function advanceGoBraceDepth(trimmed: string, state: GoLineScanState): void {
-    const codeOnly = trimmed.split('//')[0];
+    const commentIdx = trimmed.indexOf('//');
+    const codeOnly = commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed;
     state.braceDepth += calculateBraceDelta(codeOnly);
     if (state.braceDepth < 0) state.braceDepth = 0;
     if (state.testFunctionDepth >= 0 && state.braceDepth <= state.testFunctionDepth) {
@@ -650,7 +662,7 @@ function scanGoLine(
 }
 
 function auditGDScriptClass(className: string, lineIdx: number, pCtx: PolyglotNamingContext): void {
-    if (pCtx.opts.checkTypes !== false && !/^[A-Z][a-zA-Z0-9]*$/.test(className)) {
+    if (pCtx.opts.checkTypes !== false && !PASCAL_CASE_RE.test(className)) {
         const suggested = toPascalCase(className);
         pCtx.issues.push(
             pCtx.mkIssue({
@@ -692,7 +704,7 @@ function auditGDScriptImportAlias(
     lineIdx: number,
     pCtx: PolyglotNamingContext,
 ): void {
-    if (pCtx.opts.checkTypes !== false && !/^[A-Z][a-zA-Z0-9]*$/.test(aliasName)) {
+    if (pCtx.opts.checkTypes !== false && !PASCAL_CASE_RE.test(aliasName)) {
         const suggested = toPascalCase(aliasName);
         pCtx.issues.push(
             pCtx.mkIssue({
@@ -734,7 +746,7 @@ function auditGDScriptConstant(
     lineIdx: number,
     pCtx: PolyglotNamingContext,
 ): void {
-    if (pCtx.opts.checkGlobals !== false && !/^[A-Z][A-Z0-9_]*$/.test(constName)) {
+    if (pCtx.opts.checkGlobals !== false && !UPPER_SNAKE_RE.test(constName)) {
         const suggested = toUpperSnakeCase(constName);
         pCtx.issues.push(
             pCtx.mkIssue({
@@ -894,7 +906,10 @@ export function auditPolyglotSource(
     const auditor = createPolyglotLineAuditor(ext, pCtx);
     if (!auditor) return;
 
-    const lines = pCtx.ctx?.lines ?? content.split(/\r?\n/);
+    const lines =
+        pCtx.ctx?.lines && (pCtx.ctx.content === undefined || pCtx.ctx.content === content)
+            ? pCtx.ctx.lines
+            : content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (line) {

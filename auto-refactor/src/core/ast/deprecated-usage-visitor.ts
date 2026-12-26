@@ -19,22 +19,12 @@ import * as ts from 'typescript';
 import type { Issue } from '../types';
 import { SEVERITY_WARNING } from '../types';
 import { loc } from '../../utils/ast';
-import { ANALYZER_GOVERNANCE } from '../scoring/dimensionLiterals';
+import { ANALYZER_GOVERNANCE } from '../scoring/dimension-literals';
 
 import { isTestFilePath } from '../path';
 
 /** Canonical rule identifier for deprecated usage in production code. */
 export const MOD_DEP_RULE_ID = 'MOD-DEP-001';
-
-/**
- * Checks whether a file path represents unit, integration, or spec test code.
- *
- * @param filePath - Repository relative POSIX file path.
- * @returns True if path matches test conventions.
- */
-export function isTestFile(filePath: string): boolean {
-    return isTestFilePath(filePath);
-}
 
 /**
  * Inspects leading comments and JSDoc of an AST node for @deprecated tags.
@@ -236,7 +226,7 @@ export function auditDeprecatedUsages(
 ): Issue[] {
     // Exclusion: tests legitimately consume deprecated APIs
     // for backward-compatibility verification
-    if (isTestFile(filePath)) {
+    if (isTestFilePath(filePath)) {
         return [];
     }
 

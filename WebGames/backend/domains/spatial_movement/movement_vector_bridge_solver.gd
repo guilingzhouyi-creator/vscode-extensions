@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/spatial_movement/movement_vector_bridge_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/spatial_movement.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/spatial_movement.json | 信号: EventBus 领域广播
 # 职责说明: 将文字方位动词解析为连续物理速度向量，计算地形阻抗与负重衰减 优化: 引入 DirectionAliasIndex 静态倒排映射缓存与结构化参数，消除热路径高频配置读与循环比对
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
@@ -11,20 +12,29 @@
 class_name MovementVectorBridgeSolver
 extends RefCounted
 
+const DEFAULT_AGILITY_REFERENCE: float = 10.0
+const DEFAULT_AGILITY_FACTOR_PER_POINT: float = 0.005
+const DEFAULT_AGILITY_FACTOR_FLOOR: float = 0.5
+const DEFAULT_LOAD_THRESHOLD_KG: float = 30.0
+const DEFAULT_LOAD_EXCESS_DIVISOR: float = 100.0
+const DEFAULT_LOAD_PENALTY_FLOOR: float = 0.2
+const DEFAULT_IMPEDANCE_FLOOR: float = 0.1
+const DEFAULT_FACING_THRESHOLD_SQUARED: float = 0.0001
+
 ## 结构化缓存：移动核心参数
 class MovementParams extends RefCounted:
-	var agility_reference: float = 10.0
-	var agility_factor_per_point: float = 0.005
-	var agility_factor_min: float = 0.5
-	var load_threshold: float = 30.0
-	var load_divisor: float = 100.0
-	var load_penalty_min: float = 0.2
-	var impedance_floor: float = 0.1
-	var facing_threshold_squared: float = 0.0001
+	var agility_reference: float = MovementVectorBridgeSolver.DEFAULT_AGILITY_REFERENCE
+	var agility_factor_per_point: float = MovementVectorBridgeSolver.DEFAULT_AGILITY_FACTOR_PER_POINT
+	var agility_factor_min: float = MovementVectorBridgeSolver.DEFAULT_AGILITY_FACTOR_FLOOR
+	var load_threshold: float = MovementVectorBridgeSolver.DEFAULT_LOAD_THRESHOLD_KG
+	var load_divisor: float = MovementVectorBridgeSolver.DEFAULT_LOAD_EXCESS_DIVISOR
+	var load_penalty_min: float = MovementVectorBridgeSolver.DEFAULT_LOAD_PENALTY_FLOOR
+	var impedance_floor: float = MovementVectorBridgeSolver.DEFAULT_IMPEDANCE_FLOOR
+	var facing_threshold_squared: float = MovementVectorBridgeSolver.DEFAULT_FACING_THRESHOLD_SQUARED
 
 static var _alias_table: Dictionary = {}
 static var _cached_movement_parameters: MovementParams = null
-## 缓存构建时的配置热重载版本（不一致即重建，修复热重载失效）
+## 缓存构建时的配置热重载版本（版本变更时重建缓存）
 static var _cached_config_version: int = -1
 
 ## 缓存新鲜度守卫：未构建或配置热重载版本推进时触发重建
@@ -34,7 +44,7 @@ static func _ensure_cache_fresh() -> void:
 
 ## 预编译倒排索引表与结构化参数（启动首用或配置热重载版本推进时触发）
 static func init_or_rebuild_cache() -> void:
-	var aliases: Dictionary = GameConfig.get_dict("domains.spatial_movement", "movement/direction_aliases", {})
+	var aliases: Dictionary = GameConfig.get_dict(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/direction_aliases", {})
 	var table: Dictionary = {}
 	for direction_key in aliases:
 		var raw_alias: Variant = aliases[direction_key]
@@ -60,17 +70,18 @@ static func init_or_rebuild_cache() -> void:
 	_alias_table = table
 
 	var movement_parameters := MovementParams.new()
-	movement_parameters.agility_reference = GameConfig.get_float("domains.spatial_movement", "movement/agi_reference_stat", 10.0)
-	movement_parameters.agility_factor_per_point = GameConfig.get_float("domains.spatial_movement", "movement/agi_factor_per_point", 0.005)
-	movement_parameters.agility_factor_min = GameConfig.get_float("domains.spatial_movement", "movement/agi_factor_min", 0.5)
-	movement_parameters.load_threshold = GameConfig.get_float("domains.spatial_movement", "movement/load_threshold_kg", 30.0)
-	movement_parameters.load_divisor = GameConfig.get_float("domains.spatial_movement", "movement/load_excess_divisor", 100.0)
-	movement_parameters.load_penalty_min = GameConfig.get_float("domains.spatial_movement", "movement/load_penalty_min", 0.2)
-	movement_parameters.impedance_floor = GameConfig.get_float("domains.spatial_movement", "movement/impedance_floor", 0.1)
-	movement_parameters.facing_threshold_squared = GameConfig.get_float("domains.spatial_movement", "movement/facing_threshold_sq", 0.0001)
+	movement_parameters.agility_reference = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/agi_reference_stat", DEFAULT_AGILITY_REFERENCE)
+	movement_parameters.agility_factor_per_point = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/agi_factor_per_point", DEFAULT_AGILITY_FACTOR_PER_POINT)
+	movement_parameters.agility_factor_min = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/agi_factor_min", DEFAULT_AGILITY_FACTOR_FLOOR)
+	movement_parameters.load_threshold = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/load_threshold_kg", DEFAULT_LOAD_THRESHOLD_KG)
+	movement_parameters.load_divisor = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/load_excess_divisor", DEFAULT_LOAD_EXCESS_DIVISOR)
+	movement_parameters.load_penalty_min = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/load_penalty_min", DEFAULT_LOAD_PENALTY_FLOOR)
+	movement_parameters.impedance_floor = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/impedance_floor", DEFAULT_IMPEDANCE_FLOOR)
+	movement_parameters.facing_threshold_squared = GameConfig.get_float(GameConfigTables.DOMAINS_SPATIAL_MOVEMENT, "movement/facing_threshold_sq", DEFAULT_FACING_THRESHOLD_SQUARED)
 	_cached_movement_parameters = movement_parameters
 	_cached_config_version = GameConfig.config_reload_version()
 
+## 将指定方向向量的一组别名标准化后登记到方向倒排表
 static func _register_aliases_for_vector(table: Dictionary, raw_aliases: Array, direction_vector: Vector2) -> void:
 	for alias in raw_aliases:
 		var key := str(alias).strip_edges().to_upper()

@@ -82,6 +82,7 @@ fn scan_typography_line(line_number: usize, line: &str, findings: &mut Vec<Typog
 
 /// Finds the first zero-width or bidirectional control character.
 fn find_zero_width(line: &str) -> Option<String> {
+    let mut found_code: Option<u32> = None;
     for character in line.chars() {
         let code = character as u32;
         let is_invisible = matches!(
@@ -89,10 +90,11 @@ fn find_zero_width(line: &str) -> Option<String> {
             0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFEFF
         );
         if is_invisible {
-            return Some(format!("U+{code:04X}"));
+            found_code = Some(code);
+            break;
         }
     }
-    None
+    found_code.map(|code| format!("U+{code:04X}"))
 }
 
 /// Finds the first decorative emoji outside the ASCII and CJK ranges.

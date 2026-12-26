@@ -112,8 +112,7 @@ export interface ScanOptions {
     respectGitignore?: boolean;
     failOnAnalyzerError?: boolean;
     /**
-     * TS/JS-family parser: 'typescript' (default) or 'oxc' (Rust oxc-parser, byte-equivalent
-     * normalized output). Rust files are unaffected.
+     * TS/JS-family parser. Defaults to 'oxc'. The legacy 'typescript' value also selects Oxc.
      */
     parser?: ParserKind;
     /** Write the rendered report to this file instead of stdout (machine-readable output). */
@@ -743,17 +742,17 @@ export { DataArchitectureAnalyzer } from './analyzers/data-architecture';
 export { TestModernityAnalyzer } from './analyzers/test-modernity';
 export { DependencyLayoutAnalyzer } from './analyzers/dependency-layout';
 export { GateArchitectureAnalyzer } from './analyzers/gate-architecture';
-export * from './core/intelligence/semanticComplexity';
+export * from './core/intelligence/semantic-complexity';
 export * from './core/intelligence/dataArchitecture';
 export * from './core/intelligence/testModernity';
-export * from './core/intelligence/dependencyLayout';
-export * from './core/intelligence/semanticArchitecture';
-export { detectProjectProfile, inferDirectorySemantic } from './core/profiler/projectProfiler';
+export * from './core/intelligence/dependency-layout';
+export * from './core/intelligence/semantic-architecture';
+export { detectProjectProfile, inferDirectorySemantic } from './core/profiler/project-profiler';
 export {
     evaluateScaleGrade,
     getTunedThresholds,
     getTunedAnalyzerOptions,
-} from './core/profiler/scaleTuner';
+} from './core/profiler/scale-tuner';
 export * from './core/governance';
 export * from './core/ast/swar';
 export * from './core/praxis';
@@ -761,7 +760,7 @@ export * from './core/types';
 export * from './core/memory/types';
 export * from './core/memory/reviewMemory';
 export * from './core/memory/domainFingerprint';
-export * from './core/memory/semanticMatcher';
+export * from './core/memory/semantic-matcher';
 export * from './core/scoring/scoringTypes';
 export * from './core/scoring/qualityScorer';
 export * from './core/scoring/autonomy-scorer';
@@ -769,7 +768,7 @@ export * from './core/intelligence/dependency-provenance';
 export { printAutonomyAssessment } from './core/reporting/quality-printer';
 export * from './core/trajectory/types';
 export * from './core/trajectory/changeTrajectory';
-export * from './core/trajectory/anomalyDetector';
+export * from './core/trajectory/anomaly-detector';
 export * from './core/guidance/agentConstraintGenerator';
 export * from './core/router/diffClassifier';
 export * from './core/router/sparseRuleRouter';
@@ -793,17 +792,17 @@ export {
     queryContextSlice,
     queryAgentConstraints,
     scanAsymmetric,
-} from './core/intelligence/apiQueries';
+} from './core/intelligence/api-queries';
 
 // ---- Re-export Pluggable & Governance Extensions ----
-export * from './core/governance/semanticLiterals';
-export * from './core/reporters/reporterRegistry';
-export * from './core/memory/trainingExporter';
+export * from './core/governance/semantic-literals';
+export * from './core/reporters/reporter-registry';
+export * from './core/memory/training-exporter';
 export {
     detectMaturityTier,
     detectProjectArchetype,
     ProjectArchetype,
-} from './core/profiler/projectProfiler';
+} from './core/profiler/project-profiler';
 export {
     routeArchetypeToAnalyzers,
     ARCHETYPE_ANALYZER_MATRIX,
@@ -812,7 +811,7 @@ export type { ActivatedReviewersSummary } from './core/types';
 export {
     getMaturityTunedThresholds,
     getMaturityTunedAnalyzerOptions,
-} from './core/profiler/scaleTuner';
+} from './core/profiler/scale-tuner';
 export { ImportedSymbolRef, SymbolImpactAnalysis } from './core/dependency-graph';
 export { NEED_RUNTIME_EVIDENCE, IssueEvidence } from './core/types';
 export {
@@ -831,13 +830,13 @@ export {
     countDuplicateLines,
     IncrementalMetrics,
     IncrementalOptions,
-} from './core/intelligence/dataFlow';
-export { buildContextSlice } from './core/intelligence/contextSlice';
+} from './core/intelligence/data-flow';
+export { buildContextSlice } from './core/intelligence/context-slice';
 export type {
     ContextSlice,
     ContextSliceRegion,
     ContextSliceOptions,
-} from './core/intelligence/contextSlice';
+} from './core/intelligence/context-slice';
 // ---- Quality Quantification & Scoring Engine ----
 export * from './core/scoring';
 export * from './core/math';
@@ -850,7 +849,7 @@ export * from './core/data-structures/id-interner';
 export * from './core/dynamic';
 
 // ---- Audit Snapshot & Sandbox Baseline Extensions ----
-export * from './core/snapshot/snapshotManager';
+export * from './core/snapshot/snapshot-manager';
 
 // ---- Unified Semantic IR & Topology Graph ----
 export * from './core/semantic/types';
@@ -895,10 +894,10 @@ export * from './core/trajectory';
 // ---- Fine-Grained AST Slice & Sparse MoE Router ----
 export * from './core/experts';
 export * from './core/router/sliceTypes';
-export * from './core/router/sliceExtractor';
+export * from './core/router/slice-extractor';
 export * from './core/router/sparseMoEGate';
 export * from './core/router/adaptive-bias-router';
-export * from './core/intelligence/callChainImpactTracer';
+export * from './core/intelligence/call-chain-impact-tracer';
 
 // ---- Compact Agent Prompt Protocol (CAPP) & Localized Slice Audit ----
 export * from './core/guidance/agentConstraintGenerator';
@@ -984,3 +983,15 @@ export type {
     SemanticAdapterCapabilities,
     SemanticExtractionKind,
 } from './core/semantic/adapters/base';
+export {
+    registerPluginPack,
+    unregisterPluginPack,
+    defaultPluginPackRegistry,
+    PluginPackRegistry,
+} from './core/plugins/plugin-pack-registry';
+export type {
+    PluginPack,
+    AnalyzerDescriptor,
+    AnalyzerStage,
+    PluginPackRegistrationReceipt,
+} from './core/plugins/plugin-pack-types';

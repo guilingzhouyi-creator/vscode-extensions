@@ -25,19 +25,24 @@ pub enum SectionTag {
     Refs,
     /// Staging index: ordered path to (mode, object id, stage) records.
     Indx,
+    /// Repository configuration: ordered `(section, subsection, name) -> value` table.
+    Conf,
     /// Operation log DAG: immutable operation records with parent links.
     OpLog,
     /// Promotion ledger: staged promotion requests and their verdicts.
     Prom,
     /// Worktree registry: allocated worktrees with their projection scopes.
     Wktr,
+    /// Native workflow in-progress state (merge, cherry-pick, revert, rebase, bisect).
+    Wkfl,
     /// Change-id to commit-id mapping table.
     Idmp,
 }
 
 impl SectionTag {
     /// Every tag this build understands, in ascending on-disk byte order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
+        Self::Conf,
         Self::Head,
         Self::Idmp,
         Self::Indx,
@@ -45,6 +50,7 @@ impl SectionTag {
         Self::OpLog,
         Self::Prom,
         Self::Refs,
+        Self::Wkfl,
         Self::Wktr,
     ];
 
@@ -55,9 +61,11 @@ impl SectionTag {
             Self::Head => *b"HEAD",
             Self::Refs => *b"REFS",
             Self::Indx => *b"INDX",
+            Self::Conf => *b"CONF",
             Self::OpLog => *b"OPLG",
             Self::Prom => *b"PROM",
             Self::Wktr => *b"WKTR",
+            Self::Wkfl => *b"WKFL",
             Self::Idmp => *b"IDMP",
         }
     }
@@ -69,9 +77,11 @@ impl SectionTag {
             Self::Head => "HEAD",
             Self::Refs => "REFS",
             Self::Indx => "INDX",
+            Self::Conf => "CONF",
             Self::OpLog => "OPLG",
             Self::Prom => "PROM",
             Self::Wktr => "WKTR",
+            Self::Wkfl => "WKFL",
             Self::Idmp => "IDMP",
         }
     }
@@ -88,9 +98,11 @@ impl SectionTag {
             b"HEAD" => Ok(Self::Head),
             b"REFS" => Ok(Self::Refs),
             b"INDX" => Ok(Self::Indx),
+            b"CONF" => Ok(Self::Conf),
             b"OPLG" => Ok(Self::OpLog),
             b"PROM" => Ok(Self::Prom),
             b"WKTR" => Ok(Self::Wktr),
+            b"WKFL" => Ok(Self::Wkfl),
             b"IDMP" => Ok(Self::Idmp),
             _ => Err(NativeError::UnknownDiscriminant {
                 field: "section tag",
@@ -101,9 +113,9 @@ impl SectionTag {
 
     /// Reports whether a well-formed container must carry this section.
     ///
-    /// `IDMP` is optional: it only materializes once change-id tracking is populated.
+    /// `IDMP` and `WKFL` are optional and materialize only when populated.
     pub const fn is_mandatory(self) -> bool {
-        !matches!(self, Self::Idmp)
+        !matches!(self, Self::Idmp | Self::Wkfl)
     }
 }
 
@@ -141,11 +153,11 @@ mod tests {
     }
 
     #[test]
-    fn only_idmp_is_optional() {
+    fn idmp_and_wkfl_are_optional() {
         let optional: Vec<SectionTag> = SectionTag::ALL
             .into_iter()
             .filter(|tag| !tag.is_mandatory())
             .collect();
-        assert_eq!(optional, vec![SectionTag::Idmp]);
+        assert_eq!(optional, vec![SectionTag::Idmp, SectionTag::Wkfl]);
     }
 }

@@ -20,6 +20,8 @@ pub(crate) struct LineScanContext<'a> {
     pub(crate) line_num: usize,
     pub(crate) language: SourceLanguage,
     pub(crate) skip_path_checks: bool,
+    pub(crate) skip_abs_path: bool,
+    pub(crate) may_have_ac_secret: bool,
 }
 
 pub(crate) fn is_pure_comment_line(trimmed: &str) -> bool {
@@ -55,7 +57,7 @@ pub(crate) fn inspect_single_line_patterns(
             String::from("Tab indentation forbidden (spaces only)"),
         )?;
     }
-    if !ctx.skip_path_checks && contains_forbidden_absolute_path(ctx.trimmed) {
+    if !ctx.skip_abs_path && contains_forbidden_absolute_path(ctx.trimmed) {
         record_finding(
             findings,
             "HC-ABS-PATH",
@@ -66,7 +68,9 @@ pub(crate) fn inspect_single_line_patterns(
             String::from("Hardcoded drive letter or absolute local filesystem path detected"),
         )?;
     }
-    if !ctx.skip_path_checks && contains_credential_leak(ctx.trimmed) {
+    if !ctx.skip_path_checks
+        && super::secrets::detect_line_secret_with_ac(ctx.trimmed, ctx.may_have_ac_secret).is_some()
+    {
         record_finding(
             findings,
             "HC-SECRET",
@@ -107,29 +111,6 @@ fn contains_forbidden_absolute_path(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
     bytes.windows(3).any(|win| {
         win[0].is_ascii_alphabetic() && win[1] == b':' && (win[2] == b'\\' || win[2] == b'/')
-    })
-}
-
-fn contains_credential_leak(trimmed: &str) -> bool {
-    if is_pure_comment_line(trimmed) {
-        return false;
-    }
-    let priv_hdr = concat!("-----BEG", "IN ");
-    let priv_ftr = concat!("PRIVATE KE", "Y-----");
-    if trimmed.contains(priv_hdr) && trimmed.contains(priv_ftr) {
-        return true;
-    }
-    let prefixes = [
-        concat!("ghp", "_"),
-        concat!("gho", "_"),
-        concat!("sk_", "live_"),
-        concat!("AK", "IA"),
-    ];
-    prefixes.iter().any(|marker| {
-        trimmed.find(marker).is_some_and(|pos| {
-            let tail = &trimmed[pos + marker.len()..];
-            tail.len() >= 12 && tail.chars().take(12).all(|ch| ch.is_ascii_alphanumeric())
-        })
     })
 }
 

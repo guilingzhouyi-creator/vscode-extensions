@@ -78,7 +78,7 @@ function resolveZeroCostUtilityParams(
  * @param restArgs - Legacy positional arguments for backward compatibility.
  * @returns Zero-cost utility score in [0, 100].
  */
-export function computeZeroCostModernUtility(
+export function calculateZeroCostModernUtility(
     options: ZeroCostUtilityOptions | number,
     ...restArgs: number[]
 ): number {
@@ -90,7 +90,6 @@ export function computeZeroCostModernUtility(
     const utility = (safeThroughput / denominator) * allocEfficiency * typeDiscipline * SCORE_MAX;
     return clampScore(utility);
 }
-export { computeZeroCostModernUtility as calculateZeroCostModernUtility };
 
 /**
  * Compute Modern Construct Adoption Rate.
@@ -166,7 +165,7 @@ function resolveDebounceParams(
  * @param restArgs - Legacy positional arguments for backward compatibility.
  * @returns Debounce protection index in [0, 100].
  */
-export function computeDebounceIndex(
+export function calculateDebounceProtectionIndex(
     options: DebounceProtectionOptions | number,
     ...restArgs: number[]
 ): number {
@@ -182,7 +181,6 @@ export function computeDebounceIndex(
     const score = Math.pow(normalized, Math.max(0.1, params.exponent)) * SCORE_MAX;
     return clampScore(score);
 }
-export { computeDebounceIndex as calculateDebounceProtectionIndex };
 
 /**
  * Options for evaluating Finite State Machine structural determinism score.
@@ -236,7 +234,7 @@ function resolveFsmParams(
  * @param restArgs - Legacy positional arguments for backward compatibility.
  * @returns FSM determinism score in [0, 100].
  */
-export function computeFsmDeterminism(
+export function calculateFsmDeterminismScore(
     options: FsmDeterminismOptions | number,
     ...restArgs: number[]
 ): number {
@@ -253,7 +251,6 @@ export function computeFsmDeterminism(
     const score = (1.0 - mutationPenalty) * guardRatio * SCORE_MAX;
     return clampScore(score);
 }
-export { computeFsmDeterminism as calculateFsmDeterminismScore };
 
 /**
  * Compute UI Layout Hierarchy Nesting Density Index.
@@ -409,7 +406,7 @@ function resolveUnidirectionalParams(
  * @param restArgs - Legacy positional arguments for backward compatibility.
  * @returns Unidirectional data flow integrity in [0, 100].
  */
-export function computeUnidirectionalFlow(
+export function calculateUnidirectionalFlowIntegrity(
     options: UnidirectionalFlowOptions | number,
     ...restArgs: number[]
 ): number {
@@ -421,7 +418,6 @@ export function computeUnidirectionalFlow(
     const score = SCORE_PERFECT_FLOAT * Math.exp(-totalPenalty / locScale);
     return clampScore(score);
 }
-export { computeUnidirectionalFlow as calculateUnidirectionalFlowIntegrity };
 
 /**
  * Compute Component Adoption Index (CAI) measuring standardized UI component adoption.
@@ -580,7 +576,7 @@ function resolveProfileParams(
  * @param restArgs - Legacy positional arguments for backward compatibility.
  * @returns Composite profile quality score.
  */
-export function computeProfileCompositeScore(
+export function calculateProfileCompositeScore(
     options: ProfileCompositeOptions | number,
     ...restArgs: number[]
 ): number {
@@ -595,7 +591,6 @@ export function computeProfileCompositeScore(
     const rawComposite = geomMean * Math.max(0.1, Math.min(1.0, params.factorBoundary));
     return clampScore(rawComposite);
 }
-export { computeProfileCompositeScore as calculateProfileCompositeScore };
 
 /**
  * Compute AST Node to Non-Blank LOC Density Index.

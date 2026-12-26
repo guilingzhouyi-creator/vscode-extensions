@@ -12,17 +12,16 @@ use fg_core::models::quality_contracts::{
     AnalysisEvidence, ReceiptPayloadDecision, TrustedReviewReceipt,
 };
 use fg_core::models::quality_encoding::canonical_review_sm3;
-use fg_core::models::{parse_commit_header, parse_loose_header, ObjectKind};
-use fg_core::traits::OdbStore;
+use fg_core::models::{parse_commit_header, ObjectKind};
 use fg_topology::audit_tree::AuditTreeMaterializer;
 use fg_topology::refs::FractalRef;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{compute_jeffreys_credible_lower, AutoQualityScoreEnvelope, LooseOdb, Oid};
+use fractal_git::{compute_jeffreys_credible_lower, AutoQualityScoreEnvelope, OdbRouter, Oid};
 
 use crate::taxis_cmd::common::reject;
 
 pub(super) fn load_and_verify_evidence_envelope(
-    odb: &LooseOdb,
+    odb: &OdbRouter,
     git_dir: &Path,
     audit_ref: &FractalRef,
     receipt: &TrustedReviewReceipt,
@@ -90,8 +89,8 @@ pub(super) fn load_and_verify_evidence_envelope(
     }
 }
 
-pub(super) fn read_candidate_commit_tree_oid(odb: &LooseOdb, candidate_oid: &Oid) -> Oid {
-    let raw_obj = odb.read_object(candidate_oid).unwrap_or_else(|err| {
+pub(super) fn read_candidate_commit_tree_oid(odb: &OdbRouter, candidate_oid: &Oid) -> Oid {
+    let commit_obj = odb.read_required(candidate_oid).unwrap_or_else(|err| {
         reject(
             CliTag::PROMOTION_REJECTED,
             format!(
@@ -100,13 +99,7 @@ pub(super) fn read_candidate_commit_tree_oid(odb: &LooseOdb, candidate_oid: &Oid
             ),
         )
     });
-    let (kind, payload) = parse_loose_header(&raw_obj).unwrap_or_else(|err| {
-        reject(
-            CliTag::PROMOTION_REJECTED,
-            format!("corrupt candidate commit object: {err}"),
-        )
-    });
-    if kind != ObjectKind::Commit {
+    if commit_obj.kind != ObjectKind::Commit {
         reject(
             CliTag::PROMOTION_REJECTED,
             format!(
@@ -115,7 +108,7 @@ pub(super) fn read_candidate_commit_tree_oid(odb: &LooseOdb, candidate_oid: &Oid
             ),
         );
     }
-    parse_commit_header(payload)
+    parse_commit_header(&commit_obj.payload)
         .unwrap_or_else(|err| {
             reject(
                 CliTag::PROMOTION_REJECTED,
@@ -126,11 +119,5 @@ pub(super) fn read_candidate_commit_tree_oid(odb: &LooseOdb, candidate_oid: &Oid
 }
 
 fn digest_to_lower_hex(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    fg_core::models::hex::encode_hex(bytes)
 }

@@ -156,8 +156,8 @@ impl PromotionSummary {
 pub fn parse_commit_header(payload: &[u8]) -> FractalResult<CommitHeader> {
     let mut tree: Option<Oid> = None;
     let mut parents: Vec<Oid> = Vec::new();
-    let mut author: Option<String> = None;
-    let mut committer: Option<String> = None;
+    let mut author: Option<&str> = None;
+    let mut committer: Option<&str> = None;
     let mut saw_separator = false;
 
     for line in payload.split(|byte| *byte == b'\n') {
@@ -174,9 +174,9 @@ pub fn parse_commit_header(payload: &[u8]) -> FractalResult<CommitHeader> {
         } else if let Some(rest) = line.strip_prefix("parent ") {
             parents.push(parse_oid_field("parent", rest)?);
         } else if let Some(rest) = line.strip_prefix("author ") {
-            author = Some(rest.to_string());
+            author = Some(rest);
         } else if let Some(rest) = line.strip_prefix("committer ") {
-            committer = Some(rest.to_string());
+            committer = Some(rest);
         }
     }
 
@@ -191,10 +191,10 @@ pub fn parse_commit_header(payload: &[u8]) -> FractalResult<CommitHeader> {
     Ok(CommitHeader {
         tree,
         parents,
-        author: author.ok_or_else(|| {
+        author: author.map(str::to_owned).ok_or_else(|| {
             FractalError::ObjectCodec("commit payload has no 'author' header".into())
         })?,
-        committer: committer.ok_or_else(|| {
+        committer: committer.map(str::to_owned).ok_or_else(|| {
             FractalError::ObjectCodec("commit payload has no 'committer' header".into())
         })?,
     })

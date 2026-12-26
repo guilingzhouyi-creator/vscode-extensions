@@ -2,8 +2,11 @@
 # 模块归属: 基础设施层 (Infrastructure · Logging & Telemetry)
 # 文件路径: res://backend/infrastructure/log_collector.gd
 # 架构定位: Log Collector & Stream Processor
-# 依赖与触发: 上游: 全域业务模块与异常拦截器 | 下游: RingBuffer, FileAccess | 配置: config/infrastructure/log.json | 信号: FATAL/ERROR 级别告警信号
-# 职责说明: 统一采集全域日志，业务入口签发并维护 trace_id，构造期脱敏 (RedactionRule)， 提取仅含 basename 的源文件与行号，下游多路分发至 EventBus、LogRingBuffer 与 TelemetryAggregate。
+# 依赖与触发: 上游: 全域业务模块与异常拦截器
+#           下游: EventBusCore, RedactionRule, StatisticsMathLib, LogRingBuffer, TelemetryAggregate
+#           配置: config/infrastructure/log.json | 信号: FATAL/ERROR 级别告警广播
+# 职责说明: 统一采集全域日志，业务入口签发并维护 trace_id，构造期脱敏 (RedactionRule)，
+#           提取仅含 basename 的源文件与行号，下游多路分发至 EventBus、环形缓冲与遥测聚合。
 # 退出语义与设计依据: 统一结构化日志规范 / 性能基准审计
 # ==============================================================================
 
@@ -81,12 +84,12 @@ static func log(
 	else:
 		record.trace_id = _derived_trace_id(channel)
 
-	# 提取调用方信息（委托纯算子域库提取 basename，杜绝绝对路径）
+	# 提取调用方信息（委托纯算子域库提取 basename，避免绝对路径）
 	var caller_metadata := StatisticsMathLib.extract_caller_from_stack(get_stack(), ["log_collector.gd"]) if _is_caller_capture_enabled else {}
 	record.source_file = str(caller_metadata.get(LogConstants.KEY_SOURCE_FILE, ""))
 	record.source_line = int(caller_metadata.get(LogConstants.KEY_SOURCE_LINE, 0))
 
-	# 构造期脱敏（Inv-LS-2 安全红线）：入流前同时对 context 与 message 正文执行脱敏
+	# 构造期脱敏（Inv-LS-2）：入流前同时对 context 与 message 正文执行脱敏
 	RedactionRule.apply_to_record(record, context)
 
 	# 分发至全局事件总线（EventBus 内部已接线 LogRingBuffer 与 TelemetryAggregate）

@@ -157,11 +157,8 @@ static func adapt_item_list_item(item_list: ItemList, _source_text: String, _ite
 
 ## 批量适配视图中所有 Label 和 Button
 ## 在视图 _ready() 后调用一次, 自动适配所有文本节点
-static func adapt_view(view_node: Control) -> void:
-	_adapt_recursive(view_node)
-
 ## 递归遍历节点树, 适配每个文本节点
-static func _adapt_recursive(target_node: Node) -> void:
+static func adapt_view(target_node: Node) -> void:
 	if target_node is Label:
 		var text_label := target_node as Label
 		if text_label.text.length() > 0:
@@ -176,8 +173,4 @@ static func _adapt_recursive(target_node: Node) -> void:
 			adapt_label(rich_text_label, rich_text_label.text)
 
 	for child_node in target_node.get_children():
-		_adapt_recursive(child_node)
-
-## viewport 尺寸变化时重新适配
-static func on_viewport_resized(view_node: Control) -> void:
-	adapt_view(view_node)
+		adapt_view(child_node)

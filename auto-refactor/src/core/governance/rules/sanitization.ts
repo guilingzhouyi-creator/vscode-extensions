@@ -19,13 +19,13 @@
  *     line, and findings stay advisory because transient tags are documentation debt rather
  *     than runtime defects.
  */
-import { isVocabularyEnumeration } from '../markerScope';
+import { isVocabularyEnumeration } from '../marker-scope';
 import {
     CONSTRUCTION_JARGON_RE,
     hasDefaultTerminologyCandidate,
     auditTerminologyProse,
 } from '../terminology-engine';
-import { fileNameEndsWith, isToolOrTestScript } from '../pathScope';
+import { fileNameEndsWith, isToolOrTestScript } from '../path-scope';
 import type { GovernanceRule, GovernanceViolation, RuleEvaluationContext } from '../types';
 import { CODE_GOV_PROSE_SANITIZATION } from '../../constants/rule-codes';
 
@@ -374,11 +374,20 @@ export const ProseTerminologySanitizationRule: GovernanceRule = {
         ) {
             return null;
         }
+        if (!hasDefaultTerminologyCandidate(ctx.content)) {
+            return null;
+        }
 
         const candidateComments: string[] = [];
         const candidateLineNumbers: number[] = [];
         for (let i = 0; i < ctx.lines.length; i++) {
             const line = ctx.lines[i];
+            if (line.indexOf('//') === -1 && line.indexOf('*') === -1 && line.indexOf('#') === -1) {
+                continue;
+            }
+            if (line.indexOf('//') === -1 && line.indexOf('*') === -1 && line.indexOf('#') === -1) {
+                continue;
+            }
             if (isCommentLineFast(line) && hasDefaultTerminologyCandidate(line)) {
                 candidateComments.push(line);
                 candidateLineNumbers.push(i + 1);

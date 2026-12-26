@@ -6,7 +6,7 @@
  *   cluster count, and the consistency guard that checks the documented list — derives from this
  *   table instead of restating it.
  * Dependencies & Triggers: Imports shared rule ids from ./entries/dimensionLiterals only as plain
- *   strings; consumed by praxis/presentation/semantic-correlation.ts, validate-rules-registry.js
+ *   strings; consumed by praxis/presentation/semantic-correlation.ts, validate-rules-registry
  *   and sync-doc-metrics.js.
  * Responsibilities:
  *   1. Declare the overlap clusters with a stable cluster key and a human rationale.

@@ -1,7 +1,7 @@
 ---
 name: rust-engineering
 description: >-
-  【触发：unwrap/build/panic/leak/Rust/Cargo/Clippy/unsafe】Enforce Type-State, thiserror errors, zero panics/loop alloc, 3-part // SAFETY: proofs, and Clippy -D warnings.
+  【触发：unwrap/panic/leak/Rust/Cargo/unsafe】Type-State, thiserror, zero prod panic/loop alloc, // SAFETY: & Clippy.
 ---
 
 # rust-engineering — Production Rust Systems Engineering & Zero-Cost Abstraction Contract
@@ -9,14 +9,8 @@ description: >-
 Governs `fractal-git` (10 crates) and `auto-refactor/crates` native crates across 8 pillars (`FGT-*`, `RSM-*`, `STDLIB-*`).
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md)、[praxis-vfs-and-trajectory-learning](../praxis-vfs-and-trajectory-learning/SKILL.md) → **本技能** → [state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md)；并行支援 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`debugging-and-error-recovery`。
-- **领域**：Fractal-Git Kernel（链上第 3 步）；其余 1 条领域链见 `docs/skill-catalog.md`
-- **协作专员**：原型 `git-kernel`：`fg-construct`、`fg-review`、`fg-refactor`、`fg-explore`
-- **何时联动**：Add or update taxis CLI subcommands and plumbing → `fractal-git-dev` + `rust-engineering` + `test-benchmark-engineering`；Enrich thin crate facades and eliminate trampolines → `fractal-git-dev` + `facade-discipline` + `rust-engineering`
+- **联动**：[taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md)、[praxis-vfs-and-trajectory-learning](../praxis-vfs-and-trajectory-learning/SKILL.md) → **本技能** → [state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`facade-discipline`；Fractal-Git Kernel（链上第 3 步）；余 1 链见 docs/skill-catalog.md）
+- **专员**：原型 `git-kernel`：`fg-construct`、`fg-explore`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Eight Pillars of Production Rust Engineering
@@ -38,12 +32,12 @@ Governs `fractal-git` (10 crates) and `auto-refactor/crates` native crates acros
 
 ```powershell
 node .agents/skills/rust-engineering/scripts/validate-rust-conformance.js
-node fractal-git/scripts/common/check-zero-alloc-boundary.js
+cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --boundary --project-root fractal-git
 cargo fmt --all --manifest-path fractal-git/Cargo.toml -- --check && cargo clippy --workspace --all-targets --manifest-path fractal-git/Cargo.toml -- -D warnings && cargo test --workspace --manifest-path fractal-git/Cargo.toml
 pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 ```
 
 - [rust-advanced-patterns.md](references/rust-advanced-patterns.md): Type-State/Sealed/Newtype, `BufferPool`, SWAR/BCE, CAS orderings, `RSM-*` rewrites & FFI `catch_unwind`.
-- [type-state-zero-alloc-pattern.rs](templates/type-state-zero-alloc-pattern.rs): `#[repr(transparent)]`, Sealed Trait, Type-State, `#[must_use]`, `thiserror` & 3-part `// SAFETY:` scaffold.
+- [type_state_zero_alloc_pattern.rs](templates/type_state_zero_alloc_pattern.rs): `#[repr(transparent)]`, Sealed Trait, Type-State, `#[must_use]`, `thiserror` & 3-part `// SAFETY:` scaffold.
 - [validate-rust-conformance.js](scripts/validate-rust-conformance.js): Static Rust conformance guard with `runSelfProbes()`.
 - [fractal-git-dev](../fractal-git-dev/SKILL.md) · [algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md): 10-crate topology & hot-path operator patterns.

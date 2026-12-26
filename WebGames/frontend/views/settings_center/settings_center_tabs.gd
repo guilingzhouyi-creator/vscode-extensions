@@ -187,36 +187,55 @@ func refresh_volume_labels() -> void:
 	UIIntermediary.resolve(_view.label_background_music_value, "ui.fe15.audio.volume_value", {"percent": int(_view.volume_bgm * 100)})
 	UIIntermediary.resolve(_view.label_sound_effect_value, "ui.fe15.audio.volume_value", {"percent": int(_view.volume_se * 100)})
 
-func _apply_audio_bus_volume(linear_value: float) -> void:
-	if AudioServer.get_bus_count() > 0:
-		AudioServer.set_bus_volume_db(0, linear_to_db(clampf(linear_value, 0.001, 1.0)))
+func _apply_audio_bus_volume(bus_name: String, linear_value: float, is_muted: bool = false) -> void:
+	if AudioServer.get_bus_count() <= 0:
+		return
+	var bus_index := AudioServer.get_bus_index(bus_name)
+	if bus_index < 0:
+		bus_index = 0
+	AudioServer.set_bus_volume_db(bus_index, linear_to_db(clampf(linear_value, 0.001, 1.0)))
+	AudioServer.set_bus_mute(bus_index, is_muted)
+
+func _dispatch_settings_patch(settings_patch: Dictionary) -> void:
+	var credentials: Dictionary = _view.get_session_credentials() if _view != null and _view.has_method("get_session_credentials") else {}
+	ServiceLocator.get_instance().game_settings().apply_settings_async(
+		str(credentials.get("account_id", "")),
+		str(credentials.get("token", "")),
+		settings_patch,
+		func(_reply: Dictionary) -> void:
+			pass
+	)
 
 ## 处理主音量滑块变化、同步音频总线并刷新显示标签
 func on_master_volume_changed(volume_value: float) -> void:
 	if _view != null:
 		_view.volume_master = volume_value
-		_apply_audio_bus_volume(volume_value)
-		ServiceLocator.get_instance().game_settings().apply_settings_async("", "", {"volume_master": volume_value}, func(_reply: Dictionary) -> void:
-			pass
-		)
+		_apply_audio_bus_volume("Master", volume_value, _view.mute_master)
+		_dispatch_settings_patch({"volume_master": volume_value})
 		refresh_volume_labels()
 
-## 处理背景音乐音量滑块变化并刷新显示标签
+## 处理背景音乐音量滑块变化、同步音频总线与设置持久化
 func on_bgm_volume_changed(volume_value: float) -> void:
 	if _view != null:
 		_view.volume_bgm = volume_value
+		_apply_audio_bus_volume("BGM", volume_value, _view.mute_bgm)
+		_dispatch_settings_patch({"volume_bgm": volume_value})
 		refresh_volume_labels()
 
-## 处理音效音量滑块变化并刷新显示标签
+## 处理音效音量滑块变化、同步音频总线与设置持久化
 func on_se_volume_changed(volume_value: float) -> void:
 	if _view != null:
 		_view.volume_se = volume_value
+		_apply_audio_bus_volume("SE", volume_value, _view.mute_se)
+		_dispatch_settings_patch({"volume_se": volume_value})
 		refresh_volume_labels()
 
 ## 切换主音量静音状态并锁定对应滑块
 func on_mute_master_toggled(is_muted: bool) -> void:
 	if _view != null:
 		_view.mute_master = is_muted
+		_apply_audio_bus_volume("Master", _view.volume_master, is_muted)
+		_dispatch_settings_patch({"mute_master": is_muted})
 		if _view.slider_master != null:
 			_view.slider_master.editable = not is_muted
 
@@ -224,6 +243,8 @@ func on_mute_master_toggled(is_muted: bool) -> void:
 func on_mute_bgm_toggled(is_muted: bool) -> void:
 	if _view != null:
 		_view.mute_bgm = is_muted
+		_apply_audio_bus_volume("BGM", _view.volume_bgm, is_muted)
+		_dispatch_settings_patch({"mute_bgm": is_muted})
 		if _view.slider_background_music != null:
 			_view.slider_background_music.editable = not is_muted
 
@@ -231,6 +252,8 @@ func on_mute_bgm_toggled(is_muted: bool) -> void:
 func on_mute_se_toggled(is_muted: bool) -> void:
 	if _view != null:
 		_view.mute_se = is_muted
+		_apply_audio_bus_volume("SE", _view.volume_se, is_muted)
+		_dispatch_settings_patch({"mute_se": is_muted})
 		if _view.slider_sound_effect != null:
 			_view.slider_sound_effect.editable = not is_muted
 
@@ -259,14 +282,12 @@ func on_vsync_toggled(is_enabled: bool) -> void:
 ## 应用画质设置：持久化设置并弹出分辨率回滚确认倒计时
 func on_apply_graphics_pressed() -> void:
 	if _view != null:
-		ServiceLocator.get_instance().game_settings().apply_settings_async("", "", {
+		_dispatch_settings_patch({
 			"resolution": _view.selected_resolution,
 			"quality": _view.selected_quality,
 			"fullscreen": _view.is_fullscreen,
 			"vsync": _view.is_vsync,
-		}, func(_reply: Dictionary) -> void:
-			pass
-		)
+		})
 	start_revert_countdown()
 
 ## 启动分辨率变更回滚倒计时并显示确认弹窗
@@ -313,8 +334,12 @@ func _dismiss_revert_popup() -> void:
 func on_confirm_resolution_pressed() -> void:
 	if _view == null:
 		return
-	ServiceLocator.get_instance().game_settings().confirm_resolution_async("", "", func(_reply: Dictionary) -> void:
-		pass
+	var credentials: Dictionary = _view.get_session_credentials() if _view.has_method("get_session_credentials") else {}
+	ServiceLocator.get_instance().game_settings().confirm_resolution_async(
+		str(credentials.get("account_id", "")),
+		str(credentials.get("token", "")),
+		func(_reply: Dictionary) -> void:
+			pass
 	)
 	_dismiss_revert_popup()
 
@@ -332,59 +357,49 @@ func on_revert_resolution_pressed() -> void:
 
 ## 重置按键绑定，调用设置重置服务并刷新手柄与键位重置提示
 func on_reset_keys_pressed() -> void:
-	ServiceLocator.get_instance().game_settings().reset_defaults_async("", "", func(_reply: Dictionary) -> void:
-		pass
+	var credentials: Dictionary = _view.get_session_credentials() if _view != null and _view.has_method("get_session_credentials") else {}
+	ServiceLocator.get_instance().game_settings().reset_defaults_async(
+		str(credentials.get("account_id", "")),
+		str(credentials.get("token", "")),
+		func(_reply: Dictionary) -> void:
+			pass
 	)
 	if _view != null and _view.label_gamepad_hint != null:
 		UIIntermediary.resolve(_view.label_gamepad_hint, "ui.fe15.keys.reset_hint")
 
-const _SUPPORTED_LOCALES: Array[String] = ["zh_CN", "en_US"]
+const SUPPORTED_LOCALES: Array[String] = ["zh_CN", "en_US"]
 
 ## 记录下拉框选中的语言代码
 func on_language_selected(option_index: int) -> void:
 	if _view != null:
-		if option_index >= 0 and option_index < _SUPPORTED_LOCALES.size():
-			_view.selected_locale = _SUPPORTED_LOCALES[option_index]
+		if option_index >= 0 and option_index < SUPPORTED_LOCALES.size():
+			_view.selected_locale = SUPPORTED_LOCALES[option_index]
 
-## 应用语言按钮：触发多语言热更换（UIIntermediary.switch_locale）
+## 应用语言按钮：触发多语言热更换并回写设置中心后端
 func on_apply_language_pressed() -> void:
 	if _view == null or _view.option_language == null:
 		return
 	var selected_index: int = _view.option_language.selected
-	if selected_index >= 0 and selected_index < _SUPPORTED_LOCALES.size():
-		_view.selected_locale = _SUPPORTED_LOCALES[selected_index]
-		# 触发实时多语言就地热更换
-		UIIntermediary.switch_locale(_view.selected_locale)
+	if selected_index >= 0 and selected_index < SUPPORTED_LOCALES.size():
+		_view.switch_locale(SUPPORTED_LOCALES[selected_index])
+
+func _apply_toggle(prop_name: String, is_enabled: bool) -> void:
+	if _view != null:
+		_view.set(prop_name, is_enabled)
+		_dispatch_settings_patch({prop_name: is_enabled})
 
 ## 切换战斗伤害数字显示开关
-func on_toggle_combat_numbers(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_combat_numbers = is_enabled
-
+func on_toggle_combat_numbers(is_enabled: bool) -> void: _apply_toggle("toggle_combat_numbers", is_enabled)
 ## 切换飘字提示显示开关
-func on_toggle_floating_text(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_floating_text = is_enabled
-
+func on_toggle_floating_text(is_enabled: bool) -> void: _apply_toggle("toggle_floating_text", is_enabled)
 ## 切换手柄震动反馈开关
-func on_toggle_vibration(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_vibration = is_enabled
-
+func on_toggle_vibration(is_enabled: bool) -> void: _apply_toggle("toggle_vibration", is_enabled)
 ## 切换自动存档功能开关
-func on_toggle_auto_save(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_auto_save = is_enabled
-
+func on_toggle_auto_save(is_enabled: bool) -> void: _apply_toggle("toggle_auto_save", is_enabled)
 ## 切换泛光后处理开关
-func on_toggle_bloom(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_bloom = is_enabled
-
+func on_toggle_bloom(is_enabled: bool) -> void: _apply_toggle("toggle_bloom", is_enabled)
 ## 切换动态模糊开关
-func on_toggle_motion_blur(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_motion_blur = is_enabled
+func on_toggle_motion_blur(is_enabled: bool) -> void: _apply_toggle("toggle_motion_blur", is_enabled)
 
 ## 绑定各 Tab 信号
 func connect_signals() -> void:

@@ -397,6 +397,7 @@ fn handle_bundle_ingestion(ctx: &CliContext, opts: &UnarchiveOptions) {
 struct OdbIngestState {
     loose_odb: LooseOdb,
     index_tree: InMemoryIndexTree,
+    ingested_members: Vec<(String, Oid)>,
     total_blobs: usize,
     total_blob_bytes: u64,
     accumulated_reclaim: u64,
@@ -409,6 +410,7 @@ impl OdbIngestState {
         Self {
             loose_odb: LooseOdb::new(git_dir),
             index_tree: InMemoryIndexTree::new(),
+            ingested_members: Vec::new(),
             total_blobs: 0,
             total_blob_bytes: 0,
             accumulated_reclaim: 0,
@@ -436,6 +438,7 @@ impl OdbIngestState {
         if let Err(err) = self.index_tree.stage_oid(&rel_path_str, mode, blob_oid) {
             reject(CliTag::ERROR, format!("stage path in index tree: {err}"));
         }
+        self.ingested_members.push((rel_path_str, blob_oid));
 
         self.total_blobs += 1;
         self.total_blob_bytes = self.total_blob_bytes.saturating_add(payload.len() as u64);
@@ -491,13 +494,8 @@ impl OdbIngestState {
             if member.is_dir {
                 continue;
             }
-            let payload =
-                extract_member_payload(truncator.file_mut(), member).unwrap_or_else(|err| {
-                    reject(
-                        CliTag::ERROR,
-                        format!("decompress zip member '{}': {err}", member.name),
-                    )
-                });
+            let payload = extract_member_payload(truncator.file_mut(), member)
+                .unwrap_or_else(|err| reject_zip_member_decompress(&member.name, &err));
             let executable = (member.external_attributes >> 16) & 0o111 != 0;
             self.stage_member_to_odb(&member.name, executable, &payload);
 
@@ -536,6 +534,7 @@ impl OdbIngestState {
         }
 
         let total_members = members.len();
+        let mut payload = Vec::new();
         for (idx, member) in members.iter().enumerate() {
             if member.is_dir {
                 continue;
@@ -546,13 +545,14 @@ impl OdbIngestState {
             {
                 reject(CliTag::ERROR, format!("seek to tar payload: {err}"));
             }
-            let mut payload = vec![0u8; member.size as usize];
-            if let Err(err) = truncator.file_mut().read_exact(&mut payload) {
+            let needed = member.size as usize;
+            payload.resize(needed, 0);
+            if let Err(err) = truncator.file_mut().read_exact(&mut payload[..needed]) {
                 reject(CliTag::ERROR, format!("read tar payload: {err}"));
             }
 
             let executable = (member.mode & 0o111) != 0;
-            self.stage_member_to_odb(&member.name, executable, &payload);
+            self.stage_member_to_odb(&member.name, executable, &payload[..needed]);
             self.maybe_truncate_batch(
                 &mut truncator,
                 (
@@ -624,6 +624,7 @@ fn handle_unarchive_to_odb(ctx: &CliContext, opts: &UnarchiveOptions, profile: A
             root_tree_oid,
             state.total_blobs,
             state.total_blob_bytes,
+            &state.ingested_members,
         ),
     );
 }
@@ -674,13 +675,13 @@ fn resolve_odb_actor_and_policy(
     };
     let agent_id = find_arg_value(&ctx.args, &["--agent"])
         .map(String::from)
-        .or_else(|| std::env::var("TAXIS_AGENT_ID").ok())
+        .or_else(|| std::env::var(fg_core::constants::env::ENV_AGENT_ID).ok())
         .unwrap_or_else(|| "agent-default".to_string());
 
     let policy_name = find_arg_value(&ctx.args, &["--policy"]).unwrap_or("workspace-strict");
     let mut policy = match policy_name {
         "rust-strict" => TaxisPolicy::rust_strict(),
-        _ => TaxisPolicy::workspace_strict(),
+        _ => TaxisPolicy::strict_default(),
     };
     let authority_secret = human_author
         .as_deref()
@@ -702,9 +703,9 @@ fn resolve_odb_actor_and_policy(
 fn commit_ingested_odb_tree(
     ctx: &CliContext,
     opts: &UnarchiveOptions,
-    ingest: (&RepoView, &LooseOdb, Oid, usize, u64),
+    ingest: (&RepoView, &LooseOdb, Oid, usize, u64, &[(String, Oid)]),
 ) {
-    let (view, loose_odb, root_tree_oid, total_blobs, total_blob_bytes) = ingest;
+    let (view, loose_odb, root_tree_oid, total_blobs, total_blob_bytes, ingested_members) = ingest;
     let git_dir = view.git_dir();
     let ref_store = DiskRefStore::new(git_dir);
     let target_ref = resolve_odb_target_ref(opts);
@@ -759,36 +760,31 @@ fn commit_ingested_odb_tree(
             explicit.to_string()
         }
         Some(explicit) if branch_floor.tier == fg_core::models::BranchEnforcementTier::Strict => {
-            if let Err(err) = FractalRef::from_git_ref_checked(explicit, &branch_floor.spec, false)
-            {
+            if let Err(err) = FractalRef::from_git_ref_checked(explicit, &branch_floor.spec) {
                 reject(CliTag::VERIFY_FAIL, err.to_string());
             }
             target_ref.to_git_ref()
         }
         _ => target_ref.to_git_ref(),
     };
-    super::git_hooks::assert_pipeline_approved(
-        &target_ref_name,
-        &target_ref_name,
-        &actor,
-        &policy,
-        &touched_files,
-        &initial_msg,
-    );
-
-    let hook_runner = super::git_hooks::discover(git_dir, view.work_root());
-    let final_msg = super::git_hooks::run_commit_chain(&hook_runner, git_dir, &initial_msg);
-    if let Err(gov_err) =
-        CommitMessageGuard::parse_and_verify(&final_msg, &policy, Some(&touched_files))
-    {
-        reject(
-            CliTag::COMMIT_GOVERNANCE_FAIL,
-            format!(
-                "Commit message rejected after hook rewriting by Taxis policy '{}': {gov_err}",
-                policy.name
-            ),
-        );
+    let mut hook_paths = Vec::with_capacity(ingested_members.len());
+    let mut staged_blobs = std::collections::BTreeMap::new();
+    for (member_path, blob_oid) in ingested_members {
+        hook_paths.push(member_path.clone());
+        if let Ok(raw) = loose_odb.read_object(blob_oid) {
+            staged_blobs.insert(member_path.clone(), raw);
+        }
     }
+    super::pipeline_hooks::assert_pipeline_approved(&super::pipeline_hooks::UnarchiveHookInput {
+        git_dir,
+        source_ref: &target_ref_name,
+        target_ref: &target_ref_name,
+        actor: &actor,
+        policy: &policy,
+        staged_files: &hook_paths,
+        message: &initial_msg,
+        staged_blobs: Some(&staged_blobs),
+    });
 
     let parent_oid = ref_store.get_ref(&target_ref_name).ok().flatten();
     let parent_oids = parent_oid.map(|p| vec![p]).unwrap_or_default();
@@ -803,25 +799,17 @@ fn commit_ingested_odb_tree(
         parent_oids,
         sig.clone(),
         sig,
-        final_msg,
+        initial_msg,
         None,
     );
     let commit_oid = persist_commit_object(&commit, loose_odb)
         .unwrap_or_else(|e| reject(CliTag::ERROR, format!("write commit to ODB: {e}")));
 
-    let branch_update = super::git_hooks::ReferenceUpdate {
-        previous: parent_oid,
-        next: commit_oid.to_hex(),
-        name: target_ref_name.clone(),
-    };
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &[branch_update], || {
-            ref_store
-                .update_ref(&target_ref_name, &commit_oid, parent_oid.as_ref())
-                .map_err(|e| format!("advance ref '{target_ref_name}': {e}"))
-        })
-    {
-        reject(CliTag::ERROR, err_msg);
+    if let Err(err) = ref_store.update_ref(&target_ref_name, &commit_oid, parent_oid.as_ref()) {
+        reject(
+            CliTag::ERROR,
+            format!("advance ref '{target_ref_name}': {err}"),
+        );
     }
 
     report_odb_ingestion(
@@ -887,4 +875,12 @@ fn resolve_odb_target_ref(opts: &UnarchiveOptions) -> FractalRef {
             }
         }
     })
+}
+
+#[cold]
+fn reject_zip_member_decompress(name: &str, err: impl std::fmt::Display) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("decompress zip member '{name}': {err}"),
+    )
 }

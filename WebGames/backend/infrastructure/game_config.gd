@@ -2,9 +2,12 @@
 # 模块归属: 基础设施层 (Infrastructure · Configuration Core)
 # 文件路径: res://backend/infrastructure/game_config.gd
 # 架构定位: Central Configuration Center
-# 依赖与触发: 上游: 全域业务域、UI表现层快照提供者 | 下游: JSON 文件系统 | 配置: config/**/*.json (66 张配置表) | 信号: 配置重载广播
-# 职责说明: 全域配置文件的泛用加载与读取层。上层业务（42 领域 / 基础设施 / 前端） 通过本配置中心以「表名 + 多级路径 + 默认值回退」的方式获取一切数值、文案、 标识与分类定义，实现「零硬编码、全配置驱动」，并支持运行时热重载。  配置表布局（res://config/）: config/<name>.json            -> 表名 "<name>"           （顶层） config/<sub>/<name>.json      -> 表名 "<sub>.<name>"     （嵌套目录，递归加载）  路径语法: 以 "/" 分隔多级键，如 "rates/silver"；支持数组下标 "list/0"。 用法示例: GameConfig.get_int("domains.currency", "rates/silver", 100) GameConfig.get_float("domains.combat", "participant_defaults/hp", 100.0) GameConfig.get_string("narratives.currency", "sink_transaction", "") GameConfig.get_dict("infrastructure.event_categories", "combat", {}) GameConfig.reload_config()   # 热重载：先构建新快照并校验，成功后原子交换（勿命名 reload——被 GDScript 内建遮蔽）
-# 退出语义与设计依据: WebGames 零硬编码配置驱动总则
+# 依赖与触发: 上游: 全域业务域、UI表现层快照提供者 | 下游: GameConfigLoader, ConfigRouterEngine, EventBusCore
+#           配置: config/**/*.json | 信号: 配置重载广播
+# 职责说明: 全域配置文件的泛用加载与读取层。上层业务以「表名 + 多级路径 + 默认值回退」
+#           获取数值、文案、标识与分类定义，实现全配置驱动，并支持运行时热重载与 MOD 叠层。
+#           热重载采用先构表校验后原子交换策略（勿命名 reload，避免被 GDScript 内建遮蔽）。
+# 退出语义与设计依据: WebGames 全配置驱动总则
 # ==============================================================================
 
 ## GameConfig：Central Configuration Center
@@ -24,6 +27,7 @@ static var _active_mod_layers: Array[Dictionary] = []
 static var _purged_prefixes: Array[String] = []
 static var _mod_i18n_by_locale: Dictionary = {}
 static var _mod_i18n_version: int = 0
+static var _runtime_locale: String = ""
 static var _loaded: bool = false
 static var _tables_mutex: Mutex = Mutex.new()
 
@@ -42,6 +46,7 @@ static var _resolved_value_count: int = 0
 static var _prefetch_task_id: int = -1
 const RESOLVED_CACHE_MAX_ENTRIES: int = 2048
 
+## 清空路径分段缓存与双代原始值查表缓存
 static func _clear_lookup_caches() -> void:
 	_path_cache.clear()
 	_resolved_value_cache.clear()
@@ -154,6 +159,7 @@ static func ensure_loaded() -> void:
 	_purged_prefixes.clear()
 	_mod_i18n_by_locale.clear()
 	_mod_i18n_version = 0
+	_runtime_locale = ""
 	var warnings: Array = []
 	GameConfigLoader.load_all_tables_into(_tables, _scan_failures, warnings)
 	_flush_loader_warnings(warnings)
@@ -196,7 +202,7 @@ static func _validate_required_tables() -> void:
 	if not missing.is_empty():
 		ErrorReporter.emit_error(LogConstants.CHANNEL_GAME_CONFIG, "REQUIRED_TABLE_MISSING", SystemBaseMessages.format(SystemBaseMessages.MSG_GAME_CONFIG_REQUIRED_MISSING, {"tables": ", ".join(missing)}))
 
-## 同步极速加载 L0 核心基础配置表（耗时 <= 5.0ms，建立最小可运行世界状态）
+## 在 5.0ms 预算内同步加载 L0 核心基础配置表，建立最小可运行世界状态
 static func ensure_l0_loaded_sync() -> int:
 	var warnings: Array = []
 	var loaded_count: int = GameConfigLoader.load_l0_entries_into(_tables, _scan_failures, warnings)
@@ -253,6 +259,7 @@ static func config_reload_version() -> int:
 ## 扫描失败记录（JSON 解析失败或顶层非对象表在此登记，reload 据此拒绝发布）
 static var _scan_failures: Array = []
 
+## 将配置加载期累积的非阻断告警统一推送至引擎警告通道
 static func _flush_loader_warnings(warnings: Array) -> void:
 	for warning_message in warnings:
 		push_warning(str(warning_message))
@@ -310,7 +317,10 @@ static func reload_config() -> Dictionary:
 	else:
 		_base_tables = built.duplicate(true)
 		_base_tables_synced = true
-		_rebuild_tables_from_active_layers()
+		var rebuild_result := GameConfigOverlayHelper.rebuild_tables_from_active_layers(
+			_base_tables, _active_mod_layers, _purged_prefixes, _active_mod_overlays
+		)
+		_tables = rebuild_result["tables"]
 	_clear_lookup_caches()
 	EventBusCore.get_instance().emit_domain_event("config.security_reloaded", {"category_key": "system", "version": _reload_counter, "changed": snapshot_differences["changed"]})
 	return {
@@ -330,6 +340,7 @@ static func has_active_mod_overlay() -> bool:
 static func get_active_mod_overlay_packs() -> Array[String]:
 	return _active_mod_overlays.duplicate()
 
+## 确保基础配置快照已从当前表深拷贝同步，供 MOD 叠层回退与重放使用
 static func _ensure_base_tables_synced() -> void:
 	if _base_tables_synced:
 		return
@@ -360,124 +371,21 @@ static func get_base_table_copy(table_name: String) -> Dictionary:
 	var base_entry: Variant = _base_tables.get(resolved_name, {})
 	return (base_entry as Dictionary).duplicate(true) if (base_entry is Dictionary) else {}
 
-static func _erase_prefixed_tables(rebuilt_tables: Dictionary, purged_prefix: String) -> void:
-	if purged_prefix.is_empty():
-		return
-	var matched_keys: Array[String] = []
-	for candidate_key in rebuilt_tables.keys():
-		var table_key_name := String(candidate_key)
-		if table_key_name.begins_with(purged_prefix):
-			matched_keys.append(table_key_name)
-	for matched_key in matched_keys:
-		rebuilt_tables.erase(matched_key)
-
-static func _copy_overlay_table_into(rebuilt_tables: Dictionary, overlay_table_name: String, table_content: Dictionary) -> void:
-	rebuilt_tables[overlay_table_name] = table_content.duplicate(true)
-
-static func _is_table_purged(table_name: String) -> bool:
-	for purged_prefix in _purged_prefixes:
-		if not purged_prefix.is_empty() and table_name.begins_with(purged_prefix):
-			return true
-	return false
-
-static func _normalize_layer_entry(
-	overlay_tables: Dictionary,
-	applied_pack_identifiers: Array,
-	purged_table_prefixes: Array
-) -> Dictionary:
-	var normalized_packs: Array[String] = []
-	for raw_pack_id in applied_pack_identifiers:
-		var clean_id := String(raw_pack_id).strip_edges()
-		if not clean_id.is_empty() and not normalized_packs.has(clean_id):
-			normalized_packs.append(clean_id)
-	var normalized_prefixes: Array[String] = []
-	for raw_prefix in purged_table_prefixes:
-		var clean_prefix := String(raw_prefix)
-		if not clean_prefix.is_empty() and not normalized_prefixes.has(clean_prefix):
-			normalized_prefixes.append(clean_prefix)
-	return {
-		"pack_ids": normalized_packs,
-		"overlay_tables": overlay_tables.duplicate(true),
-		"purged_table_prefixes": normalized_prefixes
-	}
-
-static func _apply_layer_purged_prefixes(
-	rebuilt_tables: Dictionary,
-	layer_prefixes: Variant
-) -> void:
-	if not (layer_prefixes is Array):
-		return
-	for raw_prefix in (layer_prefixes as Array):
-		var prefix_text := String(raw_prefix)
-		if prefix_text.is_empty():
-			continue
-		if not _purged_prefixes.has(prefix_text):
-			_purged_prefixes.append(prefix_text)
-		_erase_prefixed_tables(rebuilt_tables, prefix_text)
-
-static func _apply_layer_overlay_tables(
-	rebuilt_tables: Dictionary,
-	layer_tables: Variant,
-	overlaid_table_names: Array[String]
-) -> void:
-	if not (layer_tables is Dictionary):
-		return
-	for raw_table_key in (layer_tables as Dictionary).keys():
-		var overlay_table_name := String(raw_table_key)
-		var table_content: Variant = (layer_tables as Dictionary)[raw_table_key]
-		if table_content is Dictionary:
-			_copy_overlay_table_into(rebuilt_tables, overlay_table_name, table_content as Dictionary)
-			if not overlaid_table_names.has(overlay_table_name):
-				overlaid_table_names.append(overlay_table_name)
-
-static func _append_layer_pack_ids(layer_packs: Variant) -> void:
-	if not (layer_packs is Array):
-		return
-	for raw_pack_id in (layer_packs as Array):
-		var clean_id := String(raw_pack_id).strip_edges()
-		if not clean_id.is_empty() and not _active_mod_overlays.has(clean_id):
-			_active_mod_overlays.append(clean_id)
-
-static func _rebuild_tables_from_active_layers() -> Array[String]:
-	var rebuilt_tables: Dictionary = _base_tables.duplicate(true)
-	_purged_prefixes.clear()
-	_active_mod_overlays.clear()
-	var overlaid_table_names: Array[String] = []
-	for layer_entry in _active_mod_layers:
-		_apply_layer_purged_prefixes(rebuilt_tables, layer_entry.get("purged_table_prefixes"))
-		_apply_layer_overlay_tables(rebuilt_tables, layer_entry.get("overlay_tables"), overlaid_table_names)
-		_append_layer_pack_ids(layer_entry.get("pack_ids"))
-	_tables = rebuilt_tables
-	return overlaid_table_names
-
-static func _normalize_raw_layer_record(raw_layer: Variant) -> Dictionary:
-	if not (raw_layer is Dictionary):
-		return {}
-	var layer_record: Dictionary = raw_layer
-	var raw_packs: Array = []
-	if layer_record.get("pack_ids") is Array:
-		raw_packs = layer_record["pack_ids"] as Array
-	else:
-		var single_pack := String(layer_record.get("pack_id", "")).strip_edges()
-		if not single_pack.is_empty():
-			raw_packs.append(single_pack)
-	var overlay_variant: Variant = layer_record.get("overlay_tables")
-	var purge_variant: Variant = layer_record.get("purged_table_prefixes")
-	var overlay_map: Dictionary = (overlay_variant as Dictionary) if (overlay_variant is Dictionary) else {}
-	var purge_list: Array = (purge_variant as Array) if (purge_variant is Array) else []
-	return _normalize_layer_entry(overlay_map, raw_packs, purge_list)
-
 ## 应用有序模组层栈（每项含 pack_ids/pack_id、overlay_tables、purged_table_prefixes），原子重放构建最终表快照
 static func apply_mod_overlay_stack(layers: Array) -> Dictionary:
 	ensure_loaded()
 	_ensure_base_tables_synced()
 	_active_mod_layers.clear()
 	for raw_layer in layers:
-		var normalized_layer := _normalize_raw_layer_record(raw_layer)
+		var normalized_layer := GameConfigOverlayHelper.normalize_raw_layer_record(raw_layer)
 		if not normalized_layer.is_empty():
 			_active_mod_layers.append(normalized_layer)
 	_reload_counter += 1
-	var overlaid_table_names := _rebuild_tables_from_active_layers()
+	var rebuild_result := GameConfigOverlayHelper.rebuild_tables_from_active_layers(
+		_base_tables, _active_mod_layers, _purged_prefixes, _active_mod_overlays
+	)
+	_tables = rebuild_result["tables"]
+	var overlaid_table_names: Array[String] = rebuild_result["overlaid_table_names"]
 	_clear_lookup_caches()
 	EventBusCore.get_instance().emit_domain_event("config.mod_overlay_applied", {
 		"category_key": "system",
@@ -500,9 +408,13 @@ static func push_mod_overlay_layer(
 ) -> Dictionary:
 	ensure_loaded()
 	_ensure_base_tables_synced()
-	_active_mod_layers.append(_normalize_layer_entry(overlay_tables, [pack_id], purged_table_prefixes))
+	_active_mod_layers.append(GameConfigOverlayHelper.normalize_layer_entry(overlay_tables, [pack_id], purged_table_prefixes))
 	_reload_counter += 1
-	var overlaid_table_names := _rebuild_tables_from_active_layers()
+	var rebuild_result := GameConfigOverlayHelper.rebuild_tables_from_active_layers(
+		_base_tables, _active_mod_layers, _purged_prefixes, _active_mod_overlays
+	)
+	_tables = rebuild_result["tables"]
+	var overlaid_table_names: Array[String] = rebuild_result["overlaid_table_names"]
 	_clear_lookup_caches()
 	EventBusCore.get_instance().emit_domain_event("config.mod_overlay_applied", {
 		"category_key": "system",
@@ -526,12 +438,18 @@ static func apply_mod_overlay_tables(
 	ensure_loaded()
 	_ensure_base_tables_synced()
 
+	# 以单层覆盖替换当前活跃 MOD 层栈并重放构建表快照
 	_active_mod_layers.clear()
-	_active_mod_layers.append(_normalize_layer_entry(overlay_tables, applied_pack_identifiers, purged_table_prefixes))
+	_active_mod_layers.append(GameConfigOverlayHelper.normalize_layer_entry(overlay_tables, applied_pack_identifiers, purged_table_prefixes))
 	_reload_counter += 1
-	var overlaid_table_names := _rebuild_tables_from_active_layers()
+	var rebuild_result := GameConfigOverlayHelper.rebuild_tables_from_active_layers(
+		_base_tables, _active_mod_layers, _purged_prefixes, _active_mod_overlays
+	)
+	_tables = rebuild_result["tables"]
+	var overlaid_table_names: Array[String] = rebuild_result["overlaid_table_names"]
 	_clear_lookup_caches()
 
+	# 广播配置覆盖生效事件供各域失效静态缓存
 	EventBusCore.get_instance().emit_domain_event("config.mod_overlay_applied", {
 		"category_key": "system",
 		"version": _reload_counter,
@@ -555,6 +473,7 @@ static func clear_mod_overlay_tables() -> Dictionary:
 			"version": _reload_counter
 		}
 
+	# 还原纯净基础表快照并清空 MOD 叠层及多语言词条覆盖
 	if _base_tables_synced and not _base_tables.is_empty():
 		_tables = _base_tables.duplicate(true)
 	var cleared_packs: Array[String] = _active_mod_overlays.duplicate()
@@ -566,6 +485,7 @@ static func clear_mod_overlay_tables() -> Dictionary:
 	_mod_i18n_version += 1
 	_clear_lookup_caches()
 
+	# 广播覆盖清除事件以驱动下游重建配置视图
 	EventBusCore.get_instance().emit_domain_event("config.mod_overlay_cleared", {
 		"category_key": "system",
 		"version": _reload_counter,
@@ -607,16 +527,8 @@ static func reload_subtable(subtable_name: String) -> Dictionary:
 static func set_mod_i18n_dictionaries(by_locale: Dictionary) -> void:
 	_mod_i18n_by_locale.clear()
 	for raw_locale in by_locale.keys():
-		_register_mod_i18n_locale(raw_locale, by_locale[raw_locale])
+		GameConfigOverlayHelper.register_mod_i18n_locale(_mod_i18n_by_locale, raw_locale, by_locale[raw_locale])
 	_mod_i18n_version += 1
-
-static func _register_mod_i18n_locale(raw_locale: Variant, entries: Variant) -> void:
-	var locale_key := String(raw_locale).strip_edges()
-	if locale_key.is_empty() or not (entries is Dictionary):
-		return
-	var locale_table := entries as Dictionary
-	if not locale_table.is_empty():
-		_mod_i18n_by_locale[locale_key] = locale_table.duplicate(true)
 
 ## 清空模组多语言词条覆盖层并返回是否确实清除了非空词典
 static func clear_mod_i18n_dictionaries() -> bool:
@@ -634,6 +546,57 @@ static func get_mod_i18n_dictionaries() -> Dictionary:
 static func get_mod_i18n_version() -> int:
 	return _mod_i18n_version
 
+## 设置当前运行时生效语言代码（供热切换管线同步至基础设施层）
+static func set_runtime_locale(locale_code: String) -> void:
+	var normalized_locale := locale_code.strip_edges()
+	if not normalized_locale.is_empty():
+		_runtime_locale = normalized_locale
+
+## 获取当前运行时生效语言代码（优先运行时切换值，回退 domains.localization_i18n.core 配置）
+static func get_runtime_locale() -> String:
+	if not _runtime_locale.is_empty():
+		return _runtime_locale
+	return get_string("domains.localization_i18n", "defaults/current_locale", "zh_CN")
+
+## 获取回退基准语言代码
+static func get_fallback_locale() -> String:
+	return get_string("domains.localization_i18n", "defaults/fallback_locale", "en_US")
+
+## 按单一语言代码查询 MOD 覆写词条或内置 i18n.<locale> 表中的模板文本
+static func _lookup_single_locale_i18n(locale_code: String, localization_key: String) -> String:
+	var base_table: Variant = get_table("i18n." + locale_code, {})
+	return GameConfigOverlayHelper.lookup_single_locale_i18n(_mod_i18n_by_locale, locale_code, localization_key, base_table)
+
+## 检索多语言原始文本模板（优先级：当前语言 MOD 覆写 -> 当前语言内置词典 -> 回退语言 MOD 覆写 -> 回退语言内置词典）
+static func lookup_i18n_template(localization_key: String, locale_override: String = "") -> String:
+	var normalized_key := localization_key.replace("/", ".")
+	if normalized_key.is_empty():
+		return ""
+	var target_locale := locale_override.strip_edges()
+	if target_locale.is_empty():
+		target_locale = get_runtime_locale()
+	var resolved_template := _lookup_single_locale_i18n(target_locale, normalized_key)
+	if not resolved_template.is_empty():
+		return resolved_template
+	var fallback_locale := get_fallback_locale()
+	if fallback_locale != target_locale:
+		resolved_template = _lookup_single_locale_i18n(fallback_locale, normalized_key)
+		if not resolved_template.is_empty():
+			return resolved_template
+	return ""
+
+## 多语言键查表并使用 TemplateFormatter 执行 {param_name} 命名占位符插值
+static func resolve_i18n_text(
+	localization_key: String,
+	parameter_map: Dictionary = {},
+	fallback_text: String = "",
+	locale_override: String = ""
+) -> String:
+	var template_text := lookup_i18n_template(localization_key, locale_override)
+	if template_text.is_empty():
+		template_text = fallback_text if not fallback_text.is_empty() else localization_key
+	return TemplateFormatter.format(template_text, parameter_map)
+
 # ==============================================================================
 # 四、泛用取值与类型化取值
 # ==============================================================================
@@ -647,8 +610,9 @@ static func get_table_names() -> Array:
 	ensure_loaded()
 	return _tables.keys()
 
+## 按需 JIT 加载单张未入表配置，并在基础快照已同步时同步备份原始表
 static func _ensure_table_loaded_jit_with_base(target_table: String) -> void:
-	if _tables.has(target_table) or _is_table_purged(target_table):
+	if _tables.has(target_table) or GameConfigOverlayHelper.is_table_purged(_purged_prefixes, target_table):
 		return
 	GameConfigLoader.ensure_table_loaded_jit(target_table, _tables, _scan_failures)
 	if _tables.has(target_table) and _base_tables_synced and not _base_tables.has(target_table):
@@ -670,6 +634,7 @@ static func has_table(table_name: String) -> bool:
 	_ensure_table_loaded_jit_with_base(target_table)
 	return _tables.has(target_table)
 
+## 将上一代双代缓存命中的键晋升到当前活跃代缓存桶并返回命中状态
 static func _promote_previous_cache_hit(
 	table_name: String,
 	path: String,
@@ -689,8 +654,10 @@ static func _promote_previous_cache_hit(
 	_resolved_value_count += 1
 	return [true, promoted_value]
 
+## 解析「表名 + 分级路径」原始值：查双代缓存 -> 路由主表/子表遍历 -> 写回双代缓存
 static func _resolve_raw_value(table_name: String, path: String) -> Variant:
 	var table_cache_variant: Variant = null
+	# 1. 快路径：先查当前代原始值缓存，未命中再尝试从上一代缓存晋升
 	if _loaded:
 		table_cache_variant = _resolved_value_cache.get(table_name, null)
 		if table_cache_variant != null:
@@ -702,6 +669,7 @@ static func _resolve_raw_value(table_name: String, path: String) -> Variant:
 			return promoted_hit[1]
 	else:
 		ensure_loaded()
+	# 2. 缓存未命中：路由主目标表，若为空则回退遍历域内分片子表
 	var resolved_value: Variant = null
 	var path_parts := _split_path(path)
 	var target_table: String = ConfigRouterEngine.resolve_target_table(table_name, path)
@@ -721,6 +689,7 @@ static func _resolve_raw_value(table_name: String, path: String) -> Variant:
 			if subtable_value != null:
 				resolved_value = subtable_value
 				break
+	# 3. 超过阈值时双代轮转并写回缓存（含未命中 null 负缓存）
 	if _resolved_value_count >= RESOLVED_CACHE_MAX_ENTRIES:
 		_resolved_value_previous = _resolved_value_cache
 		_resolved_value_cache = {}
@@ -812,17 +781,21 @@ static func get_many(table_name: String, paths: PackedStringArray) -> Dictionary
 static func msg(domain_id: String, key: String) -> String:
 	return get_string("narratives." + domain_id, key, key)
 
-## 领域文案统一格式化读取：表 = narratives.<domain_id>，获取模板后经 TemplateFormatter 执行 {param} 填充。
-## 支持大小写键名自适应容错，未命中配置键回退 fallback 或 key 本身。
+## 领域文案统一格式化读取：优先检查激活 MOD 与 i18n.<locale> 词典中的 narratives.<domain_id>.<key>，
+## 未命中时回退表 narratives.<domain_id>，获取模板后经 TemplateFormatter 执行 {param} 填充。
 static func msg_fmt(domain_id: String, key: String, parameters: Dictionary = {}, fallback: String = "") -> String:
-	var default_text := fallback if not fallback.is_empty() else key
-	var template_text := get_string("narratives." + domain_id, key, default_text)
+	var i18n_key := "narratives." + domain_id + "." + key
+	var template_text := lookup_i18n_template(i18n_key)
+	if template_text.is_empty():
+		var default_text := fallback if not fallback.is_empty() else key
+		template_text = get_string("narratives." + domain_id, key, default_text)
 	return TemplateFormatter.format(template_text, parameters)
 
 # ==============================================================================
 # 五、内部实现（路径解析 / 目录扫描 / 表加载）
 # ==============================================================================
 
+## 将 "/" 分隔的配置路径切分为分段数组并写入有界 FIFO 路径缓存
 static func _split_path(path: String) -> PackedStringArray:
 	if path.is_empty():
 		return PackedStringArray()

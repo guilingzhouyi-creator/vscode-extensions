@@ -10,7 +10,7 @@ For binomial trials ($s$ successes, $f$ failures, $n = s + f$), Fisher informati
 
 $$\mu = \frac{s + 0.5}{n + 1}, \quad \sigma = \sqrt{\frac{(s + 0.5)(f + 0.5)}{(n + 1)^2(n + 2)}}, \quad \text{CI}_{95\%} = [\max(0, \mu - 1.95996\sigma),\; \min(1, \mu + 1.95996\sigma)]$$
 
-Calibration outcomes feed `baselines/confidence-calibration.json` via `scripts/harvest-calibration-outcomes.js`. Small samples ($n < 5$) widen $\sigma$ honestly—never hardcode fixed `± 5%` error bars or inflate weights, and always route deductions through `effectiveApply(...)`.
+Calibration outcomes feed `baselines/confidence-calibration.json` via `src/cli/harvest-calibration-outcomes.ts`. Small samples ($n < 5$) widen $\sigma$ honestly—never hardcode fixed `± 5%` error bars or inflate weights, and always route deductions through `effectiveApply(...)`.
 
 ---
 

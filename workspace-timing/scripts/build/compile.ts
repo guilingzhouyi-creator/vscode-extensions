@@ -5,6 +5,7 @@
 // @exit 0=PASS 1=编译错误 2=配置/环境错误
 
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { parseArgs, helpFromHeader } from '../common/cli.js';
 import { createLogger } from '../common/logger.js';
@@ -30,32 +31,45 @@ try {
     process.exit(2);
 }
 
-const result = await run([process.execPath, tscBin, '-p', path.join(root, 'tsconfig.json')], {
-    cwd: root,
-    timeoutMs: 180000,
-});
+const projects = ['tsconfig.json'];
+const testTsConfig = path.join(root, 'test', 'tsconfig.json');
+if (existsSync(testTsConfig)) projects.push('test/tsconfig.json');
+
+const results = [];
+for (const proj of projects) {
+    const res = await run([process.execPath, tscBin, '-p', path.join(root, proj)], {
+        cwd: root,
+        timeoutMs: 180000,
+    });
+    results.push(res);
+}
 
 const findings = [];
 // 解析 tsc 诊断：`src/foo.ts(12,3): error TS2304: Cannot find name 'x'.`
-for (const m of result.stdout.matchAll(/^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.+)$/gm)) {
-    findings.push(finding({
-        ruleId: 'L0-COMPILE',
-        severity: m[4] === 'error' ? 'error' : 'warning',
-        file: toRel(path.resolve(root, m[1])),
-        line: Number(m[2]),
-        column: Number(m[3]),
-        message: `${m[5]}: ${m[6]}`,
-        evidence: m[0],
-        source: 'build',
-    }));
+for (const res of results) {
+    for (const m of res.stdout.matchAll(/^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.+)$/gm)) {
+        findings.push(finding({
+            ruleId: 'L0-COMPILE',
+            severity: m[4] === 'error' ? 'error' : 'warning',
+            file: toRel(path.resolve(root, m[1])),
+            line: Number(m[2]),
+            column: Number(m[3]),
+            message: `${m[5]}: ${m[6]}`,
+            evidence: m[0],
+            source: 'build',
+        }));
+    }
 }
 
-const status = result.timedOut
+const timedOut = results.some((r) => r.timedOut);
+const configError = results.some((r) => !r.timedOut && r.code === null);
+const failedExit = results.find((r) => !r.timedOut && r.code !== 0)?.code;
+const status = timedOut
     ? STATUS.TIMEOUT
-    : (result.code === 0 ? STATUS.PASS : (result.code === null ? STATUS.CONFIG_ERROR : STATUS.FAIL));
+    : (configError ? STATUS.CONFIG_ERROR : (failedExit !== undefined ? STATUS.FAIL : STATUS.PASS));
 
 if (status !== STATUS.PASS) {
-    log.error(`tsc 退出码=${result.code}${result.timedOut ? '(超时)' : ''}，诊断 ${findings.length} 条`);
+    log.error(`tsc 退出码=${failedExit ?? 'null'}${timedOut ? '(超时)' : ''}，诊断 ${findings.length} 条`);
 }
 
 printEnvelope(envelope({
@@ -63,6 +77,6 @@ printEnvelope(envelope({
     status,
     findings,
     durationMs: Date.now() - started,
-    notes: status === STATUS.PASS ? ['tsc 全量编译通过'] : [`tsc exit=${result.code}`],
+    notes: status === STATUS.PASS ? ['tsc 全量编译通过'] : [`tsc exit=${failedExit ?? 'null'}`],
 }));
 process.exit(status === STATUS.PASS ? 0 : (status === STATUS.CONFIG_ERROR ? 2 : 1));

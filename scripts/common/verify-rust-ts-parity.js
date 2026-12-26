@@ -73,10 +73,13 @@ function runRustSnapshot(taxisBin, fixtureDir) {
 }
 
 async function runTsSnapshot(handleSnapshotScan, fixtureDir, prefixSrc) {
-  const entries = fs.readdirSync(fixtureDir).sort().map((fileName) => ({
-    path: prefixSrc ? `src/${fileName}` : fileName,
-    content: fs.readFileSync(path.join(fixtureDir, fileName), 'utf8'),
-  }));
+  const fileNames = (await fs.promises.readdir(fixtureDir)).sort();
+  const entries = await Promise.all(
+    fileNames.map(async (fileName) => ({
+      path: prefixSrc ? `src/${fileName}` : fileName,
+      content: await fs.promises.readFile(path.join(fixtureDir, fileName), 'utf8'),
+    })),
+  );
   return handleSnapshotScan(
     { root: path.resolve(fixtureDir), archetype: 'library', analyzers: MATCHED_ANALYZERS },
     entries,

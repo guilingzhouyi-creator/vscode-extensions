@@ -121,6 +121,82 @@ describe('DaemonServer crash-safety & backpressure guards', () => {
         expect(socket.writtenChunks.map((chunk) => JSON.parse(chunk).id)).toEqual([1, 2, 3]);
     });
 
+    it('cancels only scans owned by the disconnected socket when wire IDs collide', async () => {
+        const server = new DaemonServer(tempDir, { stdio: true, keepAlive: true });
+        const activeSignals: AbortSignal[] = [];
+        let completeScans!: () => void;
+        const completion = new Promise<void>((resolve) => { completeScans = resolve; });
+        vi.spyOn(scanHandlerModule, 'handleScan').mockImplementation(async (_context, _config, options) => {
+            activeSignals.push(options.signal!);
+            await completion;
+            return { report: {} as ScanReport, stats: {} as WarmStats };
+        });
+        const handleConnection = (server as unknown as {
+            handleConnection: (socket: MockSocket) => void;
+        }).handleConnection;
+        const first = new MockSocket();
+        const second = new MockSocket();
+        const frame = JSON.stringify({
+            v: 1, id: 2, type: 'scan', params: {
+                requestId: 'r2', config: { root: tempDir }, options: { cache: false },
+            },
+        }) + '\n';
+        for (const socket of [first, second]) {
+            handleConnection.call(server, socket);
+            socket.emit('data', frame);
+        }
+        try {
+            expect(server.getStatus().pendingScans).toBe(2);
+            first.destroy();
+            expect(activeSignals.map((signal) => signal.aborted)).toEqual([true, false]);
+            completeScans();
+            await vi.waitFor(() => expect(second.writtenChunks.join('')).toContain('scan_done'));
+            expect(first.writtenChunks).toHaveLength(0);
+            expect(server.getStatus().pendingScans).toBe(0);
+        } finally {
+            completeScans();
+            first.destroy();
+            second.destroy();
+        }
+    });
+
+    it('rejects excess scans and admits a request after the active scan settles', async () => {
+        const server = new DaemonServer(tempDir, { stdio: true, keepAlive: true, maxPendingScans: 1 });
+        let finishScan!: () => void;
+        const completion = new Promise<void>((resolve) => { finishScan = resolve; });
+        const scan = vi.spyOn(scanHandlerModule, 'handleScan').mockImplementation(async () => {
+            await completion;
+            return { report: {} as ScanReport, stats: {} as WarmStats };
+        });
+        const socket = new MockSocket();
+        const handleConnection = (server as unknown as {
+            handleConnection: (socket: MockSocket) => void;
+        }).handleConnection;
+        handleConnection.call(server, socket);
+        const sendScan = (id: number) => socket.emit('data', JSON.stringify({
+            v: 1, id, type: 'scan', params: {
+                requestId: `r${id}`, config: { root: tempDir }, options: { cache: false },
+            },
+        }) + '\n');
+        try {
+            sendScan(1);
+            sendScan(2);
+            expect(scan).toHaveBeenCalledTimes(1);
+            expect(JSON.parse(socket.writtenChunks[0])).toMatchObject({
+                type: 'error', id: 2, requestId: 'r2', code: 'SERVER_BUSY',
+            });
+            finishScan();
+            await vi.waitFor(() => expect(server.getStatus().pendingScans).toBe(0));
+            sendScan(3);
+            await vi.waitFor(() => expect(server.getStatus().pendingScans).toBe(0));
+            expect(scan).toHaveBeenCalledTimes(2);
+            expect(JSON.parse(socket.writtenChunks[2])).toMatchObject({ type: 'scan_done', id: 3 });
+        } finally {
+            finishScan();
+            socket.destroy();
+        }
+    });
+
     it('calls WorkerPool.rssGuard() and surfaces lastFlushError in scan_done, pong, and getStatus()', async () => {
         const server = new DaemonServer(tempDir, { stdio: true });
         const rssGuardSpy = vi.spyOn(server.ctx.pools, 'rssGuard').mockImplementation(() => {});

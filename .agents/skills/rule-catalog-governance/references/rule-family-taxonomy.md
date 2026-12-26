@@ -6,7 +6,7 @@ Workspace rules follow semantic prefix encoding `[FAMILY]-[TOPIC]-[NNN]`.
 
 ## 1. Core Rule Family Prefix Matrix
 
-Grouped identically to [rule-family-map.md](../../coding-craft/references/rule-family-map.md), covering <!-- METRICS:BEGIN rule-family-count-all -->**70 个规则族**<!-- METRICS:END rule-family-count-all -->. Family names match the topic prefix segment (or second segment under project namespaces like `FGT-ALG-001`; legacy single-segment IDs declare their family explicitly in SSOT). Family names are globally unique and reusable across projects.
+Grouped identically to [rule-family-map.md](../../coding-craft/references/rule-family-map.md), covering <!-- METRICS:BEGIN rule-family-count-all -->**71 个规则族**<!-- METRICS:END rule-family-count-all -->. Family names match the topic prefix segment (or second segment under project namespaces like `FGT-ALG-001`; legacy single-segment IDs declare their family explicitly in SSOT). Family names are globally unique and reusable across projects.
 
 ### Naming, Comments & Docs (5 Families)
 
@@ -54,13 +54,13 @@ Grouped identically to [rule-family-map.md](../../coding-craft/references/rule-f
 | **`UI`** | UI engineering & motion | Semantic lightness ladder, single closed border, damped spring motion, power-law masks. 8 IDs, auto-refactor only | `UI-ENG-001` |
 | **`VSC`** | VS Code extension contracts | 100% bilingual dictionaries, RingBuffer + Journal crash safety, bounded statusbar refresh, memory budgets. 8 IDs, auto-refactor only | `VSC-MEM-001` |
 | **`PROD`** | Production bundle hygiene | Zero `console`/TODO artifacts, sourcemaps, or server env leaks in client builds. 3 IDs, auto-refactor only | `PROD-HYG-001` |
-| **`SEC`** | Security & exposure surface | Keep internal endpoints out of client bundles, visual hiding is not auth, zero hardcoded keys. 14 IDs, auto-refactor only | `SEC-EXP-001` |
+| **`SEC`** | Security & exposure surface | Keep internal endpoints out of client bundles, visual hiding is not auth, zero hardcoded keys, pin hook integrity. 18 IDs, across 2 projects (`auto-refactor`, `fractal-git`) | `SEC-EXP-001` |
 | **`DAT`** | Data access | Block N+1 queries, unbounded table scans, and persistence driver leakage into core. 6 IDs, auto-refactor only | `DAT-NPL-001` |
 | **`STDLIB`** | Standard library discipline | No panicking stdlib calls, bounded allocations, portable abstractions, bounded recursion. 6 IDs, auto-refactor only | `STDLIB-ALLOC-001` |
 | **`SH`** | Bash idioms | `set -euo pipefail`, double-quoted expansions/subshells, flat error capture, guarded reads. 15 IDs, auto-refactor only | `SH-EOL-001` |
 | **`PS`** | PowerShell idioms | Verb-Noun naming, `[CmdletBinding()]`, no `iex` eval, `try/finally` handle cleanup. 9 IDs, auto-refactor only | `PS-SAFE-001` |
 | **`GDM`** | GDScript engine contracts | Valid node paths & `@onready` ordering, paired signal connect/disconnect, zero-alloc pools, single-source i18n. 25 IDs, auto-refactor only | `GDM-ISO-001` |
-| **`ADV`** | High-perf script constraints | Zero loop heap allocs, contiguous buffers, `reset_state()` pools, seedable RNG, bounded dispatch. 21 IDs, WebGames only | `ADV-BND-001` |
+| **`ADV`** | High-perf script constraints | Zero loop heap allocs, contiguous buffers, `reset_state()` pools, seedable RNG, bounded dispatch. 25 IDs, WebGames only | `ADV-BND-001` |
 | **`UUID`** | Reentrancy & idempotency | Reentrant paths must remain idempotent without duplicate side effects. 1 IDs, WebGames only | `UUID-REENTRANT-001` |
 | **`ENG`** | Analyzer self-fault isolation | Single-file analyzer faults degrade to diagnostics instead of aborting scans. 1 IDs, auto-refactor only | `analyzer-error` |
 | **`EXT`** | External directory bounds | Confine scans and writes to allowlisted directories; reject boundary escapes. 1 IDs, auto-refactor only | `EXT-DIR-001` |
@@ -80,7 +80,7 @@ Grouped identically to [rule-family-map.md](../../coding-craft/references/rule-f
 | **`SCR`** | Script catalog standard (layer: L3) | Bidirectional script naming, header contracts, and registry completeness. 5 IDs, workspace-timing only, layer L3 | `L3-SCRIPT-STANDARD` |
 | **`ARF`** | Refactor gate (layer: L5) | Require net quality gain and equivalence proof; reject superficial code motion. 2 IDs, workspace-timing only, layer L5 | `ARF-*` |
 
-### `fractal-git` Native Kernel (23 Families)
+### `fractal-git` Native Kernel (24 Families)
 
 | Family | Domain Responsibility | Scope & Scale | Representative Rule |
 | :--- | :--- | :--- | :--- |
@@ -92,6 +92,7 @@ Grouped identically to [rule-family-map.md](../../coding-craft/references/rule-f
 | **`COR`** | Core invariants | Pre/post-conditions on core data structures must be assertable. 1 IDs, fractal-git only | `FGT-COR-001` |
 | **`FAC`** | Facade substance | Crate facades must carry substantive re-exports/types rather than empty pass-throughs. 1 IDs, fractal-git only | `FGT-FAC-001` |
 | **`GAT`** | Kernel self-audit & diff bounds | Kernel gates prove defect detection and enforce batch/file ELOC bounds, TSPR density, and streak escalation. 6 IDs, across 2 projects (`fractal-git`, `global-tooling`) | `FGT-GAT-001` |
+| **`HOOK`** | Custom lifecycle hook sandbox | Constrain custom lifecycle hooks with fail-closed runner checks, spawn/timeout bounds, and reserved Wasm rejection. 5 IDs, fractal-git only | `FGT-HOOK-CUSTOM` |
 | **`IDX`** | Index bounds safety | Index lookups must be bounds-checked or formally proven safe. 1 IDs, fractal-git only | `FGT-IDX-001` |
 | **`IMPACT`** | Impact slice mapping guard | Pre-test slicing may narrow only registered crate paths; unknown paths fall back to full test suites. 1 IDs, fractal-git only | `FGT-IMPACT-001` |
 | **`LCK`** | Lock discipline | Never hold locks across `.await`; minimize critical-section granularity. 1 IDs, fractal-git only | `FGT-LCK-001` |

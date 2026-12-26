@@ -13,7 +13,7 @@
 //!
 //! Domain Governance Rules: FGT-STO-001, FGT-COR-001, FGT-PRF-001.
 
-use flate2::read::ZlibDecoder;
+use flate2::{Decompress, FlushDecompress, Status};
 use sha1::{Digest, Sha1};
 use std::fs::{self, File};
 use std::io::Read;
@@ -25,12 +25,12 @@ use fg_algorithms::pack::{
     find_pack_deltas, PackDeltaChain, PackDeltaItem, DEFAULT_DELTA_WINDOW, MAX_DELTA_DEPTH,
 };
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{compute_object_oid, parse_loose_header, ObjectKind, Oid};
+use fg_core::models::{parse_loose_header, ObjectKind, Oid};
 
 use crate::backends::idx_file::PackIndex;
 use crate::backends::idx_writer::IdxWriter;
 use crate::backends::pack_file::{DeltaBaseSource, PackFile};
-use crate::backends::pack_writer::{crc32_ieee, PackEntryMeta, PackWriter};
+use crate::backends::pack_writer::{PackEntryMeta, PackWriter};
 
 /// Configuration options controlling object consolidation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,11 +141,11 @@ impl DeltaBaseSource for PackOnlyBase {
     }
 }
 
-/// Verifies pack and index SHA-1 trailers and cross-file pack-sha linkage, returning `(pack_bytes, pack_payload_end)`.
+/// Verifies pack and index SHA-1 trailers and cross-file pack-sha linkage, returning `(pack_bytes, pack_payload_end, idx_bytes)`.
 fn verify_pack_and_idx_trailers(
     pack_path: &Path,
     idx_path: &Path,
-) -> FractalResult<(Vec<u8>, usize)> {
+) -> FractalResult<(Vec<u8>, usize, Vec<u8>)> {
     let pack_bytes = fs::read(pack_path)?;
     if pack_bytes.len() < PACK_HEADER_LEN + SHA1_LEN {
         return Err(blocked_repack(format!(
@@ -189,18 +189,19 @@ fn verify_pack_and_idx_trailers(
         )));
     }
 
-    Ok((pack_bytes, pack_payload_end))
+    Ok((pack_bytes, pack_payload_end, idx_bytes))
 }
 
-/// Verifies contiguous entry offsets, index lookup fidelity, and per-entry IEEE CRC32 records.
-fn verify_pack_extent_contiguity(
-    pack_path: &Path,
-    idx_path: &Path,
-    pack_bytes: &[u8],
-    pack_payload_end: usize,
-    entries: &[PackEntryMeta],
-) -> FractalResult<()> {
-    let index = PackIndex::load(idx_path)?;
+/// Verifies contiguous entry offsets and index lookup fidelity, returning entries sorted in
+/// pack-offset order. Per-entry IEEE CRC32 is verified once during `PackFile::index_objects`.
+fn verify_pack_extent_contiguity<'a>(
+    paths: (&Path, &Path),
+    idx_and_end: (Vec<u8>, usize),
+    entries: &'a [PackEntryMeta],
+) -> FractalResult<Vec<&'a PackEntryMeta>> {
+    let (pack_path, idx_path) = paths;
+    let (idx_bytes, pack_payload_end) = idx_and_end;
+    let index = PackIndex::parse(idx_path.to_path_buf(), idx_bytes)?;
     if index.object_count() != entries.len() {
         return Err(blocked_repack(format!(
             "index '{}' lists {} objects but the pack contains {}",
@@ -238,13 +239,6 @@ fn verify_pack_extent_contiguity(
                 "verify pack entry: entry {oid_hex} has invalid extent {start}..{entry_end}"
             )));
         }
-        let compressed = &pack_bytes[entry.offset as usize..entry_end as usize];
-        if crc32_ieee(compressed) != entry.crc32 {
-            let oid_hex = entry.oid.to_hex();
-            return Err(blocked_repack(format!(
-                "verify pack entry: entry {oid_hex} CRC32 does not match its index record"
-            )));
-        }
         expected_offset = entry_end;
     }
     if expected_offset != pack_payload_end as u64 {
@@ -255,10 +249,10 @@ fn verify_pack_extent_contiguity(
         )));
     }
 
-    Ok(())
+    Ok(ordered)
 }
 
-/// Verifies a freshly written pack and index by replaying every object.
+/// Verifies a freshly written pack and index by replaying every object once with cached delta bases.
 ///
 /// # Errors
 ///
@@ -271,8 +265,13 @@ pub fn verify_written_pack(
     idx_path: &Path,
     entries: &[PackEntryMeta],
 ) -> FractalResult<PackReplayReport> {
-    let (pack_bytes, pack_payload_end) = verify_pack_and_idx_trailers(pack_path, idx_path)?;
-    verify_pack_extent_contiguity(pack_path, idx_path, &pack_bytes, pack_payload_end, entries)?;
+    let (pack_bytes, pack_payload_end, idx_bytes) =
+        verify_pack_and_idx_trailers(pack_path, idx_path)?;
+    let ordered = verify_pack_extent_contiguity(
+        (pack_path, idx_path),
+        (idx_bytes, pack_payload_end),
+        entries,
+    )?;
 
     let pack = PackFile::parse(pack_path.to_path_buf(), pack_bytes)?;
     if pack.object_count() as usize != entries.len() {
@@ -283,18 +282,31 @@ pub fn verify_written_pack(
             "verify pack header: pack '{path}' header declares {declared} objects but the writer reported {actual}"
         )));
     }
-    for entry in entries {
-        let packed = pack.read_at(entry.offset, &PackOnlyBase).map_err(|error| {
-            let oid_hex = entry.oid.to_hex();
-            blocked_repack(format!(
-                "verify pack replay: pack entry {oid_hex} cannot be replayed: {error}"
-            ))
-        })?;
-        let actual = compute_object_oid(packed.kind, &packed.payload);
-        if actual != entry.oid {
-            let offset = entry.offset;
-            let actual_hex = actual.to_hex();
-            let expected_hex = entry.oid.to_hex();
+
+    let (_, indexed_entries) = pack.index_objects(&PackOnlyBase).map_err(|error| {
+        blocked_repack(format!(
+            "verify pack replay: pack '{}' cannot be replayed: {error}",
+            pack_path.display()
+        ))
+    })?;
+    if indexed_entries.len() != ordered.len() {
+        return Err(blocked_repack(format!(
+            "verify pack replay: indexed {} entries, expected {}",
+            indexed_entries.len(),
+            ordered.len()
+        )));
+    }
+    for (actual, expected) in indexed_entries.iter().zip(ordered.iter()) {
+        if actual.offset != expected.offset || actual.crc32 != expected.crc32 {
+            return Err(blocked_repack(format!(
+                "verify pack replay: layout mismatch at offset {} vs expected {}",
+                actual.offset, expected.offset
+            )));
+        }
+        if actual.oid != expected.oid {
+            let offset = expected.offset;
+            let actual_hex = actual.oid.to_hex();
+            let expected_hex = expected.oid.to_hex();
             return Err(blocked_repack(format!(
                 "verify pack payload: pack entry at offset {offset} decodes to {actual_hex} instead of expected {expected_hex}"
             )));
@@ -318,63 +330,172 @@ fn sync_directory(dir: &Path) {
 #[cfg(not(unix))]
 fn sync_directory(_dir: &Path) {}
 
-/// Reads a single loose object file from disk and validates its canonical loose header.
-fn read_loose_entry(dir_prefix: &str, file_path: &Path) -> Option<(Oid, ObjectKind, Vec<u8>)> {
-    let file_name = file_path.file_name()?;
-    let file_str = file_name.to_str()?;
-    if file_str.len() != 38 || !file_str.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-
-    let mut hex = String::with_capacity(40);
-    hex.push_str(dir_prefix);
-    hex.push_str(file_str);
-    let oid = Oid::from_hex(&hex).ok()?;
-
-    let file = File::open(file_path).ok()?;
-    let mut decoder = ZlibDecoder::new(file);
-    let mut decompressed = Vec::with_capacity(4096);
-    decoder.read_to_end(&mut decompressed).ok()?;
-
-    let (kind, payload) = parse_loose_header(&decompressed).ok()?;
-    Some((oid, kind, payload.to_vec()))
+/// Lightweight metadata for one loose object discovered before lazy inflation.
+struct LooseMeta {
+    oid: Oid,
+    path: PathBuf,
+    compressed_len: u64,
 }
 
-/// Scans and loads loose objects from `.git/objects/??/*`.
-pub fn scan_loose_objects(git_dir: &Path) -> FractalResult<Vec<(Oid, ObjectKind, Vec<u8>)>> {
+/// Inflates `compressed` into `out` reusing `decompressor`.
+fn inflate_with_reused_decomp(
+    decompressor: &mut Decompress,
+    compressed: &[u8],
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    decompressor.reset(true);
+    out.clear();
+    let cap = compressed.len().saturating_mul(2).clamp(256, 64 * 1024);
+    if out.capacity() < cap {
+        out.reserve(cap - out.capacity());
+    }
+    let mut in_offset = 0usize;
+    loop {
+        if out.len() == out.capacity() {
+            out.reserve(4096);
+        }
+        let before_in = decompressor.total_in() as usize;
+        let before_out = out.len();
+        let status = decompressor
+            .decompress_vec(&compressed[in_offset..], out, FlushDecompress::None)
+            .ok()?;
+        let consumed = (decompressor.total_in() as usize).saturating_sub(before_in);
+        in_offset += consumed;
+        if status == Status::StreamEnd {
+            return Some(());
+        }
+        if consumed == 0 && out.len() == before_out && out.len() < out.capacity() {
+            return None;
+        }
+    }
+}
+
+/// Inflates one loose object from disk reusing caller buffers without `Vec::drain` shifts.
+fn inflate_loose_file(
+    decompressor: &mut Decompress,
+    compressed_buf: &mut Vec<u8>,
+    inflate_buf: &mut Vec<u8>,
+    meta: &LooseMeta,
+) -> FractalResult<(Oid, ObjectKind, Vec<u8>)> {
+    compressed_buf.clear();
+    let mut file = File::open(&meta.path)?;
+    if let Ok(len) = usize::try_from(meta.compressed_len) {
+        compressed_buf.reserve(len);
+    }
+    file.read_to_end(compressed_buf)?;
+    inflate_with_reused_decomp(decompressor, compressed_buf, inflate_buf).ok_or_else(|| {
+        FractalError::CorruptStore(format!(
+            "loose object '{}' failed zlib inflation",
+            meta.path.display()
+        ))
+    })?;
+    let (kind, payload) = parse_loose_header(inflate_buf)?;
+    Ok((meta.oid, kind, payload.to_vec()))
+}
+
+/// Scans loose object metadata `(Oid, PathBuf, compressed_len)` lazily without inflating payloads.
+fn scan_loose_metadata(git_dir: &Path) -> FractalResult<Vec<LooseMeta>> {
     let objects_dir = git_dir.join("objects");
     if !objects_dir.is_dir() {
         return Ok(Vec::new());
     }
 
     let mut found = Vec::new();
-    let entries = fs::read_dir(&objects_dir)?;
-
-    for entry_res in entries {
+    let mut hex_buf = String::with_capacity(40);
+    for entry_res in fs::read_dir(&objects_dir)? {
         let entry = entry_res?;
         if !entry.file_type()?.is_dir() {
             continue;
         }
-
         let dir_name = entry.file_name();
         let dir_str = dir_name.to_string_lossy();
         if dir_str.len() != 2 || !dir_str.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
-
-        let sub_entries = fs::read_dir(entry.path())?;
-        for sub_res in sub_entries {
+        for sub_res in fs::read_dir(entry.path())? {
             let sub = sub_res?;
             if !sub.file_type()?.is_file() {
                 continue;
             }
-
-            if let Some(record) = read_loose_entry(&dir_str, &sub.path()) {
-                found.push(record);
+            let file_name = sub.file_name();
+            let Some(file_str) = file_name.to_str() else {
+                continue;
+            };
+            if file_str.len() != 38 || !file_str.chars().all(|c| c.is_ascii_hexdigit()) {
+                continue;
             }
+            hex_buf.clear();
+            hex_buf.push_str(&dir_str);
+            hex_buf.push_str(file_str);
+            let Ok(oid) = Oid::from_hex(&hex_buf) else {
+                continue;
+            };
+            let compressed_len = sub.metadata().map(|meta| meta.len()).unwrap_or(0);
+            found.push(LooseMeta {
+                oid,
+                path: sub.path(),
+                compressed_len,
+            });
         }
     }
+    Ok(found)
+}
 
+/// Entry count threshold at or above which `scan_loose_objects` fans out across worker threads.
+const PARALLEL_SCAN_THRESHOLD: usize = 64;
+
+/// Inflates a slice of loose object metadata sequentially while reusing one zlib state and buffers.
+fn inflate_loose_chunk(entries: &[LooseMeta]) -> FractalResult<Vec<(Oid, ObjectKind, Vec<u8>)>> {
+    let mut decompressor = Decompress::new(true);
+    let mut compressed_buf = Vec::new();
+    let mut inflate_buf = Vec::new();
+    let mut found = Vec::with_capacity(entries.len());
+    for meta in entries {
+        found.push(inflate_loose_file(
+            &mut decompressor,
+            &mut compressed_buf,
+            &mut inflate_buf,
+            meta,
+        )?);
+    }
+    Ok(found)
+}
+
+/// Scans and loads loose objects from `.git/objects/??/*`.
+pub fn scan_loose_objects(git_dir: &Path) -> FractalResult<Vec<(Oid, ObjectKind, Vec<u8>)>> {
+    let entries = scan_loose_metadata(git_dir)?;
+    if entries.len() < PARALLEL_SCAN_THRESHOLD {
+        return inflate_loose_chunk(&entries);
+    }
+
+    let worker_count = thread::available_parallelism()
+        .map_or(1, |n| n.get().saturating_sub(1))
+        .clamp(1, 8)
+        .min(entries.len());
+    if worker_count <= 1 {
+        return inflate_loose_chunk(&entries);
+    }
+
+    let chunk_size = entries.len().div_ceil(worker_count);
+    let chunk_results = thread::scope(|scope| -> FractalResult<Vec<_>> {
+        let mut handles = Vec::with_capacity(worker_count);
+        for chunk in entries.chunks(chunk_size) {
+            handles.push(scope.spawn(move || inflate_loose_chunk(chunk)));
+        }
+        let mut collected = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let chunk_out = handle.join().map_err(|_| {
+                FractalError::CorruptStore("loose object inflate worker panicked".to_owned())
+            })??;
+            collected.push(chunk_out);
+        }
+        Ok(collected)
+    })?;
+    let total: usize = chunk_results.iter().map(Vec::len).sum();
+    let mut found = Vec::with_capacity(total);
+    for chunk_out in chunk_results {
+        found.extend(chunk_out);
+    }
     Ok(found)
 }
 
@@ -466,7 +587,7 @@ impl RepackEngine {
         let count = loose_objects.len();
         let delta_items: Vec<PackDeltaItem> = loose_objects
             .into_iter()
-            .map(|(oid, kind, payload)| PackDeltaItem::new(oid, kind, payload, None))
+            .map(|(oid, kind, payload)| PackDeltaItem::new(oid, kind, payload))
             .collect();
         let chains = find_pack_deltas(delta_items, options.window_size, options.max_depth);
 
@@ -507,51 +628,84 @@ impl RepackEngine {
         git_dir: &Path,
         options: &RepackOptions,
     ) -> FractalResult<Option<RepackReport>> {
+        use std::fmt::Write as _;
+
         let start_time = Instant::now();
-        let loose_objects = scan_loose_objects(git_dir)?;
-        if loose_objects.is_empty() {
+        let loose_meta = scan_loose_metadata(git_dir)?;
+        if loose_meta.is_empty() {
             return Ok(None);
         }
 
         let pack_dir = git_dir.join("objects").join("pack");
         fs::create_dir_all(&pack_dir)?;
 
-        // Partition loose objects into bounded slices based on payload size
+        // Inflate and pack one bounded slice at a time so low-disk mode never buffers every
+        // uncompressed loose object in RAM simultaneously.
         let slice_limit = options.max_pack_bytes.max(1024 * 1024);
-        let mut slices: Vec<Vec<(Oid, ObjectKind, Vec<u8>)>> = Vec::new();
-        let mut current_slice = Vec::new();
-        let mut current_slice_bytes: u64 = 0;
-
-        for (oid, kind, payload) in loose_objects {
-            let item_len = payload.len() as u64;
-            if current_slice_bytes + item_len > slice_limit && !current_slice.is_empty() {
-                slices.push(std::mem::take(&mut current_slice));
-                current_slice_bytes = 0;
-            }
-            current_slice_bytes += item_len;
-            current_slice.push((oid, kind, payload));
-        }
-        if !current_slice.is_empty() {
-            slices.push(current_slice);
-        }
-
         let mut total_packed = 0;
         let mut total_verified = 0;
         let mut total_pack_bytes = 0;
         let mut total_pruned = 0;
-        let mut artifacts: Vec<RepackArtifact> = Vec::with_capacity(slices.len());
+        let mut artifacts: Vec<RepackArtifact> = Vec::new();
+        let mut decompressor = Decompress::new(true);
+        let mut compressed_buf = Vec::new();
+        let mut inflate_buf = Vec::new();
+        let mut delta_items: Vec<PackDeltaItem> = Vec::new();
+        let mut current_slice_bytes: u64 = 0;
+        let mut slice_idx = 0usize;
 
         let process_id = std::process::id();
+        let mut staging_tag = String::with_capacity(32);
+        let mut replay_ctx = String::with_capacity(64);
 
-        for (slice_idx, slice) in slices.into_iter().enumerate() {
-            let delta_items: Vec<PackDeltaItem> = slice
-                .into_iter()
-                .map(|(oid, kind, payload)| PackDeltaItem::new(oid, kind, payload, None))
-                .collect();
+        for meta in &loose_meta {
+            let (oid, kind, payload) = inflate_loose_file(
+                &mut decompressor,
+                &mut compressed_buf,
+                &mut inflate_buf,
+                meta,
+            )?;
+            let item_len = payload.len() as u64;
+            if current_slice_bytes.saturating_add(item_len) > slice_limit && !delta_items.is_empty()
+            {
+                let batch = std::mem::take(&mut delta_items);
+                let chains = find_pack_deltas(batch, options.window_size, options.max_depth);
+                staging_tag.clear();
+                let _ = write!(staging_tag, "{process_id}_{slice_idx}");
+                replay_ctx.clear();
+                let _ = write!(
+                    replay_ctx,
+                    "repack replay failed in micro-pack slice {slice_idx}"
+                );
+                let (artifact, verified, slice_pruned) = finalize_and_publish_slice(
+                    git_dir,
+                    &pack_dir,
+                    &chains,
+                    &staging_tag,
+                    options.keep_loose,
+                    &replay_ctx,
+                )?;
+                total_packed += artifact.objects_packed;
+                total_verified += verified;
+                total_pack_bytes += artifact.pack_bytes;
+                total_pruned += slice_pruned;
+                artifacts.push(artifact);
+                slice_idx += 1;
+                current_slice_bytes = 0;
+            }
+            current_slice_bytes = current_slice_bytes.saturating_add(item_len);
+            delta_items.push(PackDeltaItem::new(oid, kind, payload));
+        }
+
+        if !delta_items.is_empty() {
             let chains = find_pack_deltas(delta_items, options.window_size, options.max_depth);
-
-            let staging_tag = format!("{process_id}_{slice_idx}");
-            let replay_ctx = format!("repack replay failed in micro-pack slice {slice_idx}");
+            staging_tag.clear();
+            let _ = write!(staging_tag, "{process_id}_{slice_idx}");
+            replay_ctx.clear();
+            let _ = write!(
+                replay_ctx,
+                "repack replay failed in micro-pack slice {slice_idx}"
+            );
             let (artifact, verified, slice_pruned) = finalize_and_publish_slice(
                 git_dir,
                 &pack_dir,
@@ -560,7 +714,6 @@ impl RepackEngine {
                 options.keep_loose,
                 &replay_ctx,
             )?;
-
             total_packed += artifact.objects_packed;
             total_verified += verified;
             total_pack_bytes += artifact.pack_bytes;
@@ -568,10 +721,12 @@ impl RepackEngine {
             artifacts.push(artifact);
         }
 
+        if artifacts.is_empty() {
+            return Ok(None);
+        }
+
         let duration_ms = start_time.elapsed().as_millis() as u64;
 
-        // Slices are never empty, but keep the scalar fields total instead of panicking if that
-        // invariant ever changes.
         let (pack_oid, idx_oid, pack_bytes) = match artifacts.first() {
             Some(first) => (first.pack_oid, first.idx_oid, first.pack_bytes),
             None => (Oid::ZERO, Oid::ZERO, 0),
@@ -770,5 +925,41 @@ mod tests {
             "scalar pack fields describe the first published pack"
         );
         assert_eq!(scan_loose_objects(&git_dir).expect("scan after").len(), 0);
+    }
+
+    #[test]
+    fn test_parallel_scan_loose_objects_matches_expected_payloads() {
+        let dir = test_temp_dir("repack_parallel_scan_");
+        let git_dir = dir.path().join("test_repo.git");
+        fs::create_dir_all(git_dir.join("objects")).expect("create objects");
+
+        let mut expected = std::collections::BTreeMap::new();
+        for idx in 0..80usize {
+            let payload = format!(
+                "parallel-loose-object-payload-{idx:03}-{}",
+                "x".repeat(idx * 17)
+            )
+            .into_bytes();
+            let oid = write_test_loose(&git_dir, &payload);
+            expected.insert(oid, payload);
+        }
+
+        let scanned = scan_loose_objects(&git_dir).expect("parallel scan loose");
+        assert_eq!(scanned.len(), 80);
+        for (oid, kind, payload) in &scanned {
+            assert_eq!(*kind, ObjectKind::Blob);
+            assert_eq!(
+                expected.get(oid).map(Vec::as_slice),
+                Some(payload.as_slice())
+            );
+        }
+
+        let report = RepackEngine::repack_repository(&git_dir, &RepackOptions::default())
+            .expect("repack")
+            .expect("report");
+        assert_eq!(report.objects_packed, 80);
+        assert_eq!(report.objects_verified, 80);
+        assert_eq!(report.loose_pruned, 80);
+        assert!(scan_loose_objects(&git_dir).expect("scan after").is_empty());
     }
 }

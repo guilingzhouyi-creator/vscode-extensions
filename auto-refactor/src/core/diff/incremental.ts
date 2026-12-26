@@ -5,17 +5,14 @@
  *                    the diff/state primitives; decides per changed file whether line-level reuse
  *                    is worth it before any expensive analysis runs.
  * Dependencies & Triggers: Imports EditRange/computeEditRanges/changedLineCount/countLines/
- *                    shouldUseIncremental from ./editDiff and IncrementalFileState from
- *                    ./incrementalState; re-exports ./diff, ./utf8 and ./editDiff surfaces so the
- *                    scanner imports a single entry point. Triggered per changed file by the scan
- *                    engine (analyzer.ts); env switches are AR_INCREMENTAL,
+ *                    shouldUseIncremental from ./edit-diff and IncrementalFileState from
+ *                    ./incremental-state. Triggered per changed file by the scan engine
+ *                    (analyzer.ts); env switches are AR_INCREMENTAL,
  *                    AR_INCREMENTAL_MIN_LINES and AR_INCREMENTAL_MAX_CHANGED_LINES.
  * Responsibilities: Resolve the enabled/min-lines/max-changed thresholds from RouteOptions first,
  *                    then env, defaulting to 1000 lines and 200 changed lines; route() returns
  *                    'reuse' for byte-identical content, 'incremental' for a big file with a small
- *                    change and a previous IncrementalFileState, otherwise 'full'; keep the
- *                    re-exported diff-input routing (routeDiff/resolveDiff, normalizeEditRanges)
- *                    available through this module.
+ *                    change and a previous IncrementalFileState, otherwise 'full'.
  * Exit Semantics & Design Rationale: The gate is OFF by default so the existing file-level L2 path
  *                    is unchanged; a diff failure degrades to 'full' instead of throwing, and the
  *                    CALLER (analyzer.ts) owns full-rescan fallback for any incremental anomaly.
@@ -163,12 +160,3 @@ export function route(
 // Re-exported for the scan pipeline / scripts that prefer a single entry point.
 export { shouldUseIncremental, changedLineCount, computeEditRanges, countLines };
 export type { EditRange };
-
-// Diff-input routing surface (docs/03-incremental-and-diff/02-diff-interface-spec.md §2.1):
-// single entry point for the scanner to resolve a DiffInput into byteEqual/incremental/full.
-// Pure ts-free logic lives in diff.ts; this module only re-exports so consumers import from
-// `./incremental`.
-export { resolveDiff as routeDiff, resolveDiff } from './diff';
-export type { ResolvedDiff, ResolveDiffOpts, DiffMode } from './diff';
-export { normalizeEditRanges } from '../ast/utf8';
-export { validateEditRanges } from './edit-diff';

@@ -3,7 +3,8 @@
  * File Path: src/core/intelligence/main-sequence-evaluator.ts
  * Architecture Role: Evaluates Uncle Bob's Abstractness-Instability Main Sequence
  *   and MacCormack's architectural Propagation Cost (transitive closure model).
- * Dependencies & Triggers: Consumed by ArchitectureAnalyzer, CodeQualityScorer, and CI gates.
+ * Dependencies & Triggers: Consumed by ArchitectureAnalyzer, CodeQualityScorer, and CI gates;
+ *   delegates Warshall transitive closure (>= 12 nodes) to nativeCore with TS fallback.
  * Responsibilities:
  *   1. Calculate Afferent Coupling (Ca), Efferent Coupling (Ce), and Instability (I);
  *   2. Calculate Abstractness (A) and normalized Distance from Main Sequence (D = |A + I - 1|);
@@ -14,6 +15,10 @@
  */
 
 import { computeWarshallTransitiveClosure } from '../algorithms/graph';
+import { nativeCore } from '../native';
+
+/** Measured N-API crossover: JS beats ~0.7us FFI boundary for N < 12; Rust wins for N >= 12. */
+const WARSHALL_NATIVE_MIN_NODES = 12;
 
 /**
  * Architectural classification zone along Uncle Bob's Main Sequence.
@@ -182,6 +187,34 @@ function computeNodeBlastRadii(closure: Uint8Array, nodeCount: number): number[]
 }
 
 /**
+ * Executes Warshall transitive closure on a pre-validated 0/1 NxN buffer, routing N >= 12
+ * to the Rust ops-graph N-API kernel with fail-safe fallback to the TypeScript reference.
+ *
+ * @param closure - Zero-initialized flat NxN 0/1 buffer of exact length nodeCount * nodeCount.
+ * @param nodeCount - Positive matrix dimension N.
+ * @returns Closure buffer containing transitive reachability.
+ */
+function executeWarshallClosure(closure: Uint8Array, nodeCount: number): Uint8Array {
+    const canUseNative =
+        Number.isInteger(nodeCount) &&
+        nodeCount >= WARSHALL_NATIVE_MIN_NODES &&
+        nodeCount <= 0xffffffff &&
+        closure.length === nodeCount * nodeCount;
+    if (!canUseNative) {
+        return computeWarshallTransitiveClosure(closure, nodeCount);
+    }
+    try {
+        const nativeResult = nativeCore.computeWarshallTransitiveClosure(closure, nodeCount);
+        if (nativeResult.length === closure.length) {
+            return nativeResult;
+        }
+        return computeWarshallTransitiveClosure(closure, nodeCount);
+    } catch {
+        return computeWarshallTransitiveClosure(closure, nodeCount);
+    }
+}
+
+/**
  * Evaluates MacCormack (2006) Propagation Cost (PC) from an architectural dependency matrix.
  *
  * @param adjacencyMatrix - Flat row-major NxN matrix (1 = direct dependency from i to j).
@@ -219,13 +252,13 @@ export function computePropagationCost(
     }
 
     // Warshall's algorithm for transitive reachability
-    computeWarshallTransitiveClosure(closure, nodeCount);
+    const resolvedClosure = executeWarshallClosure(closure, nodeCount);
 
-    const nodeBlastRadii = computeNodeBlastRadii(closure, nodeCount);
+    const nodeBlastRadii = computeNodeBlastRadii(resolvedClosure, nodeCount);
 
     let totalReachablePairs = 0;
     for (let idx = 0; idx < nodeCount * nodeCount; idx++) {
-        totalReachablePairs += closure[idx];
+        totalReachablePairs += resolvedClosure[idx];
     }
 
     const totalPossiblePairs = nodeCount * nodeCount;

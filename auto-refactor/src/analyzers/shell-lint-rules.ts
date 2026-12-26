@@ -633,19 +633,28 @@ export function checkPowerShellResourceDisposal(
     }
 }
 
+const SH_EVAL_DYNAMIC_BROAD_RE =
+    /\beval\s+(?:["']?\$(?:[A-Za-z_0-9@*{(\[])|"[^"]*\$[A-Za-z_0-9@*{(\[])/;
+
 /**
  * Checks for dynamic eval execution in shell scripts (SH-SEC-001).
  *
  * @param trimmed - Trimmed line text.
  * @param lineIdx - 0-based line index.
  * @param emit - Issue emission callback.
+ * @param maskedTrimmed - Optional string-masked trimmed line to avoid string-literal false
+ *                        positives.
  */
 export function checkShellDynamicSecurity(
     trimmed: string,
     lineIdx: number,
     emit: ShellEmitter,
+    maskedTrimmed?: string,
 ): void {
-    if (REGEX.SHELL.SH_EVAL_DYNAMIC.test(trimmed)) {
+    if (maskedTrimmed !== undefined && !/\beval\b/.test(maskedTrimmed)) {
+        return;
+    }
+    if (REGEX.SHELL.SH_EVAL_DYNAMIC.test(trimmed) || SH_EVAL_DYNAMIC_BROAD_RE.test(trimmed)) {
         emit(
             lineIdx,
             RULE_SH_SEC_001,

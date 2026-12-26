@@ -1,10 +1,10 @@
-//! Module: fg-transport::remote — Remote Transport Abstractions and In-Memory Loopback Stubs
+//! Module: fg-transport::remote — Remote Transport Abstractions and In-Memory Loopback
 //! File Path: crates/fg-transport/src/remote.rs
 //! Architecture Role: Pluggable remote communication interface for pushing and fetching refs and objects
 //!   across network boundaries or in-memory agent-to-agent loopback channels.
 //! Dependencies & Triggers: Consumed by Taxis network sync adapters and multi-agent simulation harnesses.
-//! Responsibilities: Define RemoteTransport trait, implement MockTransport for deterministic unit testing,
-//!   and LoopbackTransport for zero-network in-process repository synchronization.
+//! Responsibilities: Define RemoteTransport trait and LoopbackTransport for zero-network
+//!   in-process repository synchronization.
 //! Exit Semantics & Design Rationale:
 //!   - Extensible architecture foundation for distributed protocols (SSH, HTTPS, Custom IPC) without taking heavy network dependencies.
 //!   - LoopbackTransport enables multi-agent in-process test fixtures.
@@ -46,65 +46,6 @@ pub trait RemoteTransport: Send + Sync {
 
     /// Fetches remote references and downloads the corresponding pack payload.
     fn fetch(&mut self, wants: &[Oid], haves: &[Oid]) -> FractalResult<Vec<u8>>;
-}
-
-/// Deterministic mock transport for unit testing.
-pub struct MockTransport {
-    url: String,
-    advertised_refs: Vec<RemoteRef>,
-    fetch_payload: Vec<u8>,
-    pub recorded_pushes: Vec<(String, Oid, Option<Oid>)>,
-}
-
-impl MockTransport {
-    /// Creates a new mock transport instance with the specified remote URL.
-    pub fn new(url: impl Into<String>) -> Self {
-        Self {
-            url: url.into(),
-            advertised_refs: Vec::new(),
-            fetch_payload: Vec::new(),
-            recorded_pushes: Vec::new(),
-        }
-    }
-
-    /// Sets the advertised references returned by `list_refs`.
-    pub fn with_refs(mut self, refs: Vec<RemoteRef>) -> Self {
-        self.advertised_refs = refs;
-        self
-    }
-
-    /// Sets the mock payload returned by `fetch`.
-    pub fn with_fetch_payload(mut self, payload: Vec<u8>) -> Self {
-        self.fetch_payload = payload;
-        self
-    }
-}
-
-impl RemoteTransport for MockTransport {
-    fn url(&self) -> &str {
-        &self.url
-    }
-
-    fn list_refs(&self) -> FractalResult<Vec<RemoteRef>> {
-        Ok(self.advertised_refs.clone())
-    }
-
-    fn push(
-        &mut self,
-        updates: &[(String, Oid, Option<Oid>)],
-        _pack_payload: Option<&[u8]>,
-    ) -> FractalResult<Vec<(String, Result<(), String>)>> {
-        let mut results = Vec::new();
-        for update in updates {
-            self.recorded_pushes.push(update.clone());
-            results.push((update.0.clone(), Ok(())));
-        }
-        Ok(results)
-    }
-
-    fn fetch(&mut self, _wants: &[Oid], _haves: &[Oid]) -> FractalResult<Vec<u8>> {
-        Ok(self.fetch_payload.clone())
-    }
 }
 
 /// Thread-safe in-memory loopback transport for multi-agent simulation without network sockets.

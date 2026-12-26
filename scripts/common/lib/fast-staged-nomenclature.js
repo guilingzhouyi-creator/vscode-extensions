@@ -18,6 +18,8 @@
 
 const path = require('path');
 const { QUALITY_BUDGET } = require('./eloc-line-classifier');
+const NAMING_CONTRACT = require('./naming-contract.json');
+const { validateFileCaseStyle } = require('./naming-governance-core');
 
 const RULES = Object.freeze({
   HYG_NAM_001: 'HYG-NAM-001',
@@ -42,23 +44,23 @@ const MAX_ELOC_BUDGET = QUALITY_BUDGET.volume.maxEloc;
 const MAX_LOC_BUDGET = QUALITY_BUDGET.volume.maxLoc;
 const DENSITY_RATIO_LIMIT = QUALITY_BUDGET.volume.targetDensityRatio;
 const PLUMBING_RATIO_LIMIT = QUALITY_BUDGET.density.maxPor;
-const MIN_FILENAME_STEM_LENGTH = 3;
-const MAX_FILENAME_STEM_LENGTH = 55;
-const MAX_FILENAME_SEGMENTS_SRC = 5;
-const MAX_FILENAME_SEGMENTS_TEST = 8;
+const MIN_FILENAME_STEM_LENGTH = NAMING_CONTRACT.files.minStemLength;
+const MAX_FILENAME_STEM_LENGTH = NAMING_CONTRACT.files.maxStemLength;
+const MAX_FILENAME_SEGMENTS_SRC = NAMING_CONTRACT.files.maxSegmentsSrc;
+const MAX_FILENAME_SEGMENTS_TEST = NAMING_CONTRACT.files.maxSegmentsTest;
 
 const RE_EXEMPT_SLANG = /WebGames\/docs\/(?:路线图|归档库)\//;
 const SLANG_FILENAME_PATTERN = /(?:^|[-_.])(?:temp|wip|new|st\d+|p\d+)(?:[-_.]|$)/i;
 const CLUTTER_FILE_PATTERN =
   /^(?:Thumbs\.db|desktop\.ini|\.DS_Store|.*\.tmp|.*\.bak|.*\.orig|.*\.swp|.*\.actual\.json|.*\.log)$/i;
 const ROOT_DISALLOWED_SCRIPT_EXTS = new Set(['.js', '.ts', '.py', '.sh', '.ps1', '.bat', '.cmd']);
-const ALLOWED_SHORT_STEMS = new Set('ui en zh db io ci os vm fs re id ip gm'.split(' '));
-const STANDARD_TECH_ABBREVIATIONS = new Set(
-  ('ui db io os vm fs id ip ci cd sdk api cli ast cfg lut doc req res msg btn pkg src ctx fmt cmd ptr str ' +
-   'std fps rng pr sh ps md ts js py gd rs 2d 3d 4k 5d ssl ssh tcp udp dns rpc ipc csr soa swar simd cc eloc loc gc ' +
-   'diff rgb hex fn cb rx tx env app dev fsm npc gm rpg pve pvp hp mp cdc vs prf mcp ssot ir cai e2e wasm zh cn mcts vfs sm2 sm3 sm4 l1 l2 l3').split(' '),
-);
-const IGNORED_BASENAMES = new Set('index main lib mod api types cli readme changelog license'.split(' '));
+const ALLOWED_SHORT_STEMS = new Set(NAMING_CONTRACT.files.allowedShortStems);
+const STANDARD_TECH_ABBREVIATIONS = new Set(NAMING_CONTRACT.files.approvedAbbreviations);
+const IGNORED_BASENAMES = new Set(NAMING_CONTRACT.files.exemptBasenames);
+const CHECKED_CODE_EXTS = new Set([
+  ...NAMING_CONTRACT.files.kebabExtensions,
+  ...NAMING_CONTRACT.files.snakeExtensions,
+]);
 
 const RAW_VIOLATION_TPLS = `SLANG_NAME|零黑话与规范命名 (禁止 temp/wip/new/stN/pN)|重命名文件以移除临时黑话标记
 NAME_VOWEL|含元音语素或标准技术缩写|修正文件名单词拼写或使用标准技术缩写
@@ -213,10 +215,14 @@ function validateFilenameLength(file, nomenclatureViolations) {
   if (/(?:fixtures\/|testdata\/|\.bench|__mocks__\/|docs\/)/i.test(norm)) return;
   const baseName = path.basename(file);
   const ext = path.extname(baseName);
-  if (!/\.(?:ts|js|py|gd|rs|sh|ps1)$/i.test(ext)) return;
+  if (!CHECKED_CODE_EXTS.has(ext.toLowerCase())) return;
   const stem = baseName.slice(0, baseName.length - ext.length);
   const lower = stem.toLowerCase();
   if (IGNORED_BASENAMES.has(lower)) return;
+  const caseViolation = validateFileCaseStyle(file);
+  if (caseViolation) {
+    nomenclatureViolations.push(createViolation(caseViolation));
+  }
   if (stem.length < MIN_FILENAME_STEM_LENGTH && !ALLOWED_SHORT_STEMS.has(lower)) {
     pushTemplateViolation(nomenclatureViolations, {
       ruleId: RULES.HYG_NAM_001,

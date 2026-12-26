@@ -14,3 +14,14 @@ extends IChatCommandService
 ## 创建一个隔离的聊天命令补全与手势判定会话实例
 func create_session() -> IChatCommandSession:
 	return ChatCommandSession.new()
+
+## 模拟执行单条 GM / 聊天命令并返回标准回执
+func execute_command(command_line: String) -> Dictionary:
+	var trimmed_command := command_line.strip_edges()
+	var is_command_valid := not trimmed_command.is_empty()
+	return {
+		"success": is_command_valid,
+		"command": trimmed_command,
+		"error_code": "" if is_command_valid else "ERR_EMPTY_GM_COMMAND",
+		"message": "Mock GM command executed" if is_command_valid else "Command string cannot be empty"
+	}

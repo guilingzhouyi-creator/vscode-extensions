@@ -80,11 +80,5 @@ pub(super) fn load_tree_blob_map(odb: &LooseOdb, tree_oid: &Oid) -> BTreeMap<Str
 }
 
 pub(super) fn format_sm3_hex(digest: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &byte in digest {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    fg_core::models::hex::encode_hex(digest)
 }

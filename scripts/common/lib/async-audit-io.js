@@ -15,9 +15,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { withFileLock, sleepSync } = require('./file-lock');
-
-let tempWriteSeq = 0;
+const { withFileLock } = require('./file-lock');
+const { writeAtomicUtf8 } = require('./atomic-ledger-io');
+const { readJsonSafe } = require('./fs-json-utils');
 
 const AUDIT_LOG_DIR_NAME = '.audit-logs';
 const FILE_LATEST_JSON = 'async-auto-audit-latest.json';
@@ -30,59 +30,9 @@ const FILE_PAUSE_ALL = 'async-auto-audit.pause';
 const FILE_PAUSE_COMMIT = 'async-auto-audit.commit.pause';
 const MAX_HISTORY_ENTRIES = 500;
 const AUDIT_LOCK_NAME = 'async-auto-audit-telemetry';
-const WIN32_RENAME_ATTEMPTS = 6;
-const WIN32_RETRY_BACKOFF_MS = 5;
 
 function resolveAuditLogDir(repoRoot) {
   return path.join(path.resolve(repoRoot), AUDIT_LOG_DIR_NAME);
-}
-
-function isTransientRenameError(err) {
-  return Boolean(err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES'));
-}
-
-function removeTempFileQuietly(tmpPath) {
-  try {
-    if (fs.existsSync(tmpPath)) {
-      fs.unlinkSync(tmpPath);
-    }
-  } catch (cleanupErr) {
-    process.stderr.write(`[async-audit-io] temp cleanup skipped: ${cleanupErr.message}\n`);
-  }
-}
-
-function writeAtomicUtf8(targetPath, content) {
-  const dir = path.dirname(targetPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${++tempWriteSeq}`;
-  const normalized = content.endsWith('\n') ? content : `${content}\n`;
-  fs.writeFileSync(tmpPath, normalized, 'utf8');
-  const maxAttempts = process.platform === 'win32' ? WIN32_RENAME_ATTEMPTS : 1;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      fs.renameSync(tmpPath, targetPath);
-      return;
-    } catch (err) {
-      if (isTransientRenameError(err) && attempt < maxAttempts) {
-        sleepSync(attempt * WIN32_RETRY_BACKOFF_MS);
-        continue;
-      }
-      removeTempFileQuietly(tmpPath);
-      throw err;
-    }
-  }
-}
-
-function readJsonSafe(filePath, fallback) {
-  try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch (err) {
-    void err;
-    return fallback;
-  }
 }
 
 function isPidAlive(pid) {

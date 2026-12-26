@@ -4,9 +4,9 @@
 > **代码真源**：  
 > - 控制流图 (CFG)：[`src/core/cfg/`](../../src/core/cfg/) (`basic-block.ts`, `cfg-builder.ts`, `def-use-chain.ts`)  
 > - 支配树 Native 内核：[`crates/ops-graph/`](../../crates/ops-graph/)  
-> - 数据流与无界增长：[`src/core/intelligence/dataFlow.ts`](../../src/core/intelligence/dataFlow.ts)  
+> - 数据流与无界增长：[`src/core/intelligence/data-flow.ts`](../../src/core/intelligence/data-flow.ts)  
 > - 符号调用图：[`src/core/intelligence/callGraph.ts`](../../src/core/intelligence/callGraph.ts)  
-> - 上下文切片：[`src/core/intelligence/contextSlice.ts`](../../src/core/intelligence/contextSlice.ts)
+> - 上下文切片：[`src/core/intelligence/context-slice.ts`](../../src/core/intelligence/context-slice.ts)
 
 ---
 
@@ -27,7 +27,7 @@ flowchart TD
     NATIVE_DOM["crates/ops-graph (迭代式即时支配点)"]
   end
 
-  subgraph DFG_Module["数据流分析 (src/core/intelligence/dataFlow.ts)"]
+  subgraph DFG_Module["数据流分析 (src/core/intelligence/data-flow.ts)"]
     MASK["maskedLinesOfPath (词法掩码扫描)"]
     LEAK["detectUnboundedGrowth (Wired)"]
     METRICS["computeCoupling / computeIncrementalMetrics (Wired)"]
@@ -36,7 +36,7 @@ flowchart TD
 
   subgraph Call_Module["调用图与上下文切片"]
     CG["CallGraph (src/core/intelligence/callGraph.ts)"]
-    SLICE["buildContextSlice (src/core/intelligence/contextSlice.ts)"]
+    SLICE["buildContextSlice (src/core/intelligence/context-slice.ts)"]
   end
 
   AST --> BUILDER --> BB --> DEF_USE
@@ -49,10 +49,10 @@ flowchart TD
 | :--- | :--- | :---: | :--- |
 | **控制流图 (CFG)** | [`src/core/cfg/`](../../src/core/cfg/) | **Wired** | 基础块划分、分支跳转、循环回边、异常控制流 |
 | **支配树 (Dominator Tree)** | [`crates/ops-graph/`](../../crates/ops-graph/) | **Wired** | 逆向后序上的迭代式即时支配点求解，计算自然循环头（Natural Loops） |
-| **无界增长与增量度量** | [`src/core/intelligence/dataFlow.ts`](../../src/core/intelligence/dataFlow.ts) | **Wired** | 词法掩码下深度栈追踪、耦合度与增量代码维护性 |
-| **全量数据流图 (`DataFlowGraph`)** | [`src/core/intelligence/dataFlow.ts`](../../src/core/intelligence/dataFlow.ts) | **Unwired** | 跨阶段端到端生命周期图（仅测试验证套件构造） |
+| **无界增长与增量度量** | [`src/core/intelligence/data-flow.ts`](../../src/core/intelligence/data-flow.ts) | **Wired** | 词法掩码下深度栈追踪、耦合度与增量代码维护性 |
+| **全量数据流图 (`DataFlowGraph`)** | [`src/core/intelligence/data-flow.ts`](../../src/core/intelligence/data-flow.ts) | **Unwired** | 跨阶段端到端生命周期图（仅测试验证套件构造） |
 | **符号调用图 (`CallGraph`)** | [`src/core/intelligence/callGraph.ts`](../../src/core/intelligence/callGraph.ts) | **Wired** | 符号级调用者与被调用者拓扑索引、冲击闭包计算 |
-| **任务上下文切片 (`ContextSlice`)** | [`src/core/intelligence/contextSlice.ts`](../../src/core/intelligence/contextSlice.ts) | **Wired** | 基于 Intent 分词匹配的高信噪比上下文裁剪 |
+| **任务上下文切片 (`ContextSlice`)** | [`src/core/intelligence/context-slice.ts`](../../src/core/intelligence/context-slice.ts) | **Wired** | 基于 Intent 分词匹配的高信噪比上下文裁剪 |
 
 ---
 
@@ -77,13 +77,13 @@ flowchart TD
 
 > [!IMPORTANT]
 > **真实性披露 (Provenance Disclosure)**：  
-> 在 [`src/core/intelligence/dataFlow.ts`](../../src/core/intelligence/dataFlow.ts) 中，必须客观区分已接入（Wired）与未接入（Unwired）组件：
-> 1. **Unwired 现状**：`DataFlowGraph` 类（及其 `traceLifecycle`、`findPipelines`、`stats` 方法）目前处于 **Unwired** 状态，仅有验证脚本 `scripts/validate-data-flow.js` 手工构造它，主遍历管线尚未将 AST 节点转换为完整的跨文件全量数据流拓扑；
+> 在 [`src/core/intelligence/data-flow.ts`](../../src/core/intelligence/data-flow.ts) 中，必须客观区分已接入（Wired）与未接入（Unwired）组件：
+> 1. **Unwired 现状**：`DataFlowGraph` 类（及其 `traceLifecycle`、`findPipelines`、`stats` 方法）目前处于 **Unwired** 状态，仅有 `npm run validate-data-flow` 验证测试手工构造它，主遍历管线尚未将 AST 节点转换为完整的跨文件全量数据流拓扑；
 > 2. **Wired 真实算子**：`detectUnboundedGrowth`、`computeCoupling`、`computeEffectiveLoc`、`computeComplexityProxy`、`countDuplicateLines` 以及 `computeIncrementalMetrics` 是真实 **Wired** 的算子，被性能分析器与门禁严格调用。
 
 ### 3.1 生命周期模型与枚举定义
 
-在 [`src/core/intelligence/dataFlow.ts`](../../src/core/intelligence/dataFlow.ts) 中，数据流图定义了以下关键枚举：
+在 [`src/core/intelligence/data-flow.ts`](../../src/core/intelligence/data-flow.ts) 中，数据流图定义了以下关键枚举：
 
 1. **7 阶段生命周期 (`LifecycleStage`)**：
    ```ts
@@ -129,7 +129,7 @@ flowchart TD
 
 ### 4.2 任务意图上下文切片 (`buildContextSlice`)
 
-位于 [`src/core/intelligence/contextSlice.ts`](../../src/core/intelligence/contextSlice.ts) 的 `buildContextSlice` 是智能体重构的核心入口：它不是全量加载所有代码，而是基于开发者输入的任务意图（`intent`），在符号索引与调用图中精确检索关联区域：
+位于 [`src/core/intelligence/context-slice.ts`](../../src/core/intelligence/context-slice.ts) 的 `buildContextSlice` 是智能体重构的核心入口：它不是全量加载所有代码，而是基于开发者输入的任务意图（`intent`），在符号索引与调用图中精确检索关联区域：
 
 ```ts
 export interface ContextSlice {

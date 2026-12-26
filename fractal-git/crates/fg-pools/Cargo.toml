@@ -5,8 +5,15 @@ edition = "2021"
 description = "High-concurrency resource pools (Object, Buffer, Worktree) and quota guard for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [dependencies]
 fg-core = { path = "../fg-core" }
-fg-object = { path = "../fg-object" }
 parking_lot = "0.12"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints]
+workspace = true

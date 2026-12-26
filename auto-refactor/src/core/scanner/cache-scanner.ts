@@ -83,7 +83,6 @@ export async function executeScanWithCache(
         toIncremental: [],
         l2Refresh: [],
         l1Fps: [],
-        l1Hit: 0,
         l2Hit: 0,
     };
 
@@ -169,14 +168,14 @@ export async function executeScanWithCache(
     const totalAnalyzed = missStats.analyzed + incStats.incrementalFiles;
     scanner.logger.info(
         `done in ${durationMs}ms: ${report.summary.issuesTotal} issue(s) ` +
-            `[cache l1=${queue.l1Hit} l2=${queue.l2Hit} analyzed=${totalAnalyzed}/${files.length}]`,
+            `[cache l2=${queue.l2Hit} analyzed=${totalAnalyzed}/${files.length}]`,
     );
 
     const stats: WarmStats = {
         daemonUsed: false,
-        l1Hit: queue.l1Hit,
+        l1Hit: 0,
         l2Hit: queue.l2Hit,
-        cacheHit: queue.l1Hit + queue.l2Hit,
+        cacheHit: queue.l2Hit,
         cacheTotal: files.length,
         analyzed: totalAnalyzed,
         poolWarm: missStats.poolWarm,

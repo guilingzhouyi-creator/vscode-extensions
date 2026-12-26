@@ -11,17 +11,21 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-STO-001`: Storage engine content-addressable storage guard
 
-use std::collections::HashSet;
 use std::path::Path;
 
-use fg_core::models::Oid;
+use fg_core::models::{BranchEnforcementTier, Oid};
 use fg_core::traits::RefStore;
+use fg_gate::authority::verify_human_authority;
+use fg_gate::{
+    ActorIdentity, AgentPushContext, BranchGovernanceFloor, BranchGuard, PreReceiveGuard,
+};
 use fg_topology::refs::{DiskRefStore, FractalRef};
 use fractal_git::constants::cli::CliTag;
+use fractal_git::TaxisPolicy;
 use serde_json::json;
 
-use super::commit_walk::parse_commit_record;
-use super::common::{print_json, reject, CliContext};
+use super::commit_walk::is_ancestor_commit;
+use super::common::{extract_token_arg, print_json, reject, CliContext};
 use super::remote_sync::copy_object_store_contents;
 use super::repo_view::RepoView;
 
@@ -72,8 +76,13 @@ pub fn sync_local_repository_push(params: &LocalPushParams<'_>) {
         );
     }
 
-    let results =
-        apply_remote_ref_updates(&view, params.dest_git_dir, params.remote_target, &updates);
+    let results = apply_remote_ref_updates(
+        params.ctx,
+        &view,
+        params.dest_git_dir,
+        params.remote_target,
+        &updates,
+    );
     report_push_outcome(params, head_oid, &results);
 }
 
@@ -122,7 +131,7 @@ fn append_single_refspec_updates(
     updates: &mut Vec<(String, Oid, bool)>,
 ) {
     if let Some((src, dst)) = spec.split_once(':') {
-        let src_oid = resolve_push_source(view, src, head_oid);
+        let src_oid = resolve_push_source((view, effective_ref), src, head_oid);
         let dst_ref = normalize_dest_ref(dst);
         updates.push((dst_ref.clone(), src_oid, force));
         if let Some(branch) = dst_ref.strip_prefix("refs/heads/") {
@@ -134,7 +143,7 @@ fn append_single_refspec_updates(
         return;
     }
 
-    let src_oid = resolve_push_source(view, spec, head_oid);
+    let src_oid = resolve_push_source((view, effective_ref), spec, head_oid);
     let branch = spec
         .strip_prefix("refs/heads/")
         .unwrap_or_else(|| extract_branch_short_name(spec));
@@ -146,8 +155,13 @@ fn append_single_refspec_updates(
     }
 }
 
-fn resolve_push_source(view: &RepoView, src: &str, fallback_head: Oid) -> Oid {
+fn resolve_push_source(origin: (&RepoView, &str), src: &str, fallback_head: Oid) -> Oid {
+    let (view, effective_ref) = origin;
     if src.is_empty() || src == "HEAD" || src == "@" {
+        return fallback_head;
+    }
+    let short_src = src.strip_prefix("refs/heads/").unwrap_or(src);
+    if short_src == extract_branch_short_name(effective_ref) {
         return fallback_head;
     }
     if let Ok(oid) = view.resolve(src) {
@@ -203,42 +217,119 @@ fn derive_cell_ref(effective_ref: &str, branch: &str) -> String {
     )
 }
 
+fn check_remote_push_governance(
+    dest_floor: &BranchGovernanceFloor,
+    dst_ref: &str,
+    existing: Option<Oid>,
+    new_oid: Oid,
+    force: bool,
+    human_authorized: bool,
+) -> Result<(), String> {
+    BranchGuard::check_ref_mutation(dest_floor, dst_ref, false, human_authorized)
+        .map_err(|err| err.to_string())?;
+
+    let agent_actor = ActorIdentity::agent(AgentPushContext {
+        agent_uid: "taxis-push".into(),
+        cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+        role: "worker".into(),
+        is_force_push: false,
+    });
+
+    if force && existing.is_some_and(|old| old != new_oid) {
+        let force_ref = FractalRef::parse(dst_ref).or_else(|| {
+            dst_ref
+                .strip_prefix("refs/heads/")
+                .map(|branch| FractalRef::SystemTrunk {
+                    branch: branch.to_string(),
+                })
+        });
+        if let Some(ref fref) = force_ref {
+            let force_actor = if human_authorized {
+                ActorIdentity::human("human", "human@local", "verified")
+            } else {
+                ActorIdentity::agent(AgentPushContext {
+                    agent_uid: "taxis-push".into(),
+                    cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+                    role: "worker".into(),
+                    is_force_push: true,
+                })
+            };
+            PreReceiveGuard::assert_force_push_allowed(fref, &force_actor)
+                .map_err(|err| err.to_string())?;
+        }
+    }
+
+    if dest_floor.tier == BranchEnforcementTier::Strict && !human_authorized {
+        let parsed = FractalRef::from_git_ref_checked(dst_ref, &dest_floor.spec)
+            .map_err(|err| err.to_string())?;
+        PreReceiveGuard::assert_actor_authorized(
+            &parsed,
+            &agent_actor,
+            &TaxisPolicy::rust_strict(),
+        )
+        .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 fn apply_remote_ref_updates(
+    ctx: &CliContext,
     view: &RepoView,
     dest_git_dir: &Path,
     remote_target: &str,
     updates: &[(String, Oid, bool)],
 ) -> Vec<(String, Result<(), String>)> {
+    let dest_floor = BranchGovernanceFloor::resolve(dest_git_dir);
+    if let Err(vault_err) = BranchGuard::assert_vault_healthy(&dest_floor) {
+        return updates
+            .iter()
+            .map(|(dst_ref, _, _)| (dst_ref.clone(), Err(vault_err.to_string())))
+            .collect();
+    }
+    let token_arg = extract_token_arg(&ctx.args);
+    let human_authorized = verify_human_authority(dest_git_dir, token_arg).is_ok()
+        || verify_human_authority(view.git_dir(), token_arg).is_ok();
     let dest_store = DiskRefStore::new(dest_git_dir);
     let mut results = Vec::with_capacity(updates.len());
     for (dst_ref, new_oid, force) in updates {
         let existing = match dest_store.get_ref(dst_ref) {
             Ok(val) => val,
             Err(read_err) => {
-                results.push((dst_ref.clone(), Err(read_err.to_string())));
+                push_push_err(&mut results, dst_ref, &read_err);
                 continue;
             }
         };
+        if let Err(gov_err) = check_remote_push_governance(
+            &dest_floor,
+            dst_ref,
+            existing,
+            *new_oid,
+            *force,
+            human_authorized,
+        ) {
+            results.push((dst_ref.clone(), Err(gov_err)));
+            continue;
+        }
         if let Some(fractal_ref) = FractalRef::parse(dst_ref) {
             if let Err(policy_err) =
                 fractal_ref.verify_telemetry_update_policy(existing, Some(*new_oid), *force)
             {
-                results.push((dst_ref.clone(), Err(policy_err.to_string())));
+                push_push_err(&mut results, dst_ref, &policy_err);
                 continue;
             }
         }
         if let Some(old_oid) = existing {
-            if old_oid != *new_oid && !*force && !is_ancestor(view, old_oid, *new_oid) {
-                results.push((dst_ref.clone(), Err("non-fast-forward".to_string())));
+            if old_oid != *new_oid && !*force && !is_ancestor_commit(view, &old_oid, new_oid) {
+                push_push_err(&mut results, dst_ref, &"non-fast-forward");
                 continue;
             }
         }
         if let Err(update_err) = dest_store.update_ref(dst_ref, new_oid, existing.as_ref()) {
-            results.push((dst_ref.clone(), Err(update_err.to_string())));
+            push_push_err(&mut results, dst_ref, &update_err);
             continue;
         }
         if let Some(branch) = dst_ref.strip_prefix("refs/heads/") {
-            update_local_tracking_ref(view.git_dir(), remote_target, branch, *new_oid);
+            update_local_tracking_ref(view.git_dir(), (remote_target, branch), *new_oid);
             ensure_remote_head_resolvable(dest_git_dir, dst_ref);
         }
         results.push((dst_ref.clone(), Ok(())));
@@ -246,52 +337,30 @@ fn apply_remote_ref_updates(
     results
 }
 
-fn is_ancestor(view: &RepoView, ancestor: Oid, descendant: Oid) -> bool {
-    if ancestor == descendant {
-        return true;
-    }
-    let mut visited = HashSet::new();
-    let mut stack = vec![descendant];
-    while let Some(current) = stack.pop() {
-        if current == ancestor {
-            return true;
-        }
-        if !visited.insert(current) {
-            continue;
-        }
-        let Ok(obj) = view.object(&current) else {
-            continue;
-        };
-        let Ok(record) = parse_commit_record(current, &obj.payload) else {
-            continue;
-        };
-        stack.extend(record.parents);
-    }
-    false
+#[cold]
+fn push_push_err(
+    results: &mut Vec<(String, Result<(), String>)>,
+    dst_ref: &str,
+    err: &dyn std::fmt::Display,
+) {
+    results.push((dst_ref.to_owned(), Err(err.to_string())));
 }
 
-fn update_local_tracking_ref(git_dir: &Path, remote_target: &str, branch: &str, oid: Oid) {
-    let tracking_file = git_dir
-        .join("refs/remotes")
-        .join(remote_target)
-        .join(branch);
-    if let Some(parent) = tracking_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(tracking_file, format!("{}\n", oid.to_hex()));
+fn update_local_tracking_ref(git_dir: &Path, target: (&str, &str), oid: Oid) {
+    let (remote_target, branch) = target;
+    let tracking_ref = format!("refs/remotes/{remote_target}/{branch}");
+    let _ = DiskRefStore::new(git_dir).update_ref(&tracking_ref, &oid, None);
 }
 
 fn ensure_remote_head_resolvable(dest_git_dir: &Path, pushed_head_ref: &str) {
-    let head_path = dest_git_dir.join("HEAD");
-    let current_target = std::fs::read_to_string(&head_path)
-        .ok()
-        .and_then(|s| s.trim().strip_prefix("ref:").map(|t| t.trim().to_string()));
-    if let Some(target) = current_target {
-        if dest_git_dir.join(&target).is_file() {
-            return;
-        }
+    let store = DiskRefStore::new(dest_git_dir);
+    if let Ok(fg_topology::HeadState::Symbolic {
+        target: Some(_), ..
+    }) = store.head()
+    {
+        return;
     }
-    let _ = std::fs::write(&head_path, format!("ref: {pushed_head_ref}\n"));
+    let _ = store.update_head_symbolic(pushed_head_ref);
 }
 
 fn report_push_outcome(

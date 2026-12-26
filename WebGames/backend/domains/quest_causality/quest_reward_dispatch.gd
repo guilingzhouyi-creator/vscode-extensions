@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/quest_causality/quest_reward_dispatch.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: inventory | 配置: config/domains/quest.json | 信号: EventBus 领域广播
-# 职责说明: 任务物品奖励统一事实源（quest.json:reward_items 引用 canonical_id）， 发放经注册库校验 + ItemInstanceFactory 权威 UID（前缀 QST_）， 背包满原子中断、未登记拒绝入账、统计 uid 旁路。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: inventory | 配置: config/domains/quest.json
+# | 信号: EventBus 领域广播
+# 职责说明: 任务物品奖励统一事实源（quest.json:reward_items 引用 canonical_id）， 发放经注册库校验 + ItemInstanceFactory 权威
+# UID（前缀 QST_）， 背包满原子中断、未登记拒绝入账、统计 uid 旁路。
 # 退出语义与设计依据: 业务域第一性原理 / 任务物品奖励发放与幂等事务规范
 # ==============================================================================
 
@@ -12,6 +14,7 @@ class_name QuestRewardDispatch extends RefCounted
 
 static var _completed_transactions: Dictionary = {}
 
+## 按数量逐件实例化并发放任务奖励物品，背包满时返回 -1
 static func _grant_entry_instances(
 	item_prototype: Variant,
 	canonical_id: String,
@@ -32,6 +35,7 @@ static func _grant_entry_instances(
 			})
 	return count
 
+## 校验并执行单条任务奖励物品条目的注册表查找与发放
 static func _process_single_reward_entry(
 	entry: Dictionary,
 	effective_transaction_id: String,

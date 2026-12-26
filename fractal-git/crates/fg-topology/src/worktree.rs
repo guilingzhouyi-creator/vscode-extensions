@@ -11,10 +11,19 @@
 //! Domain Governance Rules: FGT-TOP-001, FGT-COR-001.
 
 use fg_core::error::{FractalError, FractalResult};
+use fg_core::models::{ProjectionScope, ProjectionTier};
 use fg_core::path_matches_scope;
 use std::path::PathBuf;
 
 use crate::refs::FractalRef;
+
+#[path = "worktree_patterns.rs"]
+mod worktree_patterns;
+
+use self::worktree_patterns::{
+    exclude_covers_parent, exclude_intersects_scope, matches_exclude, normalize_pattern_for_core,
+    scope_inside_exclude,
+};
 
 /// Path Jail security boundary specifying permissible write subtrees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +83,8 @@ impl PathJail {
 pub struct ScopeProjection {
     /// Permitted relative path envelopes (e.g. ["auto-refactor/src/analyzers/"]).
     pub scopes: Vec<String>,
+    /// Excluded subpath or `*.ext` patterns subtracted from `scopes`.
+    pub exclude_patterns: Vec<String>,
     /// Flag indicating whether this is an explicit full universe checkout.
     /// Defaults to false (only System Trunk defaults to full).
     pub is_full: bool,
@@ -84,6 +95,7 @@ impl ScopeProjection {
     pub fn scoped(scopes: Vec<String>) -> Self {
         Self {
             scopes,
+            exclude_patterns: Vec::new(),
             is_full: false,
         }
     }
@@ -92,22 +104,75 @@ impl ScopeProjection {
     pub fn full() -> Self {
         Self {
             scopes: vec!["*".to_string()],
+            exclude_patterns: Vec::new(),
             is_full: true,
         }
     }
 
-    /// Verifies if a path is included within this projection scope.
+    /// Attaches exclusion patterns to this scope projection.
+    #[must_use]
+    pub fn with_excludes(mut self, exclude_patterns: Vec<String>) -> Self {
+        self.exclude_patterns = exclude_patterns;
+        self
+    }
+
+    /// Converts this worktree projection into a core [`ProjectionScope`] at `tier`.
+    #[must_use]
+    pub fn to_projection_scope(&self, tier: ProjectionTier) -> ProjectionScope {
+        let include_patterns = if self.is_full {
+            Vec::new()
+        } else if self.scopes.is_empty() {
+            // Non-full empty scope admits nothing; preserve sentinel non-matching pattern.
+            vec!["__unscoped_empty__/**".to_owned()]
+        } else {
+            self.scopes
+                .iter()
+                .map(|scope| normalize_pattern_for_core(scope))
+                .collect()
+        };
+        let exclude_patterns = self
+            .exclude_patterns
+            .iter()
+            .map(|excl| normalize_pattern_for_core(excl))
+            .collect();
+        ProjectionScope {
+            tier,
+            include_patterns,
+            exclude_patterns,
+        }
+    }
+
+    /// Verifies if a path is included within this projection scope and not excluded.
     pub fn contains_path(&self, relative_path: &str) -> bool {
+        if relative_path.trim_matches(['/', '\\']).is_empty()
+            || (!self.is_full && self.scopes.is_empty())
+        {
+            return false;
+        }
+        if self
+            .exclude_patterns
+            .iter()
+            .any(|excl| matches_exclude(relative_path, excl))
+        {
+            return false;
+        }
         if self.is_full {
             return true;
         }
         self.scopes
             .iter()
-            .any(|prefix| path_matches_scope(relative_path, prefix))
+            .any(|scope| matches_exclude(relative_path, scope))
     }
 
     /// Checks whether this projection intersects with a path or subpath prefix.
     pub fn intersects_path(&self, candidate_path: &str) -> bool {
+        if self
+            .exclude_patterns
+            .iter()
+            .any(|excl| scope_inside_exclude(candidate_path, excl))
+        {
+            return false;
+        }
         if self.is_full || candidate_path == "*" {
             return true;
         }
@@ -116,33 +181,84 @@ impl ScopeProjection {
         })
     }
 
-    /// Asserts that a child projection's scopes are strictly a subset of this parent projection.
+    /// Asserts that a child projection's scopes are strictly a subset of this parent projection,
+    /// and that intersecting parent exclusions are never dropped or bypassed.
     /// Prevents privilege escalation across fractal delegation boundaries.
     pub fn assert_subsumes(&self, child: &ScopeProjection) -> FractalResult<()> {
-        if self.is_full {
-            return Ok(());
-        }
-        if child.is_full {
-            return Err(FractalError::TopologyBreach {
-                source_ref: "Child(full)".into(),
-                target_ref: format!("ParentScopes({:?})", self.scopes),
-                reason: "Child worktree cannot request full checkout when parent is scoped".into(),
-            });
-        }
-        for child_scope in &child.scopes {
-            let permitted = self
-                .scopes
-                .iter()
-                .any(|parent_scope| path_matches_scope(child_scope, parent_scope));
-            if !permitted {
+        if !self.is_full {
+            if child.is_full {
                 return Err(FractalError::TopologyBreach {
-                    source_ref: child_scope.clone(),
+                    source_ref: "Child(full)".into(),
                     target_ref: format!("ParentScopes({:?})", self.scopes),
-                    reason: "Child scope breaches parent delegation boundary (not a subset)".into(),
+                    reason: "Child worktree cannot request full checkout when parent is scoped"
+                        .into(),
                 });
+            }
+            for child_scope in &child.scopes {
+                let permitted = self
+                    .scopes
+                    .iter()
+                    .any(|parent_scope| path_matches_scope(child_scope, parent_scope));
+                if !permitted {
+                    return Err(topology_breach_err(
+                        child_scope,
+                        ("ParentScopes", &self.scopes),
+                        "Child scope breaches parent delegation boundary (not a subset)",
+                    ));
+                }
+            }
+        }
+
+        for child_scope in &child.scopes {
+            if self
+                .exclude_patterns
+                .iter()
+                .any(|excl| scope_inside_exclude(child_scope, excl))
+            {
+                return Err(topology_breach_err(
+                    child_scope,
+                    ("ParentExcludes", &self.exclude_patterns),
+                    "Child scope enters a region explicitly excluded by parent worktree",
+                ));
+            }
+        }
+
+        for parent_excl in &self.exclude_patterns {
+            let intersects_child = child.is_full
+                || parent_excl.trim().starts_with("*.")
+                || child
+                    .scopes
+                    .iter()
+                    .any(|child_scope| exclude_intersects_scope(child_scope, parent_excl));
+            if intersects_child {
+                let preserved = child
+                    .exclude_patterns
+                    .iter()
+                    .any(|child_excl| exclude_covers_parent(child_excl, parent_excl));
+                if !preserved {
+                    return Err(topology_breach_err(
+                        parent_excl,
+                        ("ChildExcludes", &child.exclude_patterns),
+                        "Child worktree must inherit intersecting parent exclusion pattern",
+                    ));
+                }
             }
         }
         Ok(())
+    }
+}
+
+#[cold]
+fn topology_breach_err(
+    source_ref: &str,
+    target_spec: (&str, &[String]),
+    reason: &'static str,
+) -> FractalError {
+    let (label, list) = target_spec;
+    FractalError::TopologyBreach {
+        source_ref: source_ref.to_owned(),
+        target_ref: format!("{label}({list:?})"),
+        reason: reason.into(),
     }
 }
 
@@ -209,9 +325,17 @@ impl FractalWorktree {
         self.projection.assert_subsumes(&child.projection)
     }
 
-    /// Checks if a proposed file change violates this worktree's Path Jail.
+    /// Checks if a proposed file change violates this worktree's Path Jail or projection exclusions.
     pub fn check_write(&self, relative_path: &str) -> FractalResult<()> {
-        self.jail.assert_permitted(relative_path)
+        self.jail.assert_permitted(relative_path)?;
+        if !self.projection.contains_path(relative_path) {
+            return Err(topology_breach_err(
+                relative_path,
+                ("ProjectionExcludes", &self.projection.exclude_patterns),
+                "Path Jail violation: write targets a path excluded by worktree scope projection",
+            ));
+        }
+        Ok(())
     }
 
     /// Checks if this worktree has a dedicated physical directory on disk.
@@ -224,7 +348,46 @@ impl FractalWorktree {
 
 #[cfg(test)]
 mod tests {
-    use super::{PathJail, ScopeProjection};
+    use super::{FractalWorktree, PathJail, ScopeProjection};
+    use crate::refs::FractalRef;
+
+    #[test]
+    fn check_write_enforces_projection_exclude_patterns() {
+        let projection =
+            ScopeProjection::scoped(vec!["crates/fg-core".to_string()]).with_excludes(vec![
+                "crates/fg-core/secret".to_string(),
+                "*.tmp".to_string(),
+            ]);
+        let worktree = FractalWorktree::with_projection(
+            "wt-excl-1",
+            FractalRef::CardWorktree {
+                cell_id: "cell-a".to_string(),
+                card_id: "card-1".to_string(),
+            },
+            None,
+            None,
+            projection,
+        );
+        assert!(worktree.check_write("crates/fg-core/src/lib.rs").is_ok());
+        assert!(worktree
+            .check_write("crates/fg-core/secret/key.rs")
+            .is_err());
+        assert!(worktree
+            .check_write("crates/fg-core/src/scratch.tmp")
+            .is_err());
+        assert!(worktree.check_write("crates/fg-other/src/lib.rs").is_err());
+
+        let full_with_excl = ScopeProjection::full().with_excludes(vec!["*.secret".to_string()]);
+        let full_wt = FractalWorktree::with_projection(
+            "wt-full-excl",
+            FractalRef::Trunk,
+            None,
+            None,
+            full_with_excl,
+        );
+        assert!(full_wt.check_write("README.md").is_ok());
+        assert!(full_wt.check_write("keys/prod.secret").is_err());
+    }
 
     #[test]
     fn path_jail_enforces_directory_component_boundaries() {
@@ -238,5 +401,57 @@ mod tests {
         let evil_child = ScopeProjection::scoped(vec!["crates/fg-core-evil".to_string()]);
         assert!(parent.assert_subsumes(&valid_child).is_ok());
         assert!(parent.assert_subsumes(&evil_child).is_err());
+
+        let restricted_parent = ScopeProjection::scoped(vec!["crates/fg-core".to_string()])
+            .with_excludes(vec![
+                "crates/fg-core/secret".to_string(),
+                "*.tmp".to_string(),
+            ]);
+        assert!(restricted_parent.contains_path("crates/fg-core/src/lib.rs"));
+        assert!(!restricted_parent.contains_path("crates/fg-core/secret/key.rs"));
+        assert!(!restricted_parent.contains_path("crates/fg-core/src/scratch.tmp"));
+
+        let dropped_excl_child = ScopeProjection::scoped(vec!["crates/fg-core/src".to_string()]);
+        assert!(restricted_parent
+            .assert_subsumes(&dropped_excl_child)
+            .is_err());
+
+        let valid_subsumed_child = ScopeProjection::scoped(vec!["crates/fg-core/src".to_string()])
+            .with_excludes(vec!["*.tmp".to_string()]);
+        assert!(restricted_parent
+            .assert_subsumes(&valid_subsumed_child)
+            .is_ok());
+    }
+
+    #[test]
+    fn contains_path_rejects_root_slashes_and_aligns_extension_case_with_core() {
+        use fg_core::models::ProjectionTier;
+
+        let full_proj = ScopeProjection::full().with_excludes(vec!["*.tmp".to_string()]);
+        assert!(!full_proj.contains_path(""));
+        assert!(!full_proj.contains_path("/"));
+        assert!(!full_proj.contains_path("\\"));
+        assert!(!full_proj.contains_path("///"));
+
+        let core_scope = full_proj.to_projection_scope(ProjectionTier::IntegrationCell);
+        assert_eq!(
+            full_proj.contains_path("dir/file.tmp"),
+            core_scope.admits("dir/file.tmp")
+        );
+        assert!(!full_proj.contains_path("dir/file.tmp"));
+        assert_eq!(
+            full_proj.contains_path("dir/file.TMP"),
+            core_scope.admits("dir/file.TMP")
+        );
+        assert!(full_proj.contains_path("dir/file.TMP"));
+
+        let parent = ScopeProjection::scoped(vec!["crates/fg-core".to_string()])
+            .with_excludes(vec!["*.tmp".to_string()]);
+        let upper_excl_child = ScopeProjection::scoped(vec!["crates/fg-core/src".to_string()])
+            .with_excludes(vec!["*.TMP".to_string()]);
+        assert!(
+            parent.assert_subsumes(&upper_excl_child).is_err(),
+            "case-mismatched *.TMP exclude must not satisfy parent *.tmp exclude"
+        );
     }
 }

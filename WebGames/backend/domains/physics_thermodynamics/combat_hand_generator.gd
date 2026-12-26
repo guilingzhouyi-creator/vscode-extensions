@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/combat_hand_generator.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
 # 职责说明: 严格分离手牌数量随机与牌型抽取，支持首次遇敌与后续回合规则分流，支持合法 0 手牌
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -91,6 +92,7 @@ static func _sample_discrete_distribution(weights: Dictionary, rng: Deterministi
 ## 动态卡池实体实例化（优先消费 MOD/配置中的 skill_cards，缺失时按 domains.combat#verbs 动态抽取）
 static func _instantiate_card_from_pool(rng: DeterministicRNG) -> PhysicalVerbRegistry.CombatActionCardEntity:
 	var card := PhysicalVerbRegistryClass.CombatActionCardEntity.new()
+	# 优先从技能卡牌池随机抽取并映射动词、消耗与基础威力
 	var skill_cards: Array = GameConfig.get_array("domains.combat.mechanics", "skill_cards", [])
 	if not skill_cards.is_empty():
 		var card_pick: int = rng.randi_range(0, skill_cards.size() - 1) if rng else 0
@@ -102,14 +104,15 @@ static func _instantiate_card_from_pool(rng: DeterministicRNG) -> PhysicalVerbRe
 				verb_code = "SLASH"
 			card.verb_type = verb_code
 			var display_name := String(card_spec.get("name", "")).strip_edges()
-			card.card_name = display_name if not display_name.is_empty() else "招式牌·%s" % card.verb_type
-			var fallback_ap: int = GameConfig.get_int("domains.combat", "verbs/%s/base_ap" % card.verb_type, -2)
-			var fallback_potency: float = GameConfig.get_float("domains.combat", "card_defaults/base_potency", 20.0)
+			card.card_name = display_name if not display_name.is_empty() else GameConfig.resolve_i18n_text("protocol.gameplay.card_verb_prefix", {"verb": card.verb_type})
+			var fallback_ap: int = GameConfig.get_int(GameConfigTables.DOMAINS_COMBAT, "verbs/" + card.verb_type + "/base_ap", -2)
+			var fallback_potency: float = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "card_defaults/base_potency", 20.0)
 			card.ap_cost = int(card_spec.get("ap_cost", fallback_ap))
 			card.base_potency = float(card_spec.get("base_potency", fallback_potency))
 			return card
 
-	var verbs_table: Dictionary = GameConfig.get_dict("domains.combat", "verbs", {})
+	# 技能卡牌池为空时按战斗动词配置表随机生成基础行动卡
+	var verbs_table: Dictionary = GameConfig.get_dict(GameConfigTables.DOMAINS_COMBAT, "verbs", {})
 	var verbs: Array = []
 	for verb_key_variant in verbs_table.keys():
 		var verb_key := String(verb_key_variant)
@@ -119,7 +122,7 @@ static func _instantiate_card_from_pool(rng: DeterministicRNG) -> PhysicalVerbRe
 		verbs = ["STAB", "SLASH", "UPPER", "PARRY", "BLOCK"]
 	var pick := rng.randi_range(0, verbs.size() - 1) if rng else 0
 	card.verb_type = String(verbs[pick])
-	card.card_name = "招式牌·%s" % card.verb_type
-	card.ap_cost = GameConfig.get_int("domains.combat", "verbs/%s/base_ap" % card.verb_type, -2)
-	card.base_potency = GameConfig.get_float("domains.combat", "card_defaults/base_potency", 20.0)
+	card.card_name = GameConfig.resolve_i18n_text("protocol.gameplay.card_verb_prefix", {"verb": card.verb_type})
+	card.ap_cost = GameConfig.get_int(GameConfigTables.DOMAINS_COMBAT, "verbs/" + card.verb_type + "/base_ap", -2)
+	card.base_potency = GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "card_defaults/base_potency", 20.0)
 	return card

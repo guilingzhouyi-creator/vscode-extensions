@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_mod_helper.gd
 # 架构定位: Domain Support Helper / Gateway MOD Stack Orchestration & Lock Sync
-# 依赖与触发: 上游: WorldGatewayFSM | 下游: ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver, Tier3ContentOverrideLoader, WorldModAffinityManager, AntiBridgeGuard | 配置: config/domains/world_gateway.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayFSM | 下游: ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver,
+# Tier3ContentOverrideLoader, WorldModAffinityManager, AntiBridgeGuard | 配置:
+# config/domains/world_gateway.json | 信号: 无
 # 职责说明: 为 WorldGatewayFSM 提供已安装模组摘要组装、单机 precheck/Tier3 叠层注入、联机权威清单挂载清洗及单机世界档案 MOD 锁同步验证能力。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -83,6 +85,7 @@ static func format_installed_mods_report(
     var formatted_packages: Array[Dictionary] = []
     var default_selected_ids: Array[String] = []
     var has_base_content := false
+    # 汇总已安装包摘要与基础内容包就绪标记
     if packages is Array:
         for package_entry in (packages as Array):
             var formatted_item := _format_installed_mod_summary(package_entry, selected_pack_ids, has_explicit_selection)
@@ -91,6 +94,7 @@ static func format_installed_mods_report(
             if bool(formatted_item.get("is_selected", false)):
                 default_selected_ids.append(str(formatted_item.get("pack_id", "")))
             formatted_packages.append(formatted_item)
+    # 若存在显式勾选顺序则按选定顺序重排输出列表
     var selected_ids_out: Array = selected_pack_ids.duplicate() if has_explicit_selection else default_selected_ids
     if has_explicit_selection and not selected_pack_ids.is_empty():
         formatted_packages = _reorder_packages_by_selection(formatted_packages, selected_pack_ids)
@@ -104,6 +108,7 @@ static func format_installed_mods_report(
     }
 
 
+## 按用户显式选中的 pack_id 顺序重排已安装包摘要列表
 static func _reorder_packages_by_selection(packages: Array[Dictionary], selected_pack_ids: Array[String]) -> Array[Dictionary]:
     var by_id: Dictionary = {}
     for pack_entry in packages:
@@ -121,6 +126,7 @@ static func _reorder_packages_by_selection(packages: Array[Dictionary], selected
     return ordered
 
 
+## 将单条包 DTO 格式化为含展示名、基础包标记与选中态的摘要字典
 static func _format_installed_mod_summary(
     package_entry: Variant,
     selected_pack_ids: Array[String],

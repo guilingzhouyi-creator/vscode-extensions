@@ -26,7 +26,7 @@ import {
     HighAlgorithmicComplexityRule,
     LoopTransientAllocationRule,
 } from './performanceRules';
-import { inferSystemTopologyRole } from '../../architecture/roleInference';
+import { inferSystemTopologyRole } from '../../architecture/role-inference';
 import { DEFAULT_ALLOWED_DEPENDENCIES } from '../../architecture/types';
 
 /**

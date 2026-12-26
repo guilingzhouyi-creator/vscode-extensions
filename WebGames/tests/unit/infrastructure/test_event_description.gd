@@ -1,18 +1,23 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 事件发生描述系统单元测试
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_event_description.gd
-# 覆盖: 阶段1~4 验收矩阵（TC-EVTDESC-01~06）
-#       —— 正常生成 / 结果分支 / 不承担判定 / 复用声明 / 配置为源 / 键登记
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - 事件发生描述系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_event_description 测试契约
 # ==============================================================================
+
+## TestEventDescriptionDomain：卡拉尔世界引擎 (Kalar World Engine) - 事件发生描述系统单元测试
 class_name TestEventDescriptionDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:
 		TestCase.mount_official_kalar_for_test()
 	var results: Array[Dictionary] = []
-	var domain_name = "事件发生描述系统（事件侧三位一体）"
+	var domain_name: String = "事件发生描述系统（事件侧三位一体）"
 
 	results.append(_test_normal_generation())
 	results.append(_test_outcome_branch())
@@ -21,27 +26,27 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_key_registration())
 	results.append(_test_missing_and_unknown())
 
-	var passed_cnt := 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count := 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
 ## TC-EVTDESC-01: 正常描述生成（全参 → 文本 {param} 填充零残留）
 static func _test_normal_generation() -> Dictionary:
-	var res := EventDescriptionResolver.resolve(
+	var call_outcome := EventDescriptionResolver.resolve(
 		"EVT_MARKET_CRASH", {"town": "中洲圣城"}, {"outcome": "base", "loss_gold": 800})
-	var text: String = str(res.get("text", ""))
-	var passed = res.get("success", false) \
+	var text: String = str(call_outcome.get("text", ""))
+	var passed = call_outcome.get("success", false) \
 		and text.contains("中洲圣城") \
 		and text.contains("800") \
 		and not text.contains("{")
@@ -52,12 +57,12 @@ static func _test_normal_generation() -> Dictionary:
 
 ## TC-EVTDESC-02: 结果分支选择（outcome success/failure → 对应分支模板，base 回退）
 static func _test_outcome_branch() -> Dictionary:
-	var res_s := EventDescriptionResolver.resolve(
+	var outcome_text := EventDescriptionResolver.resolve(
 		"EVT_BEAST_TIDE", {"town": "瓦兰城"}, {"outcome": "success", "reward_gold": 500, "loss_soldiers": 3})
-	var res_f := EventDescriptionResolver.resolve(
+	var outcome_file := EventDescriptionResolver.resolve(
 		"EVT_BEAST_TIDE", {"town": "瓦兰城"}, {"outcome": "failure", "loss_soldiers": 20})
-	var passed = res_s.get("success", false) and str(res_s.get("text", "")).contains("击退了兽潮") \
-		and res_f.get("success", false) and str(res_f.get("text", "")).contains("冲破城门")
+	var passed = outcome_text.get("success", false) and str(outcome_text.get("text", "")).contains("击退了兽潮") \
+		and outcome_file.get("success", false) and str(outcome_file.get("text", "")).contains("冲破城门")
 	return {
 		"test": "TC-EVTDESC-02: 结果分支选择（success/failure 分支模板 + base 回退）",
 		"passed": passed
@@ -65,13 +70,13 @@ static func _test_outcome_branch() -> Dictionary:
 
 ## TC-EVTDESC-03: 不承担事件判定（生成于结果之后，输出零判定/零动作字段）
 static func _test_no_judgment() -> Dictionary:
-	var res := EventDescriptionResolver.resolve(
+	var call_outcome := EventDescriptionResolver.resolve(
 		"EVT_MARKET_CRASH", {"town": "中洲圣城"}, {"outcome": "base", "loss_gold": 100})
 	var no_judgment_fields := true
-	for key in res.keys():
+	for key in call_outcome.keys():
 		if key in ["action", "dispatch", "trigger", "probability", "execute"]:
 			no_judgment_fields = false
-	var passed = res.get("success", false) and no_judgment_fields
+	var passed = call_outcome.get("success", false) and no_judgment_fields
 	return {
 		"test": "TC-EVTDESC-03: 不承担事件判定（描述输出零判定/零执行字段）",
 		"passed": passed
@@ -91,10 +96,10 @@ static func _test_config_as_source() -> Dictionary:
 ## TC-EVTDESC-05: 描述键登记（narrative.<事件ID>.desc 名称注册表登记可查）
 static func _test_key_registration() -> Dictionary:
 	var shared := LocalizationRegistryCatalog.get_shared()
-	var res := EventDescriptionResolver.resolve(
+	var call_outcome := EventDescriptionResolver.resolve(
 		"EVT_MARKET_CRASH", {"town": "中洲圣城"}, {"outcome": "base", "loss_gold": 50})
 	var owner: String = shared.get_name_key_owner("narrative.EVT_MARKET_CRASH.desc")
-	var passed = res.get("success", false) and owner == "narrative"
+	var passed = call_outcome.get("success", false) and owner == "narrative"
 	return {
 		"test": "TC-EVTDESC-05: 描述键登记（narrative.<事件ID>.desc 注册表登记，owner=narrative）",
 		"passed": passed

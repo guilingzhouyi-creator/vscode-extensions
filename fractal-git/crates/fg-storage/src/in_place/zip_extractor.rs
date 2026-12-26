@@ -35,6 +35,12 @@ pub const CDH_SIGNATURE: u32 = 0x0201_4B50;
 /// Signature for Local File Header (`PK\x03\x04`).
 pub const LFH_SIGNATURE: u32 = 0x0403_4B50;
 
+/// Ceiling on initial `Vec::with_capacity` preallocation from untrusted ZIP headers.
+const MAX_ZIP_PREALLOC_BYTES: usize = 64 * 1024;
+
+/// Maximum untrusted ZIP member payload size permitted for in-memory extraction (256 MiB).
+const MAX_ZIP_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Parsed metadata for a single member inside a ZIP archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZipMember {
@@ -137,6 +143,7 @@ pub fn read_zip_central_directory(
         .map_err(FractalError::Io)?;
 
     let mut members = Vec::with_capacity(eocd.total_entries as usize);
+    let mut name_buf = Vec::new();
 
     for _ in 0..eocd.total_entries {
         let mut fixed_header = [0u8; 46];
@@ -194,9 +201,7 @@ pub fn read_zip_central_directory(
             fixed_header[45],
         ]) as u64;
 
-        let mut name_buf = vec![0u8; filename_len];
-        file.read_exact(&mut name_buf).map_err(FractalError::Io)?;
-        let name = String::from_utf8_lossy(&name_buf).to_string();
+        let name = read_zip_member_name(file, &mut name_buf, filename_len)?;
 
         // Skip extra and comment fields
         if extra_len + comment_len > 0 {
@@ -204,7 +209,20 @@ pub fn read_zip_central_directory(
                 .map_err(FractalError::Io)?;
         }
 
-        let is_dir = name.ends_with('/') || (external_attributes & 0o040000) != 0;
+        let unix_mode = external_attributes >> 16;
+        let unix_file_type = unix_mode & 0o170000;
+        if unix_file_type == 0o120000 {
+            return Err(FractalError::PolicyViolation(format!(
+                "read zip central directory: symlink member '{name}' is forbidden"
+            )));
+        }
+        let is_unix_dir = if unix_file_type != 0 {
+            unix_file_type == 0o040000
+        } else {
+            (unix_mode & 0o040000) != 0
+        };
+        let is_dos_dir = unix_mode == 0 && (external_attributes & 0x10) != 0;
+        let is_dir = name.ends_with('/') || is_unix_dir || is_dos_dir;
 
         members.push(ZipMember {
             name,
@@ -223,8 +241,19 @@ pub fn read_zip_central_directory(
     Ok(members)
 }
 
+fn read_zip_member_name(
+    file: &mut File,
+    name_buf: &mut Vec<u8>,
+    filename_len: usize,
+) -> FractalResult<String> {
+    name_buf.resize(filename_len, 0);
+    file.read_exact(name_buf).map_err(FractalError::Io)?;
+    Ok(String::from_utf8_lossy(name_buf).into_owned())
+}
+
 /// Reads the local file payload for a member and inflates it.
 pub fn extract_member_payload(file: &mut File, member: &ZipMember) -> FractalResult<Vec<u8>> {
+    let file_len = file.metadata().map_err(FractalError::Io)?.len();
     file.seek(SeekFrom::Start(member.local_header_offset))
         .map_err(FractalError::Io)?;
 
@@ -243,21 +272,81 @@ pub fn extract_member_payload(file: &mut File, member: &ZipMember) -> FractalRes
     let lfh_extra_len = u16::from_le_bytes([lfh[28], lfh[29]]) as u64;
 
     // Seek to actual compressed data
-    file.seek(SeekFrom::Current((lfh_name_len + lfh_extra_len) as i64))
+    let data_offset = file
+        .seek(SeekFrom::Current((lfh_name_len + lfh_extra_len) as i64))
         .map_err(FractalError::Io)?;
+    let remaining = file_len.saturating_sub(data_offset);
+    if member.compressed_size > MAX_ZIP_MEMBER_BYTES || member.compressed_size > remaining {
+        return Err(FractalError::CorruptStore(format!(
+            "zip member '{}' declares unsafe compressed size {} (remaining {}, cap {})",
+            member.name, member.compressed_size, remaining, MAX_ZIP_MEMBER_BYTES
+        )));
+    }
+    if member.uncompressed_size > MAX_ZIP_MEMBER_BYTES {
+        return Err(FractalError::CorruptStore(format!(
+            "zip member '{}' declares unsafe uncompressed size {} exceeding cap {}",
+            member.name, member.uncompressed_size, MAX_ZIP_MEMBER_BYTES
+        )));
+    }
 
-    let mut compressed_buf = vec![0u8; member.compressed_size as usize];
-    file.read_exact(&mut compressed_buf)
+    let comp_len = usize::try_from(member.compressed_size).map_err(|_| {
+        FractalError::CorruptStore(format!(
+            "zip member '{}' compressed size exceeds address space",
+            member.name
+        ))
+    })?;
+    let mut compressed_buf = Vec::with_capacity(comp_len.min(MAX_ZIP_PREALLOC_BYTES));
+    file.take(member.compressed_size)
+        .read_to_end(&mut compressed_buf)
         .map_err(FractalError::Io)?;
+    if compressed_buf.len() != comp_len {
+        return Err(FractalError::CorruptStore(format!(
+            "zip member '{}' compressed payload truncated ({} < {})",
+            member.name,
+            compressed_buf.len(),
+            comp_len
+        )));
+    }
 
     let uncompressed_buf = match member.compression_method {
-        0 => compressed_buf,
+        0 => {
+            if member.compressed_size != member.uncompressed_size {
+                return Err(FractalError::CorruptStore(format!(
+                    "stored zip member '{}' size mismatch ({} != {})",
+                    member.name, member.compressed_size, member.uncompressed_size
+                )));
+            }
+            compressed_buf
+        }
         8 => {
+            let uncomp_len = usize::try_from(member.uncompressed_size).map_err(|_| {
+                FractalError::CorruptStore(format!(
+                    "zip member '{}' uncompressed size exceeds address space",
+                    member.name
+                ))
+            })?;
             let mut decoder = DeflateDecoder::new(&compressed_buf[..]);
-            let mut decompressed = Vec::with_capacity(member.uncompressed_size as usize);
+            let mut decompressed = Vec::with_capacity(uncomp_len.min(MAX_ZIP_PREALLOC_BYTES));
+            let read_limit = member.uncompressed_size.min(MAX_ZIP_MEMBER_BYTES);
             decoder
+                .by_ref()
+                .take(read_limit.saturating_add(1))
                 .read_to_end(&mut decompressed)
                 .map_err(FractalError::Io)?;
+            if (decompressed.len() as u64) > read_limit {
+                return Err(FractalError::CorruptStore(format!(
+                    "zip bomb detected: member '{}' expanded beyond declared {} bytes",
+                    member.name, member.uncompressed_size
+                )));
+            }
+            if decompressed.len() != uncomp_len {
+                return Err(FractalError::CorruptStore(format!(
+                    "zip member '{}' uncompressed length mismatch ({} != {})",
+                    member.name,
+                    decompressed.len(),
+                    uncomp_len
+                )));
+            }
             decompressed
         }
         other_compression => {
@@ -284,12 +373,38 @@ pub fn extract_member_payload(file: &mut File, member: &ZipMember) -> FractalRes
 
 /// Sanitizes relative archive paths to prevent path traversal attacks (Path Jail).
 pub fn sanitize_relative_path(archive_name: &str) -> FractalResult<PathBuf> {
+    if archive_name.is_empty()
+        || archive_name.contains('\0')
+        || archive_name.contains('\\')
+        || archive_name.contains(':')
+        || archive_name.starts_with('/')
+    {
+        return Err(FractalError::PolicyViolation(format!(
+            "sanitize relative archive path: forbidden character or prefix in member '{archive_name}'"
+        )));
+    }
+
     let raw_path = Path::new(archive_name);
     let mut safe_path = PathBuf::new();
 
     for comp in raw_path.components() {
         match comp {
-            Component::Normal(part) => safe_path.push(part),
+            Component::Normal(part) => {
+                let part_str = part.to_str().ok_or_else(|| {
+                    FractalError::PolicyViolation(format!(
+                        "sanitize relative archive path: non-UTF-8 path component in '{archive_name}'"
+                    ))
+                })?;
+                let canonical = part_str.trim_end_matches(['.', ' ']);
+                if canonical.eq_ignore_ascii_case(".git")
+                    || canonical.eq_ignore_ascii_case(".taxis")
+                {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "sanitize relative archive path: forbidden metadata component '{part_str}' in member '{archive_name}'"
+                    )));
+                }
+                safe_path.push(part);
+            }
             Component::CurDir => continue,
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(FractalError::PolicyViolation(format!(
@@ -306,6 +421,45 @@ pub fn sanitize_relative_path(archive_name: &str) -> FractalResult<PathBuf> {
     }
 
     Ok(safe_path)
+}
+
+/// Resolves `dest.join(rel_path)` while ensuring neither leaf nor intermediate dirs under `dest`
+/// are symlinks or reparse links.
+pub(crate) fn ensure_no_symlinks_under_dest(
+    dest: &Path,
+    rel_path: &Path,
+) -> FractalResult<PathBuf> {
+    let mut cursor = dest.to_path_buf();
+    let components: Vec<Component<'_>> = rel_path.components().collect();
+    for (idx, comp) in components.iter().enumerate() {
+        cursor.push(comp.as_os_str());
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                let ft = meta.file_type();
+                if ft.is_symlink() || fs::read_link(&cursor).is_ok() {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "refusing archive extraction through symlink '{}'",
+                        cursor.display()
+                    )));
+                }
+                let is_last = idx + 1 == components.len();
+                if !is_last && !ft.is_dir() {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "archive parent path '{}' exists and is not a directory",
+                        cursor.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                for rem in &components[idx + 1..] {
+                    cursor.push(rem.as_os_str());
+                }
+                return Ok(cursor);
+            }
+            Err(err) => return Err(FractalError::Io(err)),
+        }
+    }
+    Ok(cursor)
 }
 
 /// Preflight planning for in-place ZIP extraction.
@@ -373,7 +527,7 @@ fn extract_single_zip_member_in_place(
     already_extracted: Option<&std::collections::HashSet<String>>,
 ) -> FractalResult<u64> {
     let rel_path = sanitize_relative_path(&member.name)?;
-    let target_path = dest.join(&rel_path);
+    let target_path = ensure_no_symlinks_under_dest(dest, &rel_path)?;
 
     let is_already_done =
         already_extracted.is_some_and(|set| set.contains(&member.name)) && target_path.exists();
@@ -389,7 +543,7 @@ fn extract_single_zip_member_in_place(
         fs::create_dir_all(parent).map_err(FractalError::Io)?;
     }
     fs::write(&target_path, &payload).map_err(FractalError::Io)?;
-    let _ = apply_zip_unix_permissions(&target_path, member.external_attributes);
+    apply_zip_unix_permissions(&target_path, member.external_attributes)?;
 
     if let Some(j) = journal.as_mut() {
         j.append_unbuffered(&InPlaceLogEntry::MemberExtracted {
@@ -421,7 +575,8 @@ fn run_reverse_zip_loop(
         *current_extracted_idx = idx;
         if member.is_dir {
             let rel_path = sanitize_relative_path(&member.name)?;
-            fs::create_dir_all(dest.join(rel_path)).map_err(FractalError::Io)?;
+            let dir_path = ensure_no_symlinks_under_dest(dest, &rel_path)?;
+            fs::create_dir_all(dir_path).map_err(FractalError::Io)?;
             continue;
         }
 
@@ -556,7 +711,7 @@ pub fn extract_zip_standard<P: AsRef<Path>, D: AsRef<Path>>(
 
     for member in &members {
         let rel_path = sanitize_relative_path(&member.name)?;
-        let target_path = dest.join(rel_path);
+        let target_path = ensure_no_symlinks_under_dest(dest, &rel_path)?;
 
         if member.is_dir {
             fs::create_dir_all(&target_path).map_err(FractalError::Io)?;
@@ -583,6 +738,12 @@ pub fn extract_zip_standard<P: AsRef<Path>, D: AsRef<Path>>(
     })
 }
 
+/// Extracts and sanitizes standard rwxrwxrwx POSIX permission bits, stripping SUID/SGID/sticky.
+#[must_use]
+pub const fn sanitize_zip_unix_mode(external_attributes: u32) -> u32 {
+    (external_attributes >> 16) & 0o0777
+}
+
 /// Applies the POSIX mode stored in a ZIP member external attributes to an extracted file.
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn apply_zip_unix_permissions(target_path: &Path, external_attributes: u32) -> FractalResult<()> {
@@ -590,7 +751,7 @@ fn apply_zip_unix_permissions(target_path: &Path, external_attributes: u32) -> F
     {
         use std::os::unix::fs::PermissionsExt;
 
-        let mode = (external_attributes >> 16) & 0o7777;
+        let mode = sanitize_zip_unix_mode(external_attributes);
         if mode != 0 {
             fs::set_permissions(target_path, fs::Permissions::from_mode(mode))
                 .map_err(FractalError::Io)?;
@@ -601,125 +762,9 @@ fn apply_zip_unix_permissions(target_path: &Path, external_attributes: u32) -> F
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::archive::ZipWriter;
-    use std::io::Write;
+#[path = "zip_extractor_tests.rs"]
+mod tests;
 
-    fn test_temp_dir(prefix: &str) -> tempfile::TempDir {
-        let base = std::env::current_dir()
-            .unwrap_or_else(|_| std::path::PathBuf::from("."))
-            .join("target")
-            .join("test_tmp");
-        let _ = std::fs::create_dir_all(&base);
-        tempfile::Builder::new()
-            .prefix(prefix)
-            .tempdir_in(&base)
-            .or_else(|_| tempfile::tempdir())
-            .expect("create test tempdir")
-    }
-
-    #[test]
-    fn test_zip_in_place_extraction_roundtrip() {
-        let dir = test_temp_dir("zip_extract_");
-        let zip_path = dir.path().join("archive.zip");
-        let extract_dir = dir.path().join("extracted");
-
-        // 1. Build a synthetic multi-file Zip archive using ZipWriter
-        let file = File::create(&zip_path).expect("create zip");
-        let mut writer = ZipWriter::new(file);
-
-        let data1 = b"Hello World from file 1. High compression repeated repeated repeated.";
-        let data2 = b"Second payload in zip. Rust engineering rules FGT-STO-001.";
-        let data3 = vec![0x42u8; 8192]; // 8KB block
-
-        writer
-            .append_file("dir/file1.txt", 0o644, 1600000000, data1)
-            .expect("append 1");
-        writer
-            .append_file("file2.txt", 0o644, 1600000001, data2)
-            .expect("append 2");
-        writer
-            .append_file("large.bin", 0o644, 1600000002, &data3)
-            .expect("append 3");
-
-        let mut finished_file = writer.finish().expect("finish zip");
-        finished_file.flush().expect("flush");
-        let original_size = finished_file.metadata().expect("meta").len();
-        assert!(original_size > 0);
-
-        // 2. Perform in-place extraction
-        let config = SpacePlanConfig::new(1024, 1024); // Small batch window for test
-        let report =
-            extract_zip_in_place(&zip_path, &extract_dir, &config).expect("extract in place");
-
-        assert_eq!(report.files_extracted, 3);
-        assert_eq!(
-            report.total_extracted_bytes,
-            (data1.len() + data2.len() + data3.len()) as u64
-        );
-        assert_eq!(report.final_archive_len, 0);
-        assert!(report.total_truncated_bytes >= original_size);
-
-        // 3. Verify extracted contents match original bytes
-        let ext1 = fs::read(extract_dir.join("dir/file1.txt")).expect("read file1");
-        assert_eq!(&ext1[..], data1);
-
-        let ext2 = fs::read(extract_dir.join("file2.txt")).expect("read file2");
-        assert_eq!(&ext2[..], data2);
-
-        let ext3 = fs::read(extract_dir.join("large.bin")).expect("read large");
-        assert_eq!(&ext3[..], &data3[..]);
-    }
-
-    #[test]
-    fn test_zip_path_traversal_rejection() {
-        assert!(sanitize_relative_path("../evil.txt").is_err());
-        assert!(sanitize_relative_path("/root/evil.txt").is_err());
-        assert!(sanitize_relative_path("a/../../evil.txt").is_err());
-        assert!(sanitize_relative_path("safe/path.txt").is_ok());
-    }
-
-    #[test]
-    fn test_zip_standard_extraction_keeps_archive_intact() {
-        let dir = test_temp_dir("zip_standard_");
-        let zip_path = dir.path().join("archive.zip");
-        let extract_dir = dir.path().join("extracted");
-
-        let data1 = b"Standard extraction member one. The source archive must survive.";
-        let data2 = vec![0x5Au8; 4096];
-
-        let file = File::create(&zip_path).expect("create zip");
-        let mut writer = ZipWriter::new(file);
-        writer
-            .append_file("alpha.txt", 0o644, 1600000000, data1)
-            .expect("append alpha");
-        writer
-            .append_file("dir/beta.bin", 0o600, 1600000001, &data2)
-            .expect("append beta");
-        let mut finished = writer.finish().expect("finish zip");
-        finished.flush().expect("flush");
-        drop(finished);
-
-        let before = fs::read(&zip_path).expect("read archive before");
-        let original_len = before.len() as u64;
-
-        let report = extract_zip_standard(&zip_path, &extract_dir).expect("extract standard");
-
-        assert_eq!(report.files_extracted, 2);
-        assert_eq!(
-            report.total_extracted_bytes,
-            (data1.len() + data2.len()) as u64
-        );
-        assert_eq!(report.total_truncated_bytes, 0);
-        assert_eq!(report.final_archive_len, original_len);
-
-        let after = fs::read(&zip_path).expect("read archive after");
-        assert_eq!(after, before, "source archive must stay byte-identical");
-
-        let extracted_alpha = fs::read(extract_dir.join("alpha.txt")).expect("read alpha");
-        assert_eq!(&extracted_alpha[..], data1);
-        let extracted_beta = fs::read(extract_dir.join("dir/beta.bin")).expect("read beta");
-        assert_eq!(&extracted_beta[..], &data2[..]);
-    }
-}
+#[cfg(test)]
+#[path = "zip_extractor_security_tests.rs"]
+mod security_tests;

@@ -11,8 +11,8 @@ extends "res://frontend/domain_boundary/interfaces/i_game_settings_service.gd"
 ## 异步拉取权威游戏设置快照
 func get_settings_async(account_id: String, token: String, result_callback: Callable) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"game_settings",
-		"GET_GAME_SETTINGS",
+		LifecycleProtocol.DOMAIN_GAME_SETTINGS,
+		LifecycleProtocol.ACTION_GET_GAME_SETTINGS,
 		{},
 		account_id,
 		token,
@@ -27,8 +27,8 @@ func apply_settings_async(
 	result_callback: Callable
 ) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"game_settings",
-		"APPLY_GAME_SETTINGS",
+		LifecycleProtocol.DOMAIN_GAME_SETTINGS,
+		LifecycleProtocol.ACTION_APPLY_GAME_SETTINGS,
 		settings_patch,
 		account_id,
 		token,
@@ -38,8 +38,8 @@ func apply_settings_async(
 ## 异步确认待验证的新分辨率设置
 func confirm_resolution_async(account_id: String, token: String, result_callback: Callable) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"game_settings",
-		"CONFIRM_GAME_SETTINGS",
+		LifecycleProtocol.DOMAIN_GAME_SETTINGS,
+		LifecycleProtocol.ACTION_CONFIRM_GAME_SETTINGS,
 		{},
 		account_id,
 		token,
@@ -49,8 +49,8 @@ func confirm_resolution_async(account_id: String, token: String, result_callback
 ## 异步将游戏设置恢复为默认权威配置
 func reset_defaults_async(account_id: String, token: String, result_callback: Callable) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"game_settings",
-		"RESET_GAME_SETTINGS",
+		LifecycleProtocol.DOMAIN_GAME_SETTINGS,
+		LifecycleProtocol.ACTION_RESET_GAME_SETTINGS,
 		{},
 		account_id,
 		token,

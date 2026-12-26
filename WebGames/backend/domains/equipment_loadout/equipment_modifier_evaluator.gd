@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/equipment_loadout/equipment_modifier_evaluator.gd
 # 架构定位: Domain Resolver / Policy Evaluator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/equipment.json | 信号: EventBus 领域广播
-# 职责说明: 遍历战备槽位装备，聚合前缀/后缀/符文词条，输出综合六维属性与抗性修正， 并基于生理副本叠加（不污染存档）重算体魄； 符文加成由 config/domains/equipment.json 的 rune_modifiers 段驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/equipment.json | 信号: EventBus 领域广播
+# 职责说明: 遍历战备槽位装备，聚合前缀/后缀/符文词条，输出综合六维属性与抗性修正， 并基于生理副本叠加（不污染存档）重算体魄； 符文加成由
+# config/domains/equipment.json 的 rune_modifiers 段驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 战备词缀聚合与生理属性叠加规范
 # ==============================================================================
 
@@ -14,11 +16,13 @@ class_name EquipmentModifierEvaluator extends RefCounted
 # 一、战备词缀聚合求值
 # ==============================================================================
 
+## 将单个词缀字典中的白名单属性增量累加到汇总表
 static func _accumulate_stat_map(stat_map: Dictionary, total_modifiers: Dictionary) -> void:
 	for stat_key in stat_map:
 		if total_modifiers.has(stat_key):
 			total_modifiers[stat_key] += float(stat_map[stat_key])
 
+## 累加单件已装备物品的质量、有效护甲、动态词缀与铭刻符文加成
 static func _accumulate_slot_item(equipped_item: ItemEntity, rune_definitions: Dictionary, total_modifiers: Dictionary) -> void:
 	total_modifiers["total_mass_kg"] += equipped_item.mass_kg
 	total_modifiers["total_armor"] += float(equipped_item.combat_metrics.get("effective_armor", 0.0))

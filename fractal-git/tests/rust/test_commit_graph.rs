@@ -9,6 +9,7 @@
 
 use fg_core::models::Oid;
 use fg_storage::commit_graph::{CommitGraphEntry, CommitGraphReader, CommitGraphWriter};
+use fg_storage::CommitGraphChain;
 use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -218,7 +219,8 @@ fn chained_graph_bytes(base_graph_count: u8, num_commits: usize) -> Vec<u8> {
         buffer.extend_from_slice(&(0x9000_0000u32 + index as u32).to_be_bytes());
         // A second parent is recorded as the format's explicit absent marker.
         buffer.extend_from_slice(&0x7000_0000u32.to_be_bytes());
-        buffer.extend_from_slice(&(7u32 + index as u32).to_be_bytes());
+        // Git CDAT word 0 packs 30-bit generation in bits 31..2 and 2 high timestamp bits in 1..0.
+        buffer.extend_from_slice(&((7u32 + index as u32) << 2).to_be_bytes());
         buffer.extend_from_slice(&(1_700_000_000u32 + index as u32).to_be_bytes());
     }
 
@@ -284,4 +286,327 @@ fn test_commit_graph_compressed_indices() {
     assert_eq!(comp_gen.get(0), Some(7));
     assert_eq!(comp_gen.get(4), Some(11));
     assert!(comp_gen.bits_per_int() < 64.0);
+}
+
+struct SplitLayerCommit {
+    oid: Oid,
+    tree: Oid,
+    parents: Vec<u32>,
+    generation: u32,
+    ts: u64,
+}
+
+fn build_split_layer_bytes(
+    mut entries: Vec<SplitLayerCommit>,
+    base_hashes: &[[u8; 20]],
+) -> (Vec<u8>, [u8; 20]) {
+    entries.sort_by_key(|c| c.oid);
+    let num_commits = entries.len();
+    let mut edge_words: Vec<u32> = Vec::new();
+    let mut cdat_rows: Vec<[u8; 36]> = Vec::with_capacity(num_commits);
+
+    for entry in &entries {
+        let mut row = [0u8; 36];
+        row[0..20].copy_from_slice(entry.tree.as_bytes());
+        let p1 = entry.parents.first().copied().unwrap_or(0x7000_0000);
+        let p2 = if entry.parents.len() <= 1 {
+            0x7000_0000
+        } else if entry.parents.len() == 2 {
+            entry.parents[1]
+        } else {
+            let start = edge_words.len() as u32;
+            let rest = &entry.parents[1..];
+            for (idx, &pos) in rest.iter().enumerate() {
+                edge_words.push(if idx + 1 == rest.len() {
+                    pos | 0x8000_0000
+                } else {
+                    pos
+                });
+            }
+            start | 0x8000_0000
+        };
+        row[20..24].copy_from_slice(&p1.to_be_bytes());
+        row[24..28].copy_from_slice(&p2.to_be_bytes());
+        let word0 = (entry.generation << 2) | (((entry.ts >> 32) & 0x3) as u32);
+        let word1 = (entry.ts & 0xffff_ffff) as u32;
+        row[28..32].copy_from_slice(&word0.to_be_bytes());
+        row[32..36].copy_from_slice(&word1.to_be_bytes());
+        cdat_rows.push(row);
+    }
+
+    let has_edge = !edge_words.is_empty();
+    let has_base = !base_hashes.is_empty();
+    let chunk_count = 3 + usize::from(has_edge) + usize::from(has_base);
+    let table_end = 8 + (chunk_count + 1) * 12;
+    let oidf_off = table_end;
+    let oidl_off = oidf_off + 256 * 4;
+    let cdat_off = oidl_off + num_commits * 20;
+    let edge_off = cdat_off + num_commits * 36;
+    let base_off = edge_off + edge_words.len() * 4;
+    let file_end = base_off + base_hashes.len() * 20;
+
+    let mut buf = Vec::with_capacity(file_end + 20);
+    buf.extend_from_slice(b"CGPH");
+    buf.push(1);
+    buf.push(1);
+    buf.push(chunk_count as u8);
+    buf.push(base_hashes.len() as u8);
+    buf.extend_from_slice(b"OIDF");
+    buf.extend_from_slice(&(oidf_off as u64).to_be_bytes());
+    buf.extend_from_slice(b"OIDL");
+    buf.extend_from_slice(&(oidl_off as u64).to_be_bytes());
+    buf.extend_from_slice(b"CDAT");
+    buf.extend_from_slice(&(cdat_off as u64).to_be_bytes());
+    if has_edge {
+        buf.extend_from_slice(b"EDGE");
+        buf.extend_from_slice(&(edge_off as u64).to_be_bytes());
+    }
+    if has_base {
+        buf.extend_from_slice(b"BASE");
+        buf.extend_from_slice(&(base_off as u64).to_be_bytes());
+    }
+    buf.extend_from_slice(&[0u8; 4]);
+    buf.extend_from_slice(&(file_end as u64).to_be_bytes());
+
+    let mut count = 0u32;
+    let mut cursor = 0usize;
+    for byte in 0..=255u8 {
+        while cursor < num_commits && entries[cursor].oid.as_bytes()[0] <= byte {
+            count += 1;
+            cursor += 1;
+        }
+        buf.extend_from_slice(&count.to_be_bytes());
+    }
+    for entry in &entries {
+        buf.extend_from_slice(entry.oid.as_bytes());
+    }
+    for row in cdat_rows {
+        buf.extend_from_slice(&row);
+    }
+    for word in edge_words {
+        buf.extend_from_slice(&word.to_be_bytes());
+    }
+    for hash in base_hashes {
+        buf.extend_from_slice(hash);
+    }
+    let checksum: [u8; 20] = Sha1::digest(&buf).into();
+    buf.extend_from_slice(&checksum);
+    (buf, checksum)
+}
+
+fn hex_of_hash(hash: &[u8; 20]) -> String {
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn split_commit_graph_chain_resolves_cross_layer_parents_octopus_and_rejects_tamper() {
+    let dir = TestDir::new("split_chain");
+    let info_dir = dir.path().join("objects/info");
+    let graphs_dir = info_dir.join("commit-graphs");
+    std::fs::create_dir_all(&graphs_dir).expect("create commit-graphs");
+
+    let oid = |v: u8| Oid::from_bytes([v; 20]);
+    let tree = oid(0xee);
+
+    // Layer 0: [0x10, 0x20] -> global pos 0, 1
+    let (l0_bytes, l0_hash) = build_split_layer_bytes(
+        vec![
+            SplitLayerCommit {
+                oid: oid(0x10),
+                tree,
+                parents: vec![],
+                generation: 1,
+                ts: 1_700_000_001,
+            },
+            SplitLayerCommit {
+                oid: oid(0x20),
+                tree,
+                parents: vec![0],
+                generation: 2,
+                ts: 1_700_000_002,
+            },
+        ],
+        &[],
+    );
+
+    // Layer 1: [0x30(parent global 1), 0x40(parents 0, 1)] -> global pos 2, 3
+    let (l1_bytes, l1_hash) = build_split_layer_bytes(
+        vec![
+            SplitLayerCommit {
+                oid: oid(0x30),
+                tree,
+                parents: vec![1],
+                generation: 3,
+                ts: 1_700_000_003,
+            },
+            SplitLayerCommit {
+                oid: oid(0x40),
+                tree,
+                parents: vec![0, 1],
+                generation: 3,
+                ts: 1_700_000_004,
+            },
+        ],
+        &[l0_hash],
+    );
+
+    // Layer 2: octopus across layers 0, 1, 2: [0x50(parent 2), 0x60(parents 0, 1, 2, 4)]
+    let (l2_bytes, l2_hash) = build_split_layer_bytes(
+        vec![
+            SplitLayerCommit {
+                oid: oid(0x50),
+                tree,
+                parents: vec![2],
+                generation: 4,
+                ts: 1_700_000_005,
+            },
+            SplitLayerCommit {
+                oid: oid(0x60),
+                tree,
+                parents: vec![0, 1, 2, 4],
+                generation: 5,
+                ts: 1_700_000_006,
+            },
+        ],
+        &[l0_hash, l1_hash],
+    );
+
+    let l0_hex = hex_of_hash(&l0_hash);
+    let l1_hex = hex_of_hash(&l1_hash);
+    let l2_hex = hex_of_hash(&l2_hash);
+    std::fs::write(graphs_dir.join(format!("graph-{l0_hex}.graph")), l0_bytes).expect("write l0");
+    std::fs::write(graphs_dir.join(format!("graph-{l1_hex}.graph")), l1_bytes).expect("write l1");
+    std::fs::write(graphs_dir.join(format!("graph-{l2_hex}.graph")), l2_bytes).expect("write l2");
+    std::fs::write(
+        graphs_dir.join("commit-graph-chain"),
+        format!("{l0_hex}\n{l1_hex}\n{l2_hex}\n"),
+    )
+    .expect("write chain manifest");
+
+    let chain = CommitGraphChain::open(&info_dir, true).expect("open valid 3-layer split chain");
+    assert_eq!(chain.num_commits(), 6);
+    assert_eq!(chain.base_graph_count(), 2);
+
+    let p_oct = chain.find_position(&oid(0x60)).expect("oct pos");
+    assert_eq!(p_oct, 5);
+    let meta = chain.get_meta(p_oct).expect("oct meta");
+    assert_eq!(meta.generation, 5);
+    assert_eq!(
+        meta.parents.as_slice(),
+        &[oid(0x10), oid(0x20), oid(0x30), oid(0x50)]
+    );
+
+    let p_mid = chain.find_position(&oid(0x30)).expect("l1 commit");
+    assert_eq!(
+        chain.get_parents(p_mid).expect("l1 parents").as_slice(),
+        &[oid(0x20)]
+    );
+
+    // Path traversal line must be rejected cleanly
+    let bad_dir = TestDir::new("split_bad_manifest");
+    let bad_info = bad_dir.path().join("objects/info");
+    std::fs::create_dir_all(bad_info.join("commit-graphs")).expect("mkdir");
+    std::fs::write(
+        bad_info.join("commit-graphs/commit-graph-chain"),
+        "../../outside-hash\n",
+    )
+    .expect("write invalid chain");
+    assert!(CommitGraphChain::open(&bad_info, false).is_err());
+
+    // Duplicate layer hash must be rejected
+    std::fs::write(
+        graphs_dir.join("commit-graph-chain"),
+        format!("{l0_hex}\n{l0_hex}\n"),
+    )
+    .expect("write dup chain");
+    assert!(CommitGraphChain::open(&info_dir, true).is_err());
+
+    // Corrupted BASE chunk hash mismatch must be rejected
+    let (bad_l1_bytes, bad_l1_hash) = build_split_layer_bytes(
+        vec![SplitLayerCommit {
+            oid: oid(0x70),
+            tree,
+            parents: vec![0],
+            generation: 2,
+            ts: 1_700_000_010,
+        }],
+        &[[0xffu8; 20]],
+    );
+    let bad_l1_hex = hex_of_hash(&bad_l1_hash);
+    std::fs::write(
+        graphs_dir.join(format!("graph-{bad_l1_hex}.graph")),
+        bad_l1_bytes,
+    )
+    .expect("write bad l1");
+    std::fs::write(
+        graphs_dir.join("commit-graph-chain"),
+        format!("{l0_hex}\n{bad_l1_hex}\n"),
+    )
+    .expect("write mismatched BASE chain");
+    assert!(CommitGraphChain::open(&info_dir, true).is_err());
+}
+
+#[test]
+fn split_commit_graph_reads_real_git_split_chain() {
+    use std::process::Command;
+
+    let Ok(ver) = Command::new("git").arg("--version").output() else {
+        return;
+    };
+    if !ver.status.success() {
+        return;
+    }
+
+    let dir = TestDir::new("git_real_split");
+    let repo = dir.path();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo)
+        .status()
+        .expect("git init")
+        .success());
+    let run_git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.test")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.test")
+            .output()
+            .expect("run git")
+    };
+    std::fs::write(repo.join("a.txt"), "1\n").expect("write a");
+    assert!(run_git(&["add", "."]).status.success());
+    assert!(run_git(&["commit", "-q", "-m", "c1"]).status.success());
+    assert!(
+        run_git(&["commit-graph", "write", "--reachable", "--split=no-merge"])
+            .status
+            .success()
+    );
+
+    std::fs::write(repo.join("a.txt"), "2\n").expect("write a2");
+    assert!(run_git(&["add", "."]).status.success());
+    assert!(run_git(&["commit", "-q", "-m", "c2"]).status.success());
+    assert!(
+        run_git(&["commit-graph", "write", "--reachable", "--split=no-merge"])
+            .status
+            .success()
+    );
+
+    let head_hex = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD"]).stdout)
+        .trim()
+        .to_string();
+    let parent_hex = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD~1"]).stdout)
+        .trim()
+        .to_string();
+    let head_oid = Oid::from_hex(&head_hex).expect("head oid");
+    let parent_oid = Oid::from_hex(&parent_hex).expect("parent oid");
+
+    let chain = CommitGraphChain::open(&repo.join(".git/objects/info"), true)
+        .expect("open git split chain");
+    assert!(chain.num_commits() >= 2);
+    let head_pos = chain.find_position(&head_oid).expect("head in split chain");
+    let head_meta = chain.get_meta(head_pos).expect("head meta");
+    assert_eq!(head_meta.parents.as_slice(), &[parent_oid]);
 }

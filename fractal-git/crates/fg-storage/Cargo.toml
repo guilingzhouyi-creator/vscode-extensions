@@ -5,6 +5,12 @@ edition = "2021"
 description = "Storage engines (Loose ODB, CAS Block Backend, Crash-Safe WAL Journal, Materialization) for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
+
+[features]
+default = ["archive"]
+archive = []
+bench = []
 
 [dependencies]
 fg-core = { path = "../fg-core" }
@@ -14,12 +20,15 @@ fg-algorithms = { path = "../fg-algorithms" }
 fg-pools = { path = "../fg-pools" }
 fg-native = { path = "../fg-native" }
 flate2 = { version = "1.0", default-features = false, features = ["zlib-rs"] }
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sha1 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tempfile = "3.8"
 roaring = "0.10"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[dev-dependencies]
+tempfile = "3.8"
 
 # FICLONE block cloning is a Linux-only kernel interface. Declaring libc inside the target gate
 # keeps the dependency out of the Windows build graph while giving the Linux branch a crate it can
@@ -27,3 +36,11 @@ roaring = "0.10"
 # call sites would otherwise fail to resolve only on the platform that uses them.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[[test]]
+name = "synth_repo_unit"
+path = "tests/synth_repo_unit.rs"
+required-features = ["bench"]
+
+[lints]
+workspace = true

@@ -16,7 +16,7 @@ use fg_topology::audit_tree::AuditTreeMaterializer;
 use fg_topology::refs::FractalRef;
 use fractal_git::constants::refs::REF_AUDIT_PREFIX;
 use fractal_git::server::IpcMessage;
-use fractal_git::LooseOdb;
+use fractal_git::OdbRouter;
 
 const TELEMETRY_REF_PREFIX: &str = "refs/fractal/telemetry/";
 
@@ -54,7 +54,7 @@ pub fn query_latest_audit_report(
     git_dir: &Path,
     source_ref: Option<&str>,
 ) -> FractalResult<IpcMessage> {
-    let odb = LooseOdb::new(git_dir);
+    let odb = OdbRouter::open_for_repo(git_dir)?;
     let audit_ref = resolve_audit_target_ref(source_ref);
     let ref_name = audit_ref.to_git_ref();
     let commit_oid = audit_ref.read_oid(git_dir)?;
@@ -82,7 +82,7 @@ pub fn query_latest_audit_report(
 }
 
 fn read_utf8_artifact(
-    odb: &LooseOdb,
+    odb: &OdbRouter,
     git_dir: &Path,
     audit_ref: &FractalRef,
     rel_path: &str,
@@ -96,12 +96,12 @@ pub(crate) fn resolve_or_ephemeral_secret(git_dir: &Path) -> FractalResult<Autho
     if let Ok(secret) = resolve_authority_secret(git_dir) {
         return Ok(secret);
     }
-    let seed = format!(
-        "taxis-ephemeral-daemon:{}:{}",
-        git_dir.display(),
-        std::process::id()
-    );
-    let key_bytes = fg_core::crypto::sm3_hash(seed.as_bytes());
+    let mut key_bytes = [0u8; 32];
+    fg_native::fill_random_bytes(&mut key_bytes).map_err(|err| {
+        fg_core::error::FractalError::Io(std::io::Error::other(format!(
+            "CSPRNG ephemeral secret generation failed: {err}"
+        )))
+    })?;
     AuthoritySecret::from_bytes(&key_bytes)
 }
 
@@ -114,8 +114,8 @@ pub fn parse_archetype_flag(args: &[String]) -> ProjectArchetype {
         .map(|pair| pair[1].as_str())
         .or_else(|| args.iter().find_map(|arg| arg.strip_prefix("--archetype=")));
     match raw {
-        Some("systems" | "systems-runtime" | "fractal-git") => ProjectArchetype::SystemsRuntime,
-        Some("game" | "webgames") => ProjectArchetype::Game,
+        Some("systems" | "systems-runtime") => ProjectArchetype::SystemsRuntime,
+        Some("game" | "simulation" | "engine") => ProjectArchetype::Game,
         Some("library" | "lib") => ProjectArchetype::Library,
         Some("stdlib") => ProjectArchetype::Stdlib,
         Some("web") => ProjectArchetype::Web,

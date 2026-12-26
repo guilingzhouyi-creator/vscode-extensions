@@ -148,7 +148,7 @@ async function prepareSemanticFileInput(
         return {
             fileContent,
             semanticCapabilities,
-            semanticVersion: published ? graph.getFileVersion(filePath) : undefined,
+            semanticVersion: published ? token : undefined,
         };
     } finally {
         if (token !== undefined) graph.cancelFileUpdate(filePath, token);
@@ -487,15 +487,7 @@ export class PraxisReviewClient implements IPraxisReviewClient {
             isolatedGraph?: boolean;
         };
 
-        if (opts.resetGraph) {
-            this.clearSemanticGraph();
-        }
-
-        const graph = opts.isolatedGraph ? new SemanticGraph() : (options.graph ?? this.graph);
-        if (graph === this.graph) {
-            this.graphRequest = Symbol('file-review');
-            this.graphGeneration = undefined;
-        }
+        const { graph, fileReviewRequest } = this.beginFileReview(opts);
         // Reservations are taken before awaiting input so request order, not read latency,
         // decides which extraction may publish into the shared graph.
         try {
@@ -506,33 +498,16 @@ export class PraxisReviewClient implements IPraxisReviewClient {
                 });
 
             const effectiveCardContext = options.cardContext ?? this.defaultCardContext;
-            const useMoE = options.useSparseMoE ?? this.enableMoE;
-
-            let sliceAudit: PraxisSliceAuditVerdict | undefined;
-            let sparsePlan: SparseRoutingPlan | undefined;
-            const issues: Issue[] = [];
-
-            if (useMoE && fileContent.length > 0) {
-                const moe = await this.auditMoESlice(filePath, fileContent);
-                sliceAudit = moe.sliceAudit;
-                sparsePlan = moe.sparsePlan;
-                issues.push(...moe.issues);
-            }
-
-            const l1Issues = defaultPyramidEvaluator.evaluateAllLayer1(graph, {
-                currentFilePath: filePath,
-            });
-            issues.push(...l1Issues);
-
-            const contentIssues = this.collectContentAuditIssues(
+            const { issues, sliceAudit, sparsePlan } = await this.auditFileContent({
                 filePath,
                 fileContent,
                 graph,
-                sparsePlan,
-            );
-            issues.push(...contentIssues);
+                useMoE: options.useSparseMoE ?? this.enableMoE,
+            });
 
-            const superseded = wasSemanticFileSuperseded(graph, filePath, semanticVersion);
+            const superseded =
+                (fileReviewRequest !== undefined && graph !== this.graph) ||
+                wasSemanticFileSuperseded(graph, filePath, semanticVersion);
             const status = superseded ? 'blocked' : this.resolveFileStatus(issues);
             const verdict: PraxisFileReviewVerdict = {
                 semanticCapabilities,
@@ -549,8 +524,74 @@ export class PraxisReviewClient implements IPraxisReviewClient {
             this.attachPresentationBundle(verdict, issues, filePath, effectiveCardContext, options);
             return verdict;
         } finally {
-            this.cleanupReviewGraph(opts, graph, options.graph);
+            if (fileReviewRequest === undefined || this.graphRequest === fileReviewRequest) {
+                this.cleanupReviewGraph(opts, graph, options.graph);
+            }
         }
+    }
+
+    /**
+     * Select the file review graph and reserve ownership of client graph cleanup.
+     * @param options - Graph selection and reset options.
+     * @param options.graph - Caller-owned graph when provided.
+     * @param options.resetGraph - Whether to reset the client graph before selection.
+     * @param options.isolatedGraph - Whether to create a request-local graph.
+     * @returns The selected graph and the client graph request token, when applicable.
+     */
+    private beginFileReview(
+        options: Pick<PraxisFileReviewOptions, 'graph'> & {
+            resetGraph?: boolean;
+            isolatedGraph?: boolean;
+        },
+    ): { graph: SemanticGraph; fileReviewRequest?: symbol } {
+        if (options.resetGraph) this.clearSemanticGraph();
+        const graph = options.isolatedGraph ? new SemanticGraph() : (options.graph ?? this.graph);
+        if (graph !== this.graph) return { graph };
+
+        const fileReviewRequest = Symbol('file-review');
+        this.graphRequest = fileReviewRequest;
+        this.graphGeneration = undefined;
+        return { graph, fileReviewRequest };
+    }
+
+    /**
+     * Run the optional slice audit before collecting graph and content findings.
+     * @param input - Inputs for this review.
+     * @param input.filePath - Source path used for diagnostics.
+     * @param input.fileContent - Resolved source text.
+     * @param input.graph - Active semantic graph.
+     * @param input.useMoE - Whether to run the slice router.
+     * @returns Findings and the slice and routing results used in the verdict.
+     */
+    private async auditFileContent(input: {
+        filePath: string;
+        fileContent: string;
+        graph: SemanticGraph;
+        useMoE: boolean;
+    }): Promise<{
+        issues: Issue[];
+        sliceAudit?: PraxisSliceAuditVerdict;
+        sparsePlan?: SparseRoutingPlan;
+    }> {
+        const { filePath, fileContent, graph, useMoE } = input;
+        const moe =
+            useMoE && fileContent.length > 0
+                ? await this.auditMoESlice(filePath, fileContent)
+                : undefined;
+        const layerIssues = defaultPyramidEvaluator.evaluateAllLayer1(graph, {
+            currentFilePath: filePath,
+        });
+        const contentIssues = this.collectContentAuditIssues(
+            filePath,
+            fileContent,
+            graph,
+            moe?.sparsePlan,
+        );
+        return {
+            issues: [...(moe?.issues ?? []), ...layerIssues, ...contentIssues],
+            sliceAudit: moe?.sliceAudit,
+            sparsePlan: moe?.sparsePlan,
+        };
     }
 
     private attachPresentationBundle(

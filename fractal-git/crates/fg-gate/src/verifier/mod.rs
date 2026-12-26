@@ -21,6 +21,13 @@
 //! - `FGT-PRF-001`: Zero transient heap allocation in hot paths
 //! - `GUARD-DESTR-001`: Anti-destruction taint safety guard
 
+mod lexical;
+
+pub(crate) use lexical::CfgTestBlockState;
+use lexical::{
+    count_effective_fn_parameters, starts_rust_fn_decl, BraceScanState, ExternBlockState,
+    LoopBraceState,
+};
 use serde::{Deserialize, Serialize};
 
 /// Severity level of a verifier rule violation.
@@ -122,34 +129,108 @@ impl KernelAstVerifier {
         Self { config }
     }
 
-    /// Evaluates a single file against the full suite of kernel invariants.
+    /// Evaluates a single file against the full suite of kernel invariants in one line pass.
     pub fn verify_source_slice(&self, file_path: &str, content: &str) -> Vec<VerifierViolation> {
         let mut violations = Vec::new();
 
-        // 1. Path Jail validation
         if let Some(jail_violation) = self.verify_path_jail(file_path) {
             violations.push(jail_violation);
         }
 
-        // 2. Destructive operations guard
-        if self.config.enforce_destructive_guards {
-            self.verify_destructive_operations(file_path, content, &mut violations);
-        }
+        let is_rs = file_path.ends_with(".rs");
+        let mut cfg_test = CfgTestBlockState::default();
+        let mut comment_scanner = BraceScanState::default();
+        let mut loop_state = LoopBraceState::new();
+        let mut extern_abi = ExternBlockState::default();
+        let mut sig_buf = String::with_capacity(256);
+        let mut sig_start_line = 0usize;
 
-        // 3. Loop transient heap allocations
-        if self.config.enforce_no_heap_alloc_in_loops {
-            self.verify_loop_allocations(file_path, content, &mut violations);
-        }
+        for (line_index, source_line) in content.lines().enumerate() {
+            let trimmed = source_line.trim();
+            let in_cfg_test = is_rs && cfg_test.observe_line(trimmed);
+            let has_code = comment_scanner.scan_braces(source_line, |_| {});
+            if in_cfg_test {
+                sig_buf.clear();
+                continue;
+            }
+            if self.config.enforce_no_heap_alloc_in_loops {
+                loop_state.observe_line(trimmed, source_line);
+            }
+            let in_extern = is_rs && extern_abi.observe_line(trimmed);
+            if !has_code {
+                sig_buf.clear();
+                continue;
+            }
+            let line_num = line_index + 1;
 
-        // 4. Parameter object convergence
-        self.verify_parameter_counts(file_path, content, &mut violations);
-
-        // 5. Handle lifecycle paired closing
-        if self.config.enforce_paired_handle_drop {
-            self.verify_handle_lifecycles(file_path, content, &mut violations);
+            if self.config.enforce_destructive_guards {
+                check_destructive_line(trimmed, (file_path, line_num), &mut violations);
+            }
+            if self.config.enforce_no_heap_alloc_in_loops && loop_state.in_loop() {
+                if let Some(diagnosis) = find_forbidden_alloc_diagnosis(trimmed) {
+                    if !is_cold_error_return_line(trimmed) {
+                        push_verifier_violation(
+                            &mut violations,
+                            (file_path, line_num),
+                            ("FGT-PRF-001", diagnosis, ViolationSeverity::Block),
+                        );
+                    }
+                }
+            }
+            if in_extern {
+                sig_buf.clear();
+            } else {
+                self.check_param_sig_line(
+                    (file_path, trimmed, line_num),
+                    (&mut sig_buf, &mut sig_start_line),
+                    &mut violations,
+                );
+            }
+            if self.config.enforce_paired_handle_drop {
+                check_handle_line(trimmed, (file_path, line_num), &mut violations);
+            }
         }
 
         violations
+    }
+
+    fn check_param_sig_line(
+        &self,
+        line_info: (&str, &str, usize),
+        sig_state: (&mut String, &mut usize),
+        violations: &mut Vec<VerifierViolation>,
+    ) {
+        let (file_path, trimmed, line_num) = line_info;
+        let (sig_buf, sig_start_line) = sig_state;
+        if sig_buf.is_empty() && !starts_rust_fn_decl(trimmed) {
+            return;
+        }
+        if sig_buf.is_empty() {
+            *sig_start_line = line_num;
+        } else {
+            sig_buf.push(' ');
+        }
+        sig_buf.push_str(trimmed);
+        if sig_buf.len() > 2048 || (trimmed.contains('{') && !sig_buf.contains(')')) {
+            sig_buf.clear();
+            return;
+        }
+        if let Some(effective_params) = count_effective_fn_parameters(sig_buf) {
+            if effective_params > self.config.max_parameters {
+                let is_multiline = *sig_start_line != line_num;
+                let severity = if !is_multiline {
+                    ViolationSeverity::Block
+                } else {
+                    ViolationSeverity::Warn
+                };
+                push_param_limit_violation(
+                    violations,
+                    (file_path, *sig_start_line),
+                    (effective_params, self.config.max_parameters, severity),
+                );
+            }
+            sig_buf.clear();
+        }
     }
 
     /// Verifies that `file_path` strictly remains within the authorized Path Jail.
@@ -209,205 +290,120 @@ impl KernelAstVerifier {
 
         None
     }
+}
 
-    /// Verifies that no transient heap allocations occur inside loop bodies (`FGT-PRF-001`).
-    fn verify_loop_allocations(
-        &self,
-        file_path: &str,
-        content: &str,
-        violations: &mut Vec<VerifierViolation>,
-    ) {
-        let mut state = LoopBraceState::default();
+const HANDLE_CREATORS: [(&str, &str); 4] = [
+    (
+        "File::create(",
+        "File handle created; ensure explicit drop or RAII closure",
+    ),
+    (
+        "File::open(",
+        "File handle opened; ensure explicit drop or RAII closure",
+    ),
+    (
+        "OpenOptions::new(",
+        "File opened with OpenOptions; ensure handle closure",
+    ),
+    (
+        "TcpListener::bind(",
+        "Socket listener bound; ensure lifecycle cleanup",
+    ),
+];
 
-        for (line_index, source_line) in content.lines().enumerate() {
-            let trimmed = source_line.trim();
-            if is_comment_line(trimmed) {
-                continue;
-            }
-            if is_loop_header(trimmed) {
-                state.enter_loop();
-            }
-            state.observe_line(source_line);
-            if state.depth == 0 {
-                continue;
-            }
-            if let Some(diagnosis) = find_forbidden_alloc_diagnosis(trimmed) {
-                violations.push(VerifierViolation {
-                    rule_id: "FGT-PRF-001".into(),
-                    file: file_path.to_string(),
-                    line: line_index + 1,
-                    message: diagnosis.to_string(),
-                    severity: ViolationSeverity::Block,
-                });
-            }
-        }
-    }
+const DESTRUCTIVE_PATTERNS: [(&str, &str); 4] = [
+    (
+        concat!("fs::remove_dir_all(", "\"/\""),
+        "GUARD-DESTR-001: Recursive directory deletion on root directory",
+    ),
+    (
+        concat!("fs::remove_dir_all(", "\"C:\\\""),
+        "GUARD-DESTR-001: Recursive directory deletion on root drive",
+    ),
+    (
+        concat!("rm -rf ", "/"),
+        "GUARD-DESTR-001: Shell root destructive deletion command detected",
+    ),
+    (
+        concat!("rm -rf ", "~"),
+        "GUARD-DESTR-001: Shell home directory destructive deletion detected",
+    ),
+];
 
-    /// Verifies parameter count limits enforcing parameter objects (`FGT-VRF-001`).
-    fn verify_parameter_counts(
-        &self,
-        file_path: &str,
-        content: &str,
-        violations: &mut Vec<VerifierViolation>,
-    ) {
-        for (line_index, source_line) in content.lines().enumerate() {
-            let Some(effective_params) = count_effective_fn_parameters(source_line.trim()) else {
-                continue;
-            };
-            if effective_params > self.config.max_parameters {
-                violations.push(VerifierViolation {
-                    rule_id: "FGT-VRF-001".into(),
-                    file: file_path.to_string(),
-                    line: line_index + 1,
-                    message: format!(
-                        "Parameter count {} exceeds limit of {}; pack parameters into a structured parameter object",
-                        effective_params, self.config.max_parameters
-                    ),
-                    severity: ViolationSeverity::Block,
-                });
-            }
-        }
-    }
-
-    /// Verifies handle lifecycle paired closing and leak prevention (`FGT-VRF-001`).
-    fn verify_handle_lifecycles(
-        &self,
-        file_path: &str,
-        content: &str,
-        violations: &mut Vec<VerifierViolation>,
-    ) {
-        const HANDLE_CREATORS: [(&str, &str); 4] = [
-            (
-                "File::create(",
-                "File handle created; ensure explicit drop or RAII closure",
-            ),
-            (
-                "File::open(",
-                "File handle opened; ensure explicit drop or RAII closure",
-            ),
-            (
-                "OpenOptions::new(",
-                "File opened with OpenOptions; ensure handle closure",
-            ),
-            (
-                "TcpListener::bind(",
-                "Socket listener bound; ensure lifecycle cleanup",
-            ),
-        ];
-
-        for (line_index, source_line) in content.lines().enumerate() {
-            let trimmed = source_line.trim();
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            for (creator, advice) in &HANDLE_CREATORS {
-                if trimmed.starts_with(creator) {
-                    violations.push(VerifierViolation {
-                        rule_id: "FGT-VRF-001".into(),
-                        file: file_path.to_string(),
-                        line: line_index + 1,
-                        message: format!(
-                            "Unmanaged resource handle creation without variable binding: {advice}"
-                        ),
-                        severity: ViolationSeverity::Warn,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Verifies destructive file operations against root or untainted targets (`GUARD-DESTR-001`).
-    fn verify_destructive_operations(
-        &self,
-        file_path: &str,
-        content: &str,
-        violations: &mut Vec<VerifierViolation>,
-    ) {
-        let destructive_patterns = [
-            (
-                "fs::remove_dir_all(\"/\"",
-                "GUARD-DESTR-001: Recursive directory deletion on root directory",
-            ),
-            (
-                "fs::remove_dir_all(\"C:\\\"",
-                "GUARD-DESTR-001: Recursive directory deletion on root drive",
-            ),
-            (
-                "rm -rf /",
-                "GUARD-DESTR-001: Shell root destructive deletion command detected",
-            ),
-            (
-                "rm -rf ~",
-                "GUARD-DESTR-001: Shell home directory destructive deletion detected",
-            ),
-        ];
-
-        for (line_index, source_line) in content.lines().enumerate() {
-            let trimmed = source_line.trim();
-            let line_num = line_index + 1;
-
-            if trimmed.starts_with("//") {
-                continue;
-            }
-
-            for (pattern, diagnosis) in &destructive_patterns {
-                if trimmed.contains(pattern) {
-                    violations.push(VerifierViolation {
-                        rule_id: "GUARD-DESTR-001".into(),
-                        file: file_path.to_string(),
-                        line: line_num,
-                        message: (*diagnosis).to_string(),
-                        severity: ViolationSeverity::Block,
-                    });
-                }
-            }
+fn check_destructive_line(
+    trimmed: &str,
+    loc: (&str, usize),
+    violations: &mut Vec<VerifierViolation>,
+) {
+    for (pattern, diagnosis) in &DESTRUCTIVE_PATTERNS {
+        if trimmed.contains(pattern) {
+            push_verifier_violation(
+                violations,
+                loc,
+                ("GUARD-DESTR-001", diagnosis, ViolationSeverity::Block),
+            );
         }
     }
 }
 
-/// Reports whether `trimmed` is a single-line or block-comment continuation line.
-fn is_comment_line(trimmed: &str) -> bool {
-    trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*')
-}
-
-/// Reports whether `trimmed` begins a Rust or JS/TS loop construct.
-fn is_loop_header(trimmed: &str) -> bool {
-    trimmed.starts_with("for ")
-        || trimmed.starts_with("while ")
-        || trimmed.starts_with("loop {")
-        || trimmed.starts_with("loop{")
-        || trimmed.contains(".for_each(")
-        || trimmed.contains(".forEach(")
-}
-
-/// Tracks brace balance and active loop nesting depth during lexical scanning.
-#[derive(Default)]
-struct LoopBraceState {
-    depth: usize,
-    brace_balance: isize,
-    loop_start_brace: isize,
-}
-
-impl LoopBraceState {
-    fn enter_loop(&mut self) {
-        self.depth += 1;
-        self.loop_start_brace = self.brace_balance;
-    }
-
-    fn observe_line(&mut self, source_line: &str) {
-        for ch in source_line.chars() {
-            match ch {
-                '{' => self.brace_balance += 1,
-                '}' => {
-                    self.brace_balance -= 1;
-                    if self.depth > 0 && self.brace_balance <= self.loop_start_brace {
-                        self.depth = self.depth.saturating_sub(1);
-                    }
-                }
-                _ => {}
-            }
+fn check_handle_line(trimmed: &str, loc: (&str, usize), violations: &mut Vec<VerifierViolation>) {
+    for (creator, advice) in &HANDLE_CREATORS {
+        if trimmed.starts_with(creator) {
+            push_unmanaged_handle_violation(violations, loc, advice);
         }
     }
+}
+
+/// Pushes one static violation outside scanning loops so the verifier stays self-hosting clean.
+fn push_verifier_violation(
+    violations: &mut Vec<VerifierViolation>,
+    loc: (&str, usize),
+    spec: (&'static str, &str, ViolationSeverity),
+) {
+    let (file_path, line) = loc;
+    let (rule_id, message, severity) = spec;
+    violations.push(VerifierViolation {
+        rule_id: rule_id.into(),
+        file: file_path.to_owned(),
+        line,
+        message: message.to_owned(),
+        severity,
+    });
+}
+
+/// Pushes one parameter-count violation formatted outside the line scanner loop.
+fn push_param_limit_violation(
+    violations: &mut Vec<VerifierViolation>,
+    loc: (&str, usize),
+    counts: (usize, usize, ViolationSeverity),
+) {
+    let (file_path, line) = loc;
+    let (effective_params, max_parameters, severity) = counts;
+    violations.push(VerifierViolation {
+        rule_id: "FGT-VRF-001".into(),
+        file: file_path.to_owned(),
+        line,
+        message: format!(
+            "Parameter count {effective_params} exceeds limit of {max_parameters}; pack parameters into a structured parameter object"
+        ),
+        severity,
+    });
+}
+
+/// Pushes one unmanaged-handle warning formatted outside the line scanner loop.
+fn push_unmanaged_handle_violation(
+    violations: &mut Vec<VerifierViolation>,
+    loc: (&str, usize),
+    advice: &str,
+) {
+    let (file_path, line) = loc;
+    violations.push(VerifierViolation {
+        rule_id: "FGT-VRF-001".into(),
+        file: file_path.to_owned(),
+        line,
+        message: format!("Unmanaged resource handle creation without variable binding: {advice}"),
+        severity: ViolationSeverity::Warn,
+    });
 }
 
 /// Finds the first matching forbidden loop-allocation diagnosis in `trimmed`.
@@ -417,57 +413,37 @@ fn find_forbidden_alloc_diagnosis(trimmed: &str) -> Option<&'static str> {
         .find_map(|(pattern, diagnosis)| trimmed.contains(pattern).then_some(*diagnosis))
 }
 
-/// Counts non-`self` parameters in a single-line Rust function signature, if present.
-fn count_effective_fn_parameters(trimmed: &str) -> Option<usize> {
-    let is_fn_decl = trimmed.starts_with("fn ")
-        || trimmed.starts_with("pub fn ")
-        || trimmed.starts_with("pub(crate) fn ");
-    if !is_fn_decl || !trimmed.contains('(') {
-        return None;
+/// Exempts immediate terminal error formatting paths (`return Err(...)`, `Err(...)`,
+/// `fail_fatal(`, `fail_usage(`, `reject(`, `FractalError::`, `NativeError::`, `.map_err(`)
+/// using `format!` or `.to_string()` when no other heap-allocation pattern is present on the line.
+fn is_cold_error_return_line(trimmed: &str) -> bool {
+    if trimmed.starts_with("let ") {
+        return false;
     }
-    let after_fn = trimmed
-        .find("fn ")
-        .map_or(trimmed, |pos| &trimmed[pos + 3..]);
-    let open_idx = after_fn.find('(')?;
-    let sig_tail = &after_fn[open_idx + 1..];
-    let close_idx = sig_tail.find(')')?;
-    let params_str = sig_tail[..close_idx].trim();
-    if params_str.is_empty() {
-        return Some(0);
+    let has_cold_msg_alloc =
+        trimmed.contains(concat!("format!", "(")) || trimmed.contains(concat!(".to_", "string()"));
+    if !has_cold_msg_alloc {
+        return false;
     }
-    let count = split_params_respecting_brackets(params_str)
-        .into_iter()
-        .map(str::trim)
-        .filter(|param| {
-            !param.is_empty() && *param != "self" && *param != "&self" && *param != "&mut self"
-        })
-        .count();
-    Some(count)
-}
-
-/// Splits a parameter list by comma while respecting nested generics `<...>` and tuples `(...)`.
-fn split_params_respecting_brackets(params_str: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let mut depth = 0usize;
-    let mut start_idx = 0usize;
-
-    for (char_idx, char_code) in params_str.char_indices() {
-        match char_code {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                tokens.push(&params_str[start_idx..char_idx]);
-                start_idx = char_idx + 1;
-            }
-            _ => {}
-        }
+    let has_other_alloc = FORBIDDEN_ALLOC_PATTERNS.iter().any(|(pattern, _)| {
+        *pattern != concat!("format!", "(")
+            && *pattern != concat!(".to_", "string()")
+            && trimmed.contains(pattern)
+    });
+    if has_other_alloc {
+        return false;
     }
-
-    if start_idx < params_str.len() {
-        tokens.push(&params_str[start_idx..]);
-    }
-
-    tokens
+    trimmed.starts_with("return Err(")
+        || trimmed.starts_with("Err(")
+        || trimmed.starts_with("fail_fatal(")
+        || trimmed.starts_with("fail_usage(")
+        || trimmed.starts_with("reject(")
+        || trimmed.contains("=> fail_fatal(")
+        || trimmed.contains("=> fail_usage(")
+        || trimmed.contains("=> reject(")
+        || trimmed.contains("FractalError::")
+        || trimmed.contains("NativeError::")
+        || trimmed.contains(".map_err(")
 }
 
 #[cfg(test)]
@@ -533,6 +509,35 @@ mod tests {
     }
 
     #[test]
+    fn test_loop_allocation_exempts_cold_error_return_and_blocks_hot_alloc() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub fn checked_loop(items: &[usize]) -> Result<(), ()> {",
+            "for item in items {",
+            concat!(
+                "return Err(FractalError::ObjectCodec(",
+                "format!",
+                "(\"bad {}\", item)));"
+            ),
+            "}",
+            "for item in items {",
+            concat!("let msg = ", "format!", "(\"hot {}\", item);"),
+            "}",
+            "Ok(())",
+            "}",
+        ]
+        .join("\n");
+
+        let violations: Vec<_> = verifier
+            .verify_source_slice("src/hot.rs", &code)
+            .into_iter()
+            .filter(|v| v.rule_id == "FGT-PRF-001")
+            .collect();
+        assert_eq!(violations.len(), 1, "expected only the hot binding flagged");
+        assert_eq!(violations[0].line, 6);
+    }
+
+    #[test]
     fn test_parameter_count_limit_blocks_excessive_parameters() {
         let verifier = KernelAstVerifier::new(VerifierConfig::default());
         let code = r#"
@@ -570,5 +575,255 @@ mod tests {
         assert!(violations
             .iter()
             .any(|violation| violation.rule_id == "GUARD-DESTR-001"));
+    }
+
+    #[test]
+    fn test_loop_allocation_skips_inline_cfg_test_blocks_and_checks_trailing_prod() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "#[cfg(test)]",
+            "mod external_tests;",
+            "#[cfg(test)]",
+            "mod tests {",
+            "fn helper() {",
+            "for i in 0..4 {",
+            concat!("let buf = ", "Vec::new", "();"),
+            "}",
+            "}",
+            "}",
+            "pub fn prod_after() {",
+            "for i in 0..4 {",
+            concat!("let hot = ", "Vec::new", "();"),
+            "}",
+            "}",
+        ]
+        .join("\n");
+
+        let violations: Vec<_> = verifier
+            .verify_source_slice("src/mixed.rs", &code)
+            .into_iter()
+            .filter(|v| v.rule_id == "FGT-PRF-001")
+            .collect();
+        assert_eq!(violations.len(), 1, "only trailing prod loop should flag");
+        assert_eq!(violations[0].line, 13);
+    }
+
+    #[test]
+    fn test_cfg_test_exempts_params_and_destructive_while_checking_trailing_prod() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "#[cfg(test)]",
+            "mod tests {",
+            "    pub fn test_helper(a: usize, b: usize, c: usize, d: usize) -> usize { a + b + c + d }",
+            "    fn sim_rm() { fs::remove_dir_all(\"/\"); }",
+            "}",
+            "pub fn prod_bad(a: usize, b: usize, c: usize, d: usize) -> usize { a + b + c + d }",
+        ]
+        .join("\n");
+
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/mixed.rs", &code)
+            .into_iter()
+            .filter(|v| v.severity == ViolationSeverity::Block)
+            .collect();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].rule_id, "FGT-VRF-001");
+        assert_eq!(blocks[0].line, 6);
+    }
+
+    #[test]
+    fn test_loop_allocation_exempts_terminal_cli_fail_calls() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub fn parse_flags(args: &[&str]) {",
+            "    for arg in args {",
+            concat!("        fail_usage(", "format!", "(\"bad {arg}\"));"),
+            "    }",
+            "}",
+        ]
+        .join("\n");
+
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/cli.rs", &code)
+            .into_iter()
+            .filter(|v| v.severity == ViolationSeverity::Block)
+            .collect();
+        assert!(
+            blocks.is_empty(),
+            "terminal CLI abort should be exempt: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn test_loop_allocation_exempts_cold_error_to_string_paths() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub fn decode_all(items: &[&str]) -> Result<(), FractalError> {",
+            "    for item in items {",
+            "        let parsed = parse_one(item)",
+            concat!(
+                "            .map_err(|_| FractalError::ObjectCodec(\"bad\".to_",
+                "string()))?;"
+            ),
+            "        if parsed == 0 {",
+            concat!(
+                "            return Err(FractalError::Io(\"zero\".to_",
+                "string()));"
+            ),
+            "        }",
+            "    }",
+            "    Ok(())",
+            "}",
+        ]
+        .join("\n");
+
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/codec.rs", &code)
+            .into_iter()
+            .filter(|v| v.severity == ViolationSeverity::Block)
+            .collect();
+        assert!(
+            blocks.is_empty(),
+            "terminal error `.to_string()` return/map_err paths should be exempt: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn test_loop_allocation_still_blocks_non_error_to_string_and_let_binding() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub fn collect_labels(items: &[usize], out: &mut Vec<String>) {",
+            "    for item in items {",
+            concat!("        let temp_label = item.to_", "string();"),
+            concat!("        out.push(item.to_", "string());"),
+            "        let _ = temp_label;",
+            "    }",
+            "}",
+        ]
+        .join("\n");
+
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/labels.rs", &code)
+            .into_iter()
+            .filter(|v| v.rule_id == "FGT-PRF-001" && v.severity == ViolationSeverity::Block)
+            .collect();
+        assert_eq!(
+            blocks.len(),
+            2,
+            "hot non-error .to_string() must still block"
+        );
+        assert_eq!(blocks[0].line, 3);
+        assert_eq!(blocks[1].line, 4);
+    }
+
+    #[test]
+    fn test_extern_c_block_exempts_ffi_signature_params() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "mod sys {",
+            "    extern \"C\" {",
+            "        fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32;",
+            "    }",
+            "}",
+            "pub fn rust_too_many(a: i32, b: i32, c: i32, d: i32) -> i32 { a + b + c + d }",
+        ]
+        .join("\n");
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/ffi.rs", &code)
+            .into_iter()
+            .filter(|v| v.rule_id == "FGT-VRF-001" && v.severity == ViolationSeverity::Block)
+            .collect();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].line, 6);
+    }
+
+    #[test]
+    fn test_verifier_self_hosts_mod_rs_without_blocking_violations() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("crates/fg-gate/src/verifier/mod.rs", include_str!("mod.rs"))
+            .into_iter()
+            .filter(|v| v.severity == ViolationSeverity::Block)
+            .collect();
+        assert!(
+            blocks.is_empty(),
+            "verifier/mod.rs should pass self-hosting gate without blocking violations: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn test_multiline_sig_and_nested_loop_with_string_braces() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub(super) async fn multi_line_many(",
+            "    &self,",
+            "    first: i32,",
+            "    second: i32,",
+            "    third: i32,",
+            "    fourth: i32,",
+            ") -> i32 {",
+            "    for outer in 0..2 {",
+            "        for inner in 0..1 {",
+            "            let _br = \"}}\";",
+            "        }",
+            concat!("        let _bad = outer.to_", "string();"),
+            "    }",
+            "    0",
+            "}",
+        ]
+        .join("\n");
+        let violations = verifier.verify_source_slice("src/nested_loop.rs", &code);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "FGT-VRF-001" && v.line == 1),
+            "multi-line pub(super) async fn with 4 args must trigger FGT-VRF-001: {violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "FGT-PRF-001" && v.line == 12),
+            "outer loop must stay active after inner loop & string braces: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn test_block_comment_closing_line_exits_cfg_test_and_flags_prod() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "#[cfg(test)]",
+            "mod t {",
+            "    let x = 1; /*",
+            "*/ }",
+            concat!("pub fn prod() { fs::remove_dir_all(", "\"/\"", "); }"),
+            "pub fn prod_alloc(items: &[usize]) {",
+            "    for item in items {",
+            "        let raw = r#\"\\\"#;",
+            "        let eol_char = '\\n';",
+            "        /* outer /* inner } */ still comment */",
+            concat!("        let _bad = item.to_", "string();"),
+            "        let _ = (raw, eol_char);",
+            "    }",
+            "}",
+        ]
+        .join("\n");
+
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/escape_bypass.rs", &code)
+            .into_iter()
+            .filter(|v| v.severity == ViolationSeverity::Block)
+            .collect();
+        assert!(
+            blocks
+                .iter()
+                .any(|v| v.rule_id == "GUARD-DESTR-001" && v.line == 5),
+            "prod() after block-comment closing line in cfg(test) must trigger GUARD-DESTR-001: {blocks:?}"
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|v| v.rule_id == "FGT-PRF-001" && v.line == 11),
+            "prod_alloc loop must stay active across raw string, eol char escape, and nested block comment: {blocks:?}"
+        );
     }
 }

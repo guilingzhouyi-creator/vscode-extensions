@@ -74,6 +74,16 @@ pub fn init_strict_repo_with_main_seed(repo: &Path) {
         "taxis init --dev --strict --lock-policy failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
+    let pin = run_taxis_with_auth(
+        repo,
+        &["config", "core.authoritysecret", TEST_AUTHORITY_HEX],
+        None,
+    );
+    assert!(
+        pin.status.success(),
+        "pin core.authoritysecret failed: {}",
+        String::from_utf8_lossy(&pin.stderr)
+    );
     fs::write(repo.join("README.md"), "kernel strict baseline\n").expect("write README.md");
     assert!(run_taxis(repo, &["add", "README.md"]).status.success());
     let msg = compliant_kernel_msg("feat(core): seed strict kernel baseline", "README.md");
@@ -85,7 +95,11 @@ pub fn init_strict_repo_with_main_seed(repo: &Path) {
         String::from_utf8_lossy(&commit.stderr)
     );
     let sha = run_taxis_ok(repo, &["rev-parse", "refs/fractal/cell/governance/main"]);
-    let upd = run_taxis(repo, &["update-ref", "refs/heads/main", &sha]);
+    let upd = run_taxis_with_auth(
+        repo,
+        &["update-ref", "refs/heads/main", &sha],
+        Some(TEST_AUTHORITY_HEX),
+    );
     assert!(
         upd.status.success(),
         "seed main ref failed: {}",

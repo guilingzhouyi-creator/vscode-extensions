@@ -3,7 +3,8 @@
  * File Path: src/core/math/information-entropy.ts
  * Architecture Role: Foundation information-theoretic metrics including Shannon entropy
  *   and Simpson diversity index for token analysis, compression estimation, and anti-gaming.
- * Dependencies & Triggers: Zero external dependencies; consumes standard IEEE 754 math.
+ * Dependencies & Triggers: Delegates ASCII inputs >= 24 chars to nativeCore.computeShannonEntropy
+ *   with pure-JS fallback for short, non-ASCII/surrogate, or fault conditions.
  * Responsibilities:
  *   1. Calculate Shannon Information Entropy H(X) = -sum(p_i * log2(p_i))
  *      over character/token streams.
@@ -13,17 +14,14 @@
  *   zero side-effects; deterministic float rounded to 2 decimal places.
  */
 
-const PRECISION_ROUNDING = 100;
+import { nativeCore } from '../native';
 
-/**
- * Computes Shannon Information Entropy of text or token sequences in bits:
- * H(X) = - sum_{i=1}^n p(x_i) * log_2(p(x_i))
- *
- * @param text - Input string or character stream.
- * @returns Shannon entropy in bits rounded to two decimal places (0.00 if empty).
- */
-export function calculateShannonEntropy(text: string): number {
-    if (!text || text.length === 0) return 0.0;
+const PRECISION_ROUNDING = 100;
+// N-API stack ASCII path outperforms JS at >= 24 chars while keeping UTF-16 surrogates in JS.
+const SHANNON_NATIVE_MIN_LENGTH = 24;
+const NON_ASCII_CHAR_RE = /[\u0080-\uffff]/;
+
+function computeShannonEntropyReference(text: string): number {
     const freqMap = new Map<string, number>();
     for (let i = 0; i < text.length; i += 1) {
         const char = text[i];
@@ -36,6 +34,29 @@ export function calculateShannonEntropy(text: string): number {
         entropy -= probability * Math.log2(probability);
     }
     return Math.round(entropy * PRECISION_ROUNDING) / PRECISION_ROUNDING;
+}
+
+/**
+ * Computes Shannon Information Entropy of text or token sequences in bits:
+ * H(X) = - sum_{i=1}^n p(x_i) * log_2(p(x_i))
+ *
+ * @param text - Input string or character stream.
+ * @returns Shannon entropy in bits rounded to two decimal places (0.00 if empty).
+ */
+export function calculateShannonEntropy(text: string): number {
+    if (!text || text.length === 0) return 0.0;
+    if (text.length >= SHANNON_NATIVE_MIN_LENGTH && !NON_ASCII_CHAR_RE.test(text)) {
+        try {
+            const nativeValue = nativeCore.computeShannonEntropy(text);
+            if (Number.isFinite(nativeValue)) {
+                return nativeValue;
+            }
+            return computeShannonEntropyReference(text);
+        } catch {
+            return computeShannonEntropyReference(text);
+        }
+    }
+    return computeShannonEntropyReference(text);
 }
 
 /**

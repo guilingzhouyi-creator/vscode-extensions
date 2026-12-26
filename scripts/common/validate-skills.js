@@ -35,11 +35,11 @@ const skillResolver = require('./skill-registry-resolver');
 const skillSync = require('./sync-skill-metadata');
 const skillCatalog = require('./render-skill-catalog');
 
-/** SKILL.md line window documented in skill-governance §二; the hard cap is the outer bound. */
-const SKILL_LINE_WINDOW = Object.freeze({ min: 50, max: 250, hardMax: 300 });
+/** SKILL.md line window documented in skill-governance §二; tightened to keep loaded skill prompts lean. */
+const SKILL_LINE_WINDOW = Object.freeze({ min: 30, max: 160, hardMax: 220 });
 
-/** Description length window documented in skill-governance §二. */
-const DESCRIPTION_WINDOW = Object.freeze({ min: 50, max: 200 });
+/** Description length window documented in skill-governance §二; tightened to cut always-on index bloat. */
+const DESCRIPTION_WINDOW = Object.freeze({ min: 40, max: 135 });
 
 /** Directories every skill must carry; `scripts/` is optional because only three skills ship code. */
 const MANDATORY_SUBDIRS = Object.freeze(['references', 'templates']);
@@ -394,12 +394,9 @@ function validateMarkdownFile(filePath, registeredRules) {
  */
 function validatePluginBundle(repoRoot) {
   const pluginDir = path.join(repoRoot, '.agents/plugins/workspace-governance');
+  const exportDir = path.join(repoRoot, '.agents/plugin-packages/workspace-governance');
   const errors = [];
   if (!fs.existsSync(pluginDir)) {
-    // The bundle is a derived artefact produced by sync-skills.js and is
-    // gitignored, so it legitimately does not exist in a fresh clone. Record a
-    // visible SKIP instead of silently returning so the parity contract cannot
-    // be mistaken for "verified" when it was never evaluated.
     pluginBundleSkipReason =
       'plugin bundle not materialised (derived artefact, gitignored); byte-parity check skipped';
     return errors;
@@ -419,35 +416,25 @@ function validatePluginBundle(repoRoot) {
     }
   }
 
-  const rulesAgentsMd = path.join(pluginDir, 'rules/AGENTS.md');
-  const rootAgentsMd = path.join(repoRoot, 'AGENTS.md');
-  if (!fs.existsSync(rulesAgentsMd)) {
-    errors.push(`${pluginDir}: Missing plugin rules/AGENTS.md mirror`);
-  } else if (fs.existsSync(rootAgentsMd)) {
-    // Existence alone was fail-open: a commit that only touched the root rulebook left the
-    // bundle serving the previous contract while this guard still reported PASS. Comparing the
-    // bytes is what makes the mirror a claim rather than a file listing.
-    if (!fs.readFileSync(rulesAgentsMd).equals(fs.readFileSync(rootAgentsMd))) {
-      errors.push(
-        'MIRROR_DRIFT: plugin rules/AGENTS.md differs from root AGENTS.md ' +
-          '(run `node scripts/common/sync-agents-mirror.js`)',
-      );
-    }
+  // Runtime plugin must NOT carry duplicate rules/AGENTS.md or skills/; both load directly from repo root.
+  if (fs.existsSync(path.join(pluginDir, 'rules/AGENTS.md'))) {
+    errors.push(`${pluginDir}: Duplicate runtime rules/AGENTS.md detected (run 'node scripts/common/sync-skills.js' to prune)`);
+  }
+  if (fs.existsSync(path.join(pluginDir, 'skills'))) {
+    errors.push(`${pluginDir}: Duplicate runtime skills/ detected (run 'node scripts/common/sync-skills.js' to prune)`);
   }
 
-  const pluginSkillsDir = path.join(pluginDir, 'skills');
+  const exportSkillsDir = path.join(exportDir, 'skills');
   const rootSkillsDir = path.join(repoRoot, '.agents/skills');
-  if (fs.existsSync(pluginSkillsDir) && fs.existsSync(rootSkillsDir)) {
+  if (fs.existsSync(exportSkillsDir) && fs.existsSync(rootSkillsDir)) {
     const syncUtil = require('./sync-skills');
-    const diff = syncUtil.compareDirectories(rootSkillsDir, pluginSkillsDir);
+    const diff = syncUtil.compareDirectories(rootSkillsDir, exportSkillsDir);
     const totalDrift = diff.missing.length + diff.modified.length + diff.extra.length;
     if (totalDrift > 0) {
-      errors.push(`Plugin skills drift detected (${totalDrift} items out of sync). Run 'node scripts/common/sync-skills.js' to heal.`);
+      errors.push(`Export bundle skills drift detected (${totalDrift} items out of sync). Run 'node scripts/common/sync-skills.js' to heal.`);
     }
   }
 
-  // Agent definitions and their figure contract live behind the same derived bundle, so the same
-  // byte-parity obligation applies. Delegated to the mirror module to keep one implementation.
   const agentMirror = require('./sync-agents-mirror');
   errors.push(...agentMirror.checkTrackedTemplates());
   const agentDrift = agentMirror.detectMirrorDrift();
@@ -525,6 +512,43 @@ function checkRegistryClosure(registryNames, diskSkillNames) {
 }
 
 /**
+ * Validates one skill's trigger tokens against window, width, duplication, and class coverage.
+ *
+ * @param {string} skillName - Registered skill identifier.
+ * @param {string[]} triggers - Declared trigger tokens.
+ * @param {{ min: number, max: number }} window - Allowed trigger count window.
+ * @param {object} activation - Activation taxonomy configuration.
+ * @param {Map<string, Set<string>>} reuse - Cross-skill trigger reuse tracker.
+ * @returns {string[]} Trigger violations for the skill.
+ */
+function validateSkillTriggerTokens(skillName, triggers, window, activation, reuse) {
+    const errors = [];
+    if (triggers.length < window.min || triggers.length > window.max) {
+        errors.push(`${SKILL_ASSERTIONS.metadata}: '${skillName}' declares ${triggers.length} triggers, outside the ${window.min}~${window.max} window`);
+    }
+    const seen = new Set();
+    for (const token of triggers) {
+        const label = `'${skillName}' trigger '${token}'`;
+        const width = Array.from(String(token)).length;
+        if (width < 2 || width > 8) {
+            errors.push(`${SKILL_ASSERTIONS.metadata}: ${label} is ${width} characters; the token window is 2~8`);
+        }
+        if (seen.has(token)) {
+            errors.push(`${SKILL_ASSERTIONS.metadata}: ${label} is duplicated inside the skill`);
+        }
+        seen.add(token);
+        if (!reuse.has(token)) reuse.set(token, new Set());
+        reuse.get(token).add(skillName);
+    }
+    const classes = new Set(triggers.map((token) => skillResolver.classifyTrigger(String(token), activation)));
+    const semanticHits = ['intent', 'symptom', 'technical'].filter((name) => classes.has(name)).length;
+    if (classes.size < 3 || semanticHits < 2) {
+        errors.push(`${SKILL_ASSERTIONS.metadata}: '${skillName}' covers ${classes.size} trigger classes (${[...classes].join(', ') || 'none'}); need at least 3 classes and 2 of intent/symptom/technical`);
+    }
+    return errors;
+}
+
+/**
  * Enforces the activation contract on every authored trigger vector.
  *
  * A description-window check alone cannot stop a skill from stuffing ten technical nouns, so the
@@ -538,33 +562,11 @@ function checkTriggerContract(registry) {
     const activation = registry.activation || {};
     const window = activation.triggerWindow || { min: 6, max: 9 };
     const maxReuse = Number.isInteger(activation.maxTriggerReuse) ? activation.maxTriggerReuse : 3;
-    const skills = registry.skills || {};
     const reuse = new Map();
     const errors = [];
-    for (const [skillName, skill] of Object.entries(skills)) {
+    for (const [skillName, skill] of Object.entries(registry.skills || {})) {
         const triggers = Array.isArray(skill.triggers) ? skill.triggers : [];
-        if (triggers.length < window.min || triggers.length > window.max) {
-            errors.push(`${SKILL_ASSERTIONS.metadata}: '${skillName}' declares ${triggers.length} triggers, outside the ${window.min}~${window.max} window`);
-        }
-        const seen = new Set();
-        for (const token of triggers) {
-            const label = `'${skillName}' trigger '${token}'`;
-            const width = Array.from(String(token)).length;
-            if (width < 2 || width > 8) {
-                errors.push(`${SKILL_ASSERTIONS.metadata}: ${label} is ${width} characters; the token window is 2~8`);
-            }
-            if (seen.has(token)) {
-                errors.push(`${SKILL_ASSERTIONS.metadata}: ${label} is duplicated inside the skill`);
-            }
-            seen.add(token);
-            if (!reuse.has(token)) reuse.set(token, new Set());
-            reuse.get(token).add(skillName);
-        }
-        const classes = new Set(triggers.map((token) => skillResolver.classifyTrigger(String(token), activation)));
-        const semanticHits = ['intent', 'symptom', 'technical'].filter((name) => classes.has(name)).length;
-        if (classes.size < 3 || semanticHits < 2) {
-            errors.push(`${SKILL_ASSERTIONS.metadata}: '${skillName}' covers ${classes.size} trigger classes (${[...classes].join(', ') || 'none'}); need at least 3 classes and 2 of intent/symptom/technical`);
-        }
+        errors.push(...validateSkillTriggerTokens(skillName, triggers, window, activation, reuse));
     }
     for (const [token, users] of reuse.entries()) {
         if (users.size > maxReuse) {
@@ -1023,6 +1025,55 @@ function runSelfProbes() {
 }
 
 /**
+ * Validates every folder under `.agents/skills` for entrypoint, frontmatter, budget, layout, and assets.
+ *
+ * @param {string} skillsDir - Absolute skills root directory.
+ * @param {string[]} skillFolders - Discovered skill folder names.
+ * @returns {string[]} Collected validation errors.
+ */
+function validateSkillFolders(skillsDir, skillFolders) {
+  const errors = [];
+  for (const folder of skillFolders) {
+    const skillPath = path.join(skillsDir, folder);
+    const skillMd = path.join(skillPath, 'SKILL.md');
+    if (!fs.existsSync(skillMd)) {
+      errors.push(`${skillPath}: Missing mandatory entrypoint SKILL.md`);
+      continue;
+    }
+    const rawSkillMd = fs.readFileSync(skillMd, 'utf8');
+    errors.push(...validateFrontmatter(rawSkillMd, folder, skillMd));
+    errors.push(...validateSkillLineBudget(rawSkillMd, skillMd));
+    errors.push(...validateSkillLayout(skillPath));
+    errors.push(...validateSkillCodeAssets(skillPath));
+    for (const orphan of findOrphanAssets(skillPath)) {
+      errors.push(`${orphan}: orphan asset, not referenced by any Markdown file in its skill`);
+    }
+  }
+  return errors;
+}
+
+/**
+ * Validates `skill-registry.json` metadata, linkage, and catalog consistency.
+ *
+ * @param {string} repoRoot - Absolute repository root.
+ * @param {string} skillsDir - Absolute skills root directory.
+ * @param {string[]} skillFolders - Discovered skill folder names.
+ * @returns {string[]} Collected registry errors.
+ */
+function validateSkillRegistrySuite(repoRoot, skillsDir, skillFolders) {
+  try {
+    const skillRegistry = skillResolver.loadRegistry(repoRoot).registry;
+    return [
+      ...validateRegistryMetadata(repoRoot, skillRegistry, skillsDir, skillFolders),
+      ...validateRegistryLinkage(repoRoot, skillRegistry),
+      ...validateSkillCatalogDocument(repoRoot, skillRegistry),
+    ];
+  } catch (e) {
+    return [`${SKILL_ASSERTIONS.metadata}: cannot load scripts/common/skill-registry.json: ${e.message}`];
+  }
+}
+
+/**
  * Main validator entrypoint.
  *
  * @returns {number} Exit code (0 for success, 1 for failure).
@@ -1036,7 +1087,6 @@ function main() {
     process.stderr.write(`[validate-skills] Skills directory not found: ${skillsDir}\n`);
     return 1;
   }
-
   if (!fs.existsSync(catalogPath)) {
     process.stderr.write(`[validate-skills] Rule catalog not found: ${catalogPath}\n`);
     return 1;
@@ -1044,64 +1094,28 @@ function main() {
 
   const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
   const registeredRules = new Set((catalog.rules || []).map((r) => r.id));
-
-  const allErrors = [];
   const skillFolders = fs.readdirSync(skillsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name);
 
-  for (const folder of skillFolders) {
-    const skillPath = path.join(skillsDir, folder);
-    const skillMd = path.join(skillPath, 'SKILL.md');
-    if (!fs.existsSync(skillMd)) {
-      allErrors.push(`${skillPath}: Missing mandatory entrypoint SKILL.md`);
-      continue;
-    }
-
-    const rawSkillMd = fs.readFileSync(skillMd, 'utf8');
-    allErrors.push(...validateFrontmatter(rawSkillMd, folder, skillMd));
-    allErrors.push(...validateSkillLineBudget(rawSkillMd, skillMd));
-    allErrors.push(...validateSkillLayout(skillPath));
-    allErrors.push(...validateSkillCodeAssets(skillPath));
-    for (const orphan of findOrphanAssets(skillPath)) {
-      allErrors.push(`${orphan}: orphan asset, not referenced by any Markdown file in its skill`);
-    }
-  }
-
   const allMdFiles = collectMarkdownFiles(skillsDir);
-  for (const mdFile of allMdFiles) {
-    allErrors.push(...validateMarkdownFile(mdFile, registeredRules));
-  }
-
-  allErrors.push(...validatePluginBundle(repoRoot));
-
-  let skillRegistry = null;
-  try {
-    skillRegistry = skillResolver.loadRegistry(repoRoot).registry;
-  } catch (e) {
-    allErrors.push(`${SKILL_ASSERTIONS.metadata}: cannot load scripts/common/skill-registry.json: ${e.message}`);
-  }
-  if (skillRegistry) {
-    allErrors.push(...validateRegistryMetadata(repoRoot, skillRegistry, skillsDir, skillFolders));
-    allErrors.push(...validateRegistryLinkage(repoRoot, skillRegistry));
-    allErrors.push(...validateSkillCatalogDocument(repoRoot, skillRegistry));
-  }
-
-  allErrors.push(...checkErrorRuleCoverage(skillsDir, catalog.rules || []));
-  allErrors.push(...runSelfProbes());
+  const allErrors = [
+    ...validateSkillFolders(skillsDir, skillFolders),
+    ...allMdFiles.flatMap((mdFile) => validateMarkdownFile(mdFile, registeredRules)),
+    ...validatePluginBundle(repoRoot),
+    ...validateSkillRegistrySuite(repoRoot, skillsDir, skillFolders),
+    ...checkErrorRuleCoverage(skillsDir, catalog.rules || []),
+    ...runSelfProbes(),
+  ];
 
   if (allErrors.length > 0) {
     process.stderr.write(`\n✖ BLOCK  Skills validation detected ${allErrors.length} violation(s):\n`);
-    for (const err of allErrors) {
-      process.stderr.write(`  - ${err}\n`);
-    }
+    for (const err of allErrors) process.stderr.write(`  - ${err}\n`);
     return 1;
   }
 
   const pluginBundlePresent = fs.existsSync(path.join(repoRoot, '.agents/plugins/workspace-governance'));
-  const parityNote = pluginBundlePresent
-    ? 'with plugin parity'
-    : `plugin parity skipped (${pluginBundleSkipReason ?? 'bundle absent'})`;
+  const parityNote = pluginBundlePresent ? 'with plugin parity' : `plugin parity skipped (${pluginBundleSkipReason ?? 'bundle absent'})`;
   if (!pluginBundlePresent) {
     process.stdout.write(
       `\n⚠️  [SKIP] Plugin byte-parity not evaluated: ${pluginBundleSkipReason ?? 'bundle absent'}\n` +

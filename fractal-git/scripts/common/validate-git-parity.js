@@ -625,9 +625,9 @@ function findAutoTaxisBinary(repoRoot) {
     const exeName = process.platform === 'win32' ? 'taxis.exe' : 'taxis';
     const dirs = [
         process.env.CARGO_TARGET_DIR,
-        path.join(os.tmpdir(), 'taxis-cargo-target'),
         path.join(repoRoot, 'fractal-git', 'target'),
         path.join(repoRoot, 'target'),
+        path.join(os.tmpdir(), 'taxis-cargo-target'),
     ].filter(Boolean);
     for (const base of dirs) {
         for (const prof of ['release', 'debug']) {

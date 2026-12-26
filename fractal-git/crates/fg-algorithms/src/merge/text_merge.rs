@@ -19,7 +19,12 @@
 //! - `FGT-OBJ-001`: Git plumbing byte parity and merge reproducibility guard
 //! - `FGT-PRF-001`: Pure algorithmic computation with minimal allocation
 
+use fg_core::simd::contains_zero_byte_simd;
+
 use crate::diff::{compute_xdiff_change_flags, split_lines, text_ends_with_newline};
+
+#[path = "text_merge_moves.rs"]
+mod move_graft;
 
 /// Result of a 3-way text merge operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +44,8 @@ struct LineEdit<'a> {
     base_start: usize,
     /// 0-based end line index in base (exclusive).
     base_end: usize,
+    /// 0-based start line index in the target side (`ours` or `theirs`).
+    target_start: usize,
     /// Borrowed replacement lines introduced by the target side.
     new_lines: &'a [&'a str],
 }
@@ -127,7 +134,10 @@ impl TextThreeWayMerge {
         }
 
         // Binary check: NUL bytes or invalid UTF-8 force full-file conflict markers
-        if base.contains(&0) || ours.contains(&0) || theirs.contains(&0) {
+        if contains_zero_byte_simd(base)
+            || contains_zero_byte_simd(ours)
+            || contains_zero_byte_simd(theirs)
+        {
             return Self::binary_conflict_fallback(ours, theirs, ours_label, theirs_label);
         }
 
@@ -140,17 +150,21 @@ impl TextThreeWayMerge {
             _ => return Self::binary_conflict_fallback(ours, theirs, ours_label, theirs_label),
         };
 
-        Self::merge_utf8(base_str, ours_str, theirs_str, ours_label, theirs_label)
+        Self::merge_utf8_inner(
+            (base_str, ours_str, theirs_str),
+            (ours_label, theirs_label),
+            true,
+        )
     }
 
-    /// Performs line-level 3-way merge on valid UTF-8 text strings.
-    fn merge_utf8(
-        base_str: &str,
-        ours_str: &str,
-        theirs_str: &str,
-        ours_label: &str,
-        theirs_label: &str,
+    /// Performs line-level 3-way merge on valid UTF-8 text strings, optionally allowing move grafting.
+    fn merge_utf8_inner(
+        texts: (&str, &str, &str),
+        labels: (&str, &str),
+        allow_move_graft: bool,
     ) -> TextMergeResult {
+        let (base_str, ours_str, theirs_str) = texts;
+        let (ours_label, theirs_label) = labels;
         let base_lines = split_lines(base_str);
         let ours_lines = split_lines(ours_str);
         let theirs_lines = split_lines(theirs_str);
@@ -175,6 +189,19 @@ impl TextThreeWayMerge {
 
         let all_edits = Self::collect_sorted_edits(&ours_edits, &theirs_edits);
         let cluster_ranges = Self::group_overlapping_clusters(&all_edits);
+        let overrides = if allow_move_graft {
+            move_graft::plan_move_grafts(
+                (base_str, ours_str, theirs_str),
+                (&base_lines, &ours_lines, &theirs_lines),
+                move_graft::MergeGraftPlanInput {
+                    all_edits: &all_edits,
+                    cluster_ranges: &cluster_ranges,
+                    labels: (ours_label, theirs_label),
+                },
+            )
+        } else {
+            None
+        };
 
         let estimated_cap = base_str.len() + ours_str.len() + theirs_str.len() + 256;
         let mut scratch = ClusterEmitScratch {
@@ -188,16 +215,20 @@ impl TextThreeWayMerge {
         let mut base_cursor = 0usize;
         let mut conflict_count = 0usize;
 
-        for range in &cluster_ranges {
+        for (cluster_idx, range) in cluster_ranges.iter().enumerate() {
             if range.base_start > base_cursor {
                 for line in &base_lines[base_cursor..range.base_start] {
                     write_line(&mut scratch.content, line);
                 }
             }
 
-            let cluster_edits = &all_edits[range.start_idx..range.end_idx];
-            if !Self::emit_cluster_resolution(*range, cluster_edits, &mut scratch) {
-                conflict_count += 1;
+            if let Some(graft_bytes) = overrides.as_ref().and_then(|v| v[cluster_idx].as_ref()) {
+                scratch.content.extend_from_slice(graft_bytes);
+            } else {
+                let cluster_edits = &all_edits[range.start_idx..range.end_idx];
+                if !Self::emit_cluster_resolution(*range, cluster_edits, &mut scratch) {
+                    conflict_count += 1;
+                }
             }
             base_cursor = range.base_end;
         }
@@ -399,6 +430,7 @@ impl TextThreeWayMerge {
                 edits.push(LineEdit {
                     base_start,
                     base_end,
+                    target_start,
                     new_lines: &target_lines[target_start..target_end],
                 });
             } else {
@@ -524,9 +556,59 @@ mod tests {
         let ours = b"bin\0ary_ours\n";
         let theirs = b"bin\0ary_theirs\n";
 
-        let result = TextThreeWayMerge::merge(base, ours, theirs, "HEAD", "feature");
-        assert!(!result.is_clean);
-        assert_eq!(result.conflict_count, 1);
-        assert!(result.content.starts_with(b"<<<<<<< HEAD\n"));
+        let res = TextThreeWayMerge::merge(base, ours, theirs, "HEAD", "feature");
+        assert!(!res.is_clean);
+        assert_eq!(res.conflict_count, 1);
+        assert!(res.content.starts_with(b"<<<<<<< HEAD\n"));
+    }
+
+    fn make_moved_fn(mid_line: &str) -> String {
+        let mut lines = vec!["fn process_item(val: i32) -> i32 {".to_string()];
+        for i in 1..=8 {
+            lines.push(if i == 5 {
+                mid_line.to_string()
+            } else {
+                format!("    let step_{i} = val + {i};")
+            });
+        }
+        lines.extend(["    step_8".to_string(), "}".to_string()]);
+        lines.join("\n")
+    }
+
+    #[test]
+    fn test_move_graft_resolves_moved_function_with_edit_cleanly() {
+        let orig = make_moved_fn("    let step_5 = val + 5;");
+        let edited = make_moved_fn("    let step_5 = val * 99;");
+        let keep =
+            "fn keep_top() -> i32 { 1 }\nfn keep_mid() -> i32 { 2 }\nfn keep_bot() -> i32 { 3 }\n";
+        let res = TextThreeWayMerge::merge(
+            format!("{orig}\n{keep}").as_bytes(),
+            format!("{keep}{orig}\n").as_bytes(),
+            format!("{edited}\n{keep}").as_bytes(),
+            "HEAD",
+            "feature",
+        );
+        assert!(res.is_clean);
+        assert_eq!(res.conflict_count, 0);
+        assert_eq!(
+            std::str::from_utf8(&res.content).unwrap(),
+            format!("{keep}{edited}\n")
+        );
+    }
+
+    #[test]
+    fn test_move_graft_fails_closed_on_overlapping_destination_edit() {
+        let orig = make_moved_fn("    let step_5 = val + 5;");
+        let edited = make_moved_fn("    let step_5 = val * 99;");
+        let keep = "fn keep_top() -> i32 { 1 }\nfn keep_bot() -> i32 { 2 }\n";
+        let res = TextThreeWayMerge::merge(
+            format!("{orig}\n{keep}").as_bytes(),
+            format!("{keep}{orig}\n").as_bytes(),
+            format!("{edited}\n{keep}// overlap\n").as_bytes(),
+            "HEAD",
+            "feature",
+        );
+        assert!(!res.is_clean);
+        assert!(res.conflict_count >= 1);
     }
 }

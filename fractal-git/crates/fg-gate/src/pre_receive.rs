@@ -119,7 +119,11 @@ impl PreReceiveGuard {
                 });
             }
             FractalRef::SystemTrunk { .. } => {
-                return Ok(());
+                return Err(FractalError::TopologyBreach {
+                    source_ref,
+                    target_ref: target_ref.to_git_ref(),
+                    reason: "Direct agent push to unguarded refs/heads/* branch is forbidden under 5-tier taxonomy; use a cell/card/subagent branch".into(),
+                });
             }
             FractalRef::Trunk => {
                 return Err(FractalError::TopologyBreach {
@@ -150,6 +154,13 @@ impl PreReceiveGuard {
                     source_ref,
                     target_ref: target_ref.to_git_ref(),
                     reason: "Direct agent push to audit tree is forbidden; must be issued by kernel audit hook".into(),
+                });
+            }
+            FractalRef::EphemeralCheckpoint { .. } => {
+                return Err(FractalError::TopologyBreach {
+                    source_ref,
+                    target_ref: target_ref.to_git_ref(),
+                    reason: "Direct push to ephemeral checkpoint ref is forbidden; promote through 'taxis checkpoint promote' first".into(),
                 });
             }
             FractalRef::SubAgentWorktree { cell_id, .. } => (cell_id, "subagent"),
@@ -193,11 +204,12 @@ impl PreReceiveGuard {
             | FractalRef::AuditTrunk
             | FractalRef::AuditCellMain { .. }
             | FractalRef::AuditCard { .. }
-            | FractalRef::AuditSubAgent { .. } => {
+            | FractalRef::AuditSubAgent { .. }
+            | FractalRef::EphemeralCheckpoint { .. } => {
                 Err(FractalError::TopologyBreach {
                     source_ref: actor.display_name(),
                     target_ref: target_ref.to_git_ref(),
-                    reason: "Force push (--force) is categorically forbidden on trunk, cell-main, and protected telemetry references; use 'revert' instead"
+                    reason: "Force push (--force) is categorically forbidden on trunk, cell-main, ephemeral checkpoint, and protected telemetry references; use 'revert' instead"
                         .into(),
                 })
             }

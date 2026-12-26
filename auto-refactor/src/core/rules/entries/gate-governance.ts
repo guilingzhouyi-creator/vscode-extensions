@@ -31,7 +31,10 @@ import {
     SEVERITY_ERROR,
     SEVERITY_WARNING,
 } from '../types';
-import { ANALYZER_GATE_ARCHITECTURE, ANALYZER_SHELL_SAFETY } from '../../scoring/dimensionLiterals';
+import {
+    ANALYZER_GATE_ARCHITECTURE,
+    ANALYZER_SHELL_SAFETY,
+} from '../../scoring/dimension-literals';
 
 /**
  * Gate system architecture and engineering governance rule definitions.

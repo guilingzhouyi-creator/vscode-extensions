@@ -28,6 +28,12 @@ use std::path::{Path, PathBuf};
 
 use fg_core::error::{FractalError, FractalResult};
 
+/// Compiled 4-bucket ignore index module.
+#[path = "ignore_compiled.rs"]
+pub mod ignore_compiled;
+
+use ignore_compiled::CompiledIgnoreBucketIndex;
+
 /// One parsed pattern line together with the file and line it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnorePattern {
@@ -51,6 +57,47 @@ pub struct IgnorePattern {
     pub base: String,
     segments: Vec<PatternSegment>,
     anchored: bool,
+    fast_kind: FastRuleKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FastRuleKind {
+    ExactBasename(String),
+    PureSuffix(String),
+    DirStarSuffix { dir_slash: String, dot_ext: String },
+    General,
+}
+
+fn classify_fast_rule(base: &str, anchored: bool, segments: &[PatternSegment]) -> FastRuleKind {
+    if !base.is_empty() {
+        return FastRuleKind::General;
+    }
+    if !anchored {
+        if let [PatternSegment::Glob(seg)] = segments {
+            if !ignore_compiled::has_glob_meta(seg) {
+                return FastRuleKind::ExactBasename(seg.clone());
+            }
+            if let Some(ext) = seg.strip_prefix("*.") {
+                if !ext.is_empty() && !ignore_compiled::has_glob_meta(ext) && !ext.contains('/') {
+                    return FastRuleKind::PureSuffix(seg[1..].to_owned());
+                }
+            }
+        }
+        return FastRuleKind::General;
+    }
+    if let [PatternSegment::Glob(dir), PatternSegment::Glob(file)] = segments {
+        if !ignore_compiled::has_glob_meta(dir) {
+            if let Some(ext) = file.strip_prefix("*.") {
+                if !ext.is_empty() && !ignore_compiled::has_glob_meta(ext) && !ext.contains('/') {
+                    return FastRuleKind::DirStarSuffix {
+                        dir_slash: format!("{dir}/"),
+                        dot_ext: file[1..].to_owned(),
+                    };
+                }
+            }
+        }
+    }
+    FastRuleKind::General
 }
 
 /// One path segment of a pattern.
@@ -79,12 +126,14 @@ pub struct IgnoreMatch {
 #[derive(Debug, Clone, Default)]
 pub struct IgnoreMatcher {
     rules: Vec<IgnorePattern>,
+    compiled: CompiledIgnoreBucketIndex,
 }
 
 impl IgnoreMatcher {
     /// Builds a matcher from an explicit rule list, preserving evaluation order.
     pub fn from_rules(rules: Vec<IgnorePattern>) -> Self {
-        Self { rules }
+        let compiled = CompiledIgnoreBucketIndex::from_rules(&rules);
+        Self { rules, compiled }
     }
 
     /// Number of rules currently loaded.
@@ -103,17 +152,83 @@ impl IgnoreMatcher {
     /// Returns [`FractalError::Io`] when a pattern file exists but cannot be read. A missing file is
     /// not an error: most directories have no `.gitignore`.
     pub fn load(git_dir: &Path, work_root: &Path) -> FractalResult<Self> {
-        let mut rules = Vec::new();
+        let mut matcher = Self::default();
         let info_exclude = git_dir.join("info").join("exclude");
-        load_file(&info_exclude, "", &mut rules)?;
+        matcher.add_file(&info_exclude, "")?;
 
-        let mut pending: Vec<PathBuf> = vec![work_root.to_path_buf()];
-        while let Some(directory) = pending.pop() {
-            let relative = relative_directory(work_root, &directory)?;
-            load_file(&directory.join(".gitignore"), &relative, &mut rules)?;
-            collect_child_directories(&directory, &mut pending)?;
+        let mut pending: Vec<(PathBuf, String)> = vec![(work_root.to_path_buf(), String::new())];
+        let mut child_rel_buf = String::with_capacity(256);
+        while let Some((directory, relative)) = pending.pop() {
+            matcher.add_file(&directory.join(".gitignore"), &relative)?;
+            collect_child_directories(
+                (&directory, &relative),
+                &matcher,
+                (&mut child_rel_buf, &mut pending),
+            )?;
         }
-        Ok(Self { rules })
+        Ok(matcher)
+    }
+
+    /// Loads only `<git_dir>/info/exclude` and the root `<work_root>/.gitignore` without walking
+    /// subdirectories. Callers walking the worktree can push nested `.gitignore` files lazily via
+    /// [`Self::add_file`] and restore scope via [`Self::truncate_rules`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::Io`] when an existing pattern file cannot be read.
+    pub fn load_root(git_dir: &Path, work_root: &Path) -> FractalResult<Self> {
+        let mut rules = Vec::new();
+        load_file(&git_dir.join("info").join("exclude"), "", &mut rules)?;
+        load_file(&work_root.join(".gitignore"), "", &mut rules)?;
+        Ok(Self::from_rules(rules))
+    }
+
+    /// Loads `<git_dir>/info/exclude` plus every ancestor `.gitignore` along `paths` in
+    /// shallowest-to-deepest order without walking unrelated directories.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::Io`] when an existing pattern file cannot be read.
+    pub fn load_for_paths<'a>(
+        git_dir: &Path,
+        work_root: &Path,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> FractalResult<Self> {
+        let mut ancestors: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        ancestors.insert("");
+        for rel in paths {
+            let trimmed = rel.trim_matches('/');
+            let mut cursor = trimmed;
+            while let Some((parent, _)) = cursor.rsplit_once('/') {
+                if !ancestors.insert(parent) {
+                    break;
+                }
+                cursor = parent;
+            }
+        }
+        let mut ordered: Vec<&str> = ancestors.into_iter().collect();
+        ordered.sort_by_key(|base| base.matches('/').count() + usize::from(!base.is_empty()));
+
+        let mut rules = Vec::new();
+        load_file(&git_dir.join("info").join("exclude"), "", &mut rules)?;
+        for base in ordered {
+            let ignore_path = if base.is_empty() {
+                work_root.join(".gitignore")
+            } else {
+                work_root.join(base).join(".gitignore")
+            };
+            load_file(&ignore_path, base, &mut rules)?;
+        }
+        Ok(Self::from_rules(rules))
+    }
+
+    /// Truncates loaded rules back to `len`, popping scoped nested `.gitignore` rules on directory exit.
+    pub fn truncate_rules(&mut self, len: usize) {
+        if len >= self.rules.len() {
+            return;
+        }
+        self.compiled.truncate_rules(len, &self.rules[len..]);
+        self.rules.truncate(len);
     }
 
     /// Adds a pattern file's rules under `base`.
@@ -122,7 +237,12 @@ impl IgnoreMatcher {
     ///
     /// Returns [`FractalError::Io`] when the file exists but cannot be read.
     pub fn add_file(&mut self, path: &Path, base: &str) -> FractalResult<()> {
-        load_file(path, base, &mut self.rules)
+        let prev_len = self.rules.len();
+        load_file(path, base, &mut self.rules)?;
+        if self.rules.len() > prev_len {
+            self.compiled.push_rules(prev_len, &self.rules[prev_len..]);
+        }
+        Ok(())
     }
 
     /// Decides whether `relative_path` is ignored, reporting the deciding rule.
@@ -135,6 +255,9 @@ impl IgnoreMatcher {
     /// reachable by enumerating a directory Git never enters, which is the difference between "the
     /// file has a rule that re-includes it" and "a checkout would create the file".
     pub fn decide(&self, relative_path: &str, is_directory: bool) -> Option<IgnoreMatch> {
+        if self.rules.is_empty() {
+            return None;
+        }
         let trimmed = relative_path.trim_matches('/');
         if trimmed.is_empty() {
             return None;
@@ -185,6 +308,9 @@ impl IgnoreMatcher {
 
     /// Returns true when the path is excluded and no later rule re-included it.
     pub fn is_ignored(&self, relative_path: &str, is_directory: bool) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
         let trimmed = relative_path.trim_matches('/');
         if trimmed.is_empty() {
             return false;
@@ -212,30 +338,70 @@ impl IgnoreMatcher {
             .is_some_and(|decided| decided.ignored)
     }
 
+    /// Evaluates direct rules against `relative_path` without re-checking already-walked parents.
+    pub fn is_ignored_direct(&self, relative_path: &str, is_directory: bool) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
+        let trimmed = relative_path.trim_matches('/');
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.direct_match_rule(trimmed, is_directory)
+            .is_some_and(|(_, ignored)| ignored)
+    }
+
     /// Finds the last rule that matches the path directly without cloning on `is_ignored`.
     fn direct_match_rule(
         &self,
         relative_path: &str,
         is_directory: bool,
     ) -> Option<(&IgnorePattern, bool)> {
-        let mut decided: Option<(&IgnorePattern, bool)> = None;
-        for rule in &self.rules {
-            if rule.directory_only && !is_directory {
-                continue;
-            }
-            if !rule.matches(relative_path) {
-                continue;
-            }
-            decided = Some((rule, !rule.negated));
+        if self.rules.len() <= 8 {
+            return direct_match_rule_in_slice(&self.rules, relative_path, is_directory);
         }
-        decided
+        self.compiled
+            .match_rule(&self.rules, (relative_path, is_directory))
     }
+}
+
+/// Evaluates `rules` in reverse order and exits on the first matching rule (last-match-wins).
+fn direct_match_rule_in_slice<'a>(
+    rules: &'a [IgnorePattern],
+    relative_path: &str,
+    is_directory: bool,
+) -> Option<(&'a IgnorePattern, bool)> {
+    for rule in rules.iter().rev() {
+        if rule.directory_only && !is_directory {
+            continue;
+        }
+        if rule.matches(relative_path) {
+            return Some((rule, !rule.negated));
+        }
+    }
+    None
 }
 
 impl IgnorePattern {
     /// Reports whether this rule matches `relative_path`.
+    #[inline(always)]
     fn matches(&self, relative_path: &str) -> bool {
-        pattern_matches(&self.segments, self.anchored, &self.base, relative_path)
+        match &self.fast_kind {
+            FastRuleKind::ExactBasename(name) => {
+                let basename = match relative_path.rsplit_once('/') {
+                    Some((_, tail)) => tail,
+                    None => relative_path,
+                };
+                basename == name.as_str()
+            }
+            FastRuleKind::PureSuffix(dot_ext) => relative_path.ends_with(dot_ext.as_str()),
+            FastRuleKind::DirStarSuffix { dir_slash, dot_ext } => relative_path
+                .strip_prefix(dir_slash.as_str())
+                .is_some_and(|rest| !rest.contains('/') && rest.ends_with(dot_ext.as_str())),
+            FastRuleKind::General => {
+                pattern_matches(&self.segments, self.anchored, &self.base, relative_path)
+            }
+        }
     }
 }
 
@@ -538,16 +704,38 @@ fn load_file(path: &Path, base: &str, rules: &mut Vec<IgnorePattern>) -> Fractal
     }
     let text = fs::read_to_string(path)?;
     for (index, raw_line) in text.lines().enumerate() {
-        if let Some(rule) = parse_line(raw_line, path, index + 1, base) {
+        if let Some(rule) = parse_line(raw_line, (path, index + 1), base) {
             rules.push(rule);
         }
     }
     Ok(())
 }
 
-/// Parses one line, returning `None` for blanks and comments.
-pub fn parse_line(raw_line: &str, source: &Path, line: usize, base: &str) -> Option<IgnorePattern> {
-    let trimmed = raw_line.trim_end_matches(['\r', ' ', '\t']);
+/// Trims trailing `\r` and unescaped trailing spaces/tabs while preserving whitespace preceded
+/// by an odd number of backslashes (e.g. `foo\ ` -> `foo\ ` matching literal `"foo "`).
+fn trim_unescaped_trailing_whitespace(raw_line: &str) -> &str {
+    let line = raw_line.trim_end_matches('\r');
+    let bytes = line.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
+        let mut backslashes = 0usize;
+        let mut scan = end - 1;
+        while scan > 0 && bytes[scan - 1] == b'\\' {
+            backslashes += 1;
+            scan -= 1;
+        }
+        if backslashes % 2 == 1 {
+            break;
+        }
+        end -= 1;
+    }
+    &line[..end]
+}
+
+/// Parses one line (`origin = (source_file, 1_based_line)`), returning `None` for blanks and comments.
+pub fn parse_line(raw_line: &str, origin: (&Path, usize), base: &str) -> Option<IgnorePattern> {
+    let (source, line) = origin;
+    let trimmed = trim_unescaped_trailing_whitespace(raw_line);
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
@@ -569,6 +757,7 @@ pub fn parse_line(raw_line: &str, source: &Path, line: usize, base: &str) -> Opt
     if segments.is_empty() {
         return None;
     }
+    let fast_kind = classify_fast_rule(base, anchored, &segments);
     Some(IgnorePattern {
         source: source.to_path_buf(),
         line,
@@ -579,165 +768,52 @@ pub fn parse_line(raw_line: &str, source: &Path, line: usize, base: &str) -> Opt
         base: base.to_string(),
         segments,
         anchored,
+        fast_kind,
     })
 }
 
-/// Path of `directory` relative to `work_root`, using `/` separators.
-fn relative_directory(work_root: &Path, directory: &Path) -> FractalResult<String> {
-    let relative = directory.strip_prefix(work_root).map_err(|strip_err| {
-        FractalError::Io(std::io::Error::other(format!(
-            "'{}' is not inside '{}': {strip_err}",
-            directory.display(),
-            work_root.display()
-        )))
-    })?;
-    Ok(relative
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<String>>()
-        .join("/"))
-}
-
-/// Collects subdirectories of `directory`, skipping the repository's own metadata directories.
-fn collect_child_directories(directory: &Path, pending: &mut Vec<PathBuf>) -> FractalResult<()> {
-    let entries = match fs::read_dir(directory) {
-        Ok(read) => read,
-        Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(io_err) => return Err(FractalError::Io(io_err)),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
+/// Collects non-ignored subdirectories of `directory`, skipping metadata and already-excluded subtrees.
+fn collect_child_directories(
+    scope: (&Path, &str),
+    matcher: &IgnoreMatcher,
+    state: (&mut String, &mut Vec<(PathBuf, String)>),
+) -> FractalResult<()> {
+    let (directory, parent_rel) = scope;
+    let (child_rel_buf, pending) = state;
+    let scan = crate::fs_enum::for_each_dir_entry_fast(directory, |entry| {
+        if !entry.is_dir || entry.name == ".git" || entry.name == ".taxis" {
+            return std::ops::ControlFlow::Continue(());
         }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == ".git" || name == ".taxis" {
-            continue;
+        child_rel_buf.clear();
+        if !parent_rel.is_empty() {
+            child_rel_buf.push_str(parent_rel);
+            child_rel_buf.push('/');
         }
-        pending.push(entry.path());
+        child_rel_buf.push_str(&entry.name);
+        if !matcher
+            .direct_match_rule(child_rel_buf, true)
+            .is_some_and(|(_, ignored)| ignored)
+        {
+            let child_path = directory.join(&entry.name);
+            let child_rel = if parent_rel.is_empty() {
+                entry.name
+            } else {
+                child_rel_buf.clone()
+            };
+            pending.push((child_path, child_rel));
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    match scan {
+        Ok(()) => Ok(()),
+        Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(io_err) => Err(FractalError::Io(io_err)),
     }
-    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{glob_match, parse_line, IgnoreMatcher, IgnorePattern};
-    use std::path::Path;
-
-    fn rule(text: &str) -> IgnorePattern {
-        parse_line(text, Path::new(".gitignore"), 1, "").expect("parse")
-    }
-
-    fn matcher(lines: &[&str]) -> IgnoreMatcher {
-        let rules = lines
-            .iter()
-            .enumerate()
-            .filter_map(|(index, line)| parse_line(line, Path::new(".gitignore"), index + 1, ""))
-            .collect();
-        IgnoreMatcher::from_rules(rules)
-    }
-
-    #[test]
-    fn skips_blanks_and_comments() {
-        assert!(parse_line("", Path::new("f"), 1, "").is_none());
-        assert!(parse_line("   ", Path::new("f"), 1, "").is_none());
-        assert!(parse_line("# note", Path::new("f"), 1, "").is_none());
-    }
-
-    #[test]
-    fn an_unanchored_name_matches_at_any_depth() {
-        let matcher = matcher(&["target"]);
-        assert!(matcher.is_ignored("target", true));
-        assert!(matcher.is_ignored("crates/fg-core/target", true));
-        assert!(!matcher.is_ignored("src/target.txt", false));
-    }
-
-    #[test]
-    fn a_trailing_slash_restricts_the_rule_to_directories() {
-        let matcher = matcher(&["dist/"]);
-        assert!(matcher.is_ignored("dist", true));
-        assert!(!matcher.is_ignored("dist", false));
-    }
-
-    #[test]
-    fn a_leading_slash_anchors_the_rule_to_the_declaring_directory() {
-        let matcher = matcher(&["/target"]);
-        assert!(matcher.is_ignored("target", true));
-        assert!(!matcher.is_ignored("nested/target", true));
-    }
-
-    #[test]
-    fn a_double_star_spans_directories() {
-        let matcher = matcher(&["**/node_modules/"]);
-        assert!(matcher.is_ignored("node_modules", true));
-        assert!(matcher.is_ignored("packages/app/node_modules", true));
-    }
-
-    #[test]
-    fn a_leading_double_star_does_not_require_a_parent() {
-        let matcher = matcher(&["**/*.log"]);
-        assert!(matcher.is_ignored("build.log", false));
-        assert!(matcher.is_ignored("a/b/build.log", false));
-    }
-
-    #[test]
-    fn a_negation_re_includes_a_previously_excluded_path() {
-        let matcher = matcher(&["*.log", "!keep.log"]);
-        assert!(matcher.is_ignored("debug.log", false));
-        assert!(!matcher.is_ignored("keep.log", false));
-    }
-
-    #[test]
-    fn an_excluded_parent_keeps_its_children_ignored() {
-        let matcher = matcher(&["build/", "!build/keep.txt"]);
-        assert!(matcher.is_ignored("build/keep.txt", false));
-    }
-
-    #[test]
-    fn reports_the_deciding_rule_with_its_line() {
-        let matcher = matcher(&["*.tmp"]);
-        let decided = matcher.decide("a.tmp", false).expect("decided");
-        assert!(decided.ignored);
-        assert_eq!(decided.pattern.pattern, "*.tmp");
-        assert_eq!(decided.pattern.line, 1);
-    }
-
-    #[test]
-    fn a_nested_file_scopes_its_rules_to_its_own_directory() {
-        let nested = parse_line("local.txt", Path::new("sub/.gitignore"), 1, "sub").expect("parse");
-        let matcher = IgnoreMatcher::from_rules(vec![nested]);
-        assert!(matcher.is_ignored("sub/local.txt", false));
-        assert!(!matcher.is_ignored("local.txt", false));
-    }
-
-    #[test]
-    fn character_classes_match_a_single_character() {
-        assert!(glob_match(b"*.py[cod]", b"file.pyc"));
-        assert!(!glob_match(b"*.py[cod]", b"file.pyx"));
-        assert!(glob_match(b"[a-c]x", b"bx"));
-        assert!(!glob_match(b"[!a-c]x", b"bx"));
-    }
-
-    #[test]
-    fn question_marks_match_one_character() {
-        assert!(glob_match(b"a?c", b"abc"));
-        assert!(!glob_match(b"a?c", b"ac"));
-    }
-
-    #[test]
-    fn a_literal_dollar_is_not_an_anchor() {
-        assert!(glob_match(b"*$py.class", b"module$py.class"));
-    }
-
-    #[test]
-    fn the_rule_keeps_its_pattern_text_for_reporting() {
-        let parsed = rule("!config/*.json");
-        assert!(parsed.negated);
-        assert!(parsed.anchored);
-        assert_eq!(parsed.pattern, "config/*.json");
-    }
-}
+#[path = "ignore_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "ignore_glob_tests.rs"]

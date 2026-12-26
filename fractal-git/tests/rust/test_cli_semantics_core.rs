@@ -10,8 +10,6 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-CLI-001`: CLI exit status and parity contract guard
 
-use fractal_git::GitHookRunner;
-
 use std::fs;
 use std::path::Path;
 
@@ -80,35 +78,6 @@ fn commit_file_flag_amend_signoff_and_no_verify_workflows() {
     assert_eq!(run_taxis_ok(repo, &["rev-parse", "HEAD^"]), c1_oid);
     let tree_amended = run_taxis_ok(repo, &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert!(tree_amended.contains("app/main.txt") && tree_amended.contains("app/amended.txt"));
-
-    // `--no-verify` bypasses blocking pre-commit & commit-msg hooks when shell is available
-    if GitHookRunner::has_working_shell() {
-        let hooks_dir = repo.join(".taxis/hooks");
-        fs::create_dir_all(&hooks_dir).expect("mkdir hooks");
-        let hook_script = "#!/bin/sh\nexit 1\n";
-        fs::write(hooks_dir.join("pre-commit"), hook_script).expect("write pre-commit");
-        fs::write(hooks_dir.join("commit-msg"), hook_script).expect("write commit-msg");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for name in ["pre-commit", "commit-msg"] {
-                let p = hooks_dir.join(name);
-                let mut perms = fs::metadata(&p).unwrap().permissions();
-                perms.set_mode(0o755);
-                fs::set_permissions(&p, perms).unwrap();
-            }
-        }
-
-        write_file(repo, "app/main.txt", "v3\n");
-        run_taxis_ok(repo, &["add", "app/main.txt"]);
-        let m3 = compliant_msg("feat(app): test no-verify hook bypass", "app/main.txt");
-        let blocked = run_taxis(repo, &["commit", "-m", &m3]);
-        assert!(
-            !blocked.status.success(),
-            "commit without --no-verify must fail when pre-commit/commit-msg block"
-        );
-        run_taxis_ok(repo, &["commit", "--no-verify", "-m", &m3]);
-    }
 }
 
 #[test]
@@ -238,13 +207,24 @@ fn cherry_pick_conflict_and_abort_restores_worktree_index_and_orig_head() {
             && conflicted.contains(">>>>>>>"),
         "shared/data.txt must contain conflict markers:\n{conflicted}"
     );
-    assert!(repo.join(".taxis/CHERRY_PICK_HEAD").is_file());
-    assert!(repo.join(".taxis/ORIG_HEAD").is_file());
+    assert!(!repo.join(".taxis/CHERRY_PICK_HEAD").exists());
+    assert!(!repo.join(".taxis/MERGE_MSG").exists());
+    let wkfl_conflict =
+        fractal_git::native::RepoDocument::load_wkfl_section(&repo.join(".taxis/repo.txc"))
+            .expect("load WKFL on conflict");
+    assert!(wkfl_conflict.cherry_pick_head.is_some());
+    assert!(!repo.join(".taxis/ORIG_HEAD").exists());
+    assert_eq!(run_taxis_ok(repo, &["rev-parse", "ORIG_HEAD"]), main_oid);
     assert!(repo.join("shared/pick_extra.txt").is_file());
 
-    // Abort must restore shared/data.txt, index, remove shared/pick_extra.txt, clear CHERRY_PICK_HEAD, and match ORIG_HEAD
+    // Abort must restore shared/data.txt, index, remove shared/pick_extra.txt, clear WKFL cherry_pick_head, and match ORIG_HEAD
     run_taxis_ok(repo, &["cherry-pick", "--abort"]);
     assert!(!repo.join(".taxis/CHERRY_PICK_HEAD").exists());
+    assert!(!repo.join(".taxis/MERGE_MSG").exists());
+    let wkfl_after_abort =
+        fractal_git::native::RepoDocument::load_wkfl_section(&repo.join(".taxis/repo.txc"))
+            .expect("load WKFL after abort");
+    assert!(wkfl_after_abort.cherry_pick_head.is_none());
     assert!(!repo.join("shared/pick_extra.txt").exists());
     assert_eq!(
         fs::read_to_string(repo.join("shared/data.txt")).unwrap(),
@@ -255,5 +235,69 @@ fn cherry_pick_conflict_and_abort_restores_worktree_index_and_orig_head() {
         run_taxis_ok(repo, &["status", "--porcelain"]).is_empty(),
         "status must be clean after cherry-pick --abort: {}",
         run_taxis_ok(repo, &["status", "--porcelain"])
+    );
+}
+
+#[test]
+fn commit_no_verify_skips_auto_audit_while_default_blocks_loop_alloc() {
+    let tmp = test_temp_dir("sem_nv_");
+    let repo = tmp.path();
+    run_taxis_ok(repo, &["init", "--dev"]);
+
+    let loop_code = [
+        "pub fn hot_loop_alloc(vals: &[u8]) {",
+        "    for v in vals {",
+        "        let scratch = Vec::new();",
+        "        let _ = (v, scratch);",
+        "    }",
+        "}",
+    ]
+    .join("\n");
+    write_file(repo, "fractal-git/hot_loop.rs", &loop_code);
+    run_taxis_ok(repo, &["add", "fractal-git/hot_loop.rs"]);
+
+    let msg = [
+        "feat(fractal-git): verify hot loop guard bypass",
+        "",
+        "[Project]",
+        "fractal-git",
+        "",
+        "[Why]",
+        "Test --no-verify bypasses AutoAuditHook while default workspace-strict enforces FGT-PRF-001.",
+        "",
+        "[Added]",
+        "- fractal-git/hot_loop.rs (hot_loop_alloc)",
+        "",
+        "[Changed]",
+        "- fractal-git/hot_loop.rs",
+        "",
+        "[Verification]",
+        "Verified hot_loop_alloc in fractal-git/hot_loop.rs via cargo test.",
+    ]
+    .join("\n");
+    let rejected = run_taxis(
+        repo,
+        &["commit", "--policy", "workspace-strict", "-m", &msg],
+    );
+    assert!(
+        !rejected.status.success(),
+        "strict policy without --no-verify must block loop Vec::new"
+    );
+    let rejected_stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        rejected_stderr.contains("FGT-PRF-001") || rejected_stderr.contains("fgt-hook-auto-audit"),
+        "expected AutoAuditHook FGT-PRF-001 rejection, got: {rejected_stderr}"
+    );
+
+    run_taxis_ok(
+        repo,
+        &[
+            "commit",
+            "--no-verify",
+            "--policy",
+            "workspace-strict",
+            "-m",
+            &msg,
+        ],
     );
 }

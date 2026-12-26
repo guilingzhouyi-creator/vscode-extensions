@@ -23,15 +23,18 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
-use std::collections::HashSet;
-
-use fg_core::models::{ObjectKind, Oid};
-use fg_topology::DiskRefStore;
+use fg_core::models::{BranchEnforcementTier, ObjectKind, Oid};
+use fg_gate::authority::verify_human_authority;
+use fg_gate::{
+    ActorIdentity, AgentPushContext, BranchGovernanceFloor, BranchGuard, PreReceiveGuard,
+};
+use fg_topology::{DiskRefStore, FractalRef};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
+use fractal_git::TaxisPolicy;
 
-use super::commit_walk::parse_commit_record;
-use super::common::{fail_fatal, fail_usage, reject, CliContext};
+use super::commit_walk::{find_best_common_ancestors, is_ancestor_commit};
+use super::common::{extract_token_arg, fail_fatal, fail_usage, reject, CliContext};
 use super::repo_view::RepoView;
 
 /// Exit status Git uses when a ref operation finds nothing to report.
@@ -77,22 +80,32 @@ pub fn print_merge_base_help() {
 /// Dispatches `taxis update-ref`.
 pub fn handle_update_ref(ctx: &CliContext) {
     let mut delete = false;
-    let mut positional: Vec<String> = Vec::new();
-    for argument in &ctx.args {
-        match argument.as_str() {
+    let mut positional: Vec<&str> = Vec::new();
+    let mut cursor = 0;
+    while cursor < ctx.args.len() {
+        let argument = ctx.args[cursor].as_str();
+        match argument {
             "-h" | "--help" => {
                 print_update_ref_help();
                 return;
             }
             "-d" | "--delete" => delete = true,
+            "--token" => {
+                let Some(_) = ctx.args.get(cursor + 1) else {
+                    fail_usage("update-ref: --token requires a value");
+                };
+                cursor += 1;
+            }
+            other if other.starts_with("--token=") => {}
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("update-ref: unknown option '{other}'"));
             }
-            other => positional.push(other.to_string()),
+            other => positional.push(other),
         }
+        cursor += 1;
     }
 
-    let Some(ref_name) = positional.first() else {
+    let Some(ref_name) = positional.first().copied() else {
         fail_usage("update-ref requires a reference name");
     };
     if let Err(reason) = validate_ref_name(ref_name) {
@@ -102,45 +115,90 @@ pub fn handle_update_ref(ctx: &CliContext) {
     let ref_store = DiskRefStore::new(&ctx.git_dir);
 
     if delete {
-        assert_ref_mutation_allowed(&ctx.git_dir, ref_name, true);
-        delete_ref(&ref_store, ref_name, positional.get(1));
+        assert_ref_mutation_allowed(&ctx.git_dir, &ctx.args, ref_name, true);
+        delete_ref(&ref_store, ref_name, positional.get(1).copied());
     }
 
-    let Some(new_value) = positional.get(1) else {
+    let Some(new_value) = positional.get(1).copied() else {
         // With no value Git prints the current one; that is a read, not a no-op, and returning
         // silently would look identical to a successful update.
         print_current_ref(&ref_store, ref_name);
     };
 
-    assert_ref_mutation_allowed(&ctx.git_dir, ref_name, false);
-    write_ref(ctx, &ref_store, ref_name, new_value, positional.get(2));
+    assert_ref_mutation_allowed(&ctx.git_dir, &ctx.args, ref_name, false);
+    write_ref(
+        ctx,
+        &ref_store,
+        ref_name,
+        new_value,
+        positional.get(2).copied(),
+    );
 }
 
-fn assert_ref_mutation_allowed(git_dir: &std::path::Path, ref_name: &str, is_delete: bool) {
-    let floor = fg_gate::BranchGovernanceFloor::resolve(git_dir);
-    let human_authorized = fg_gate::authority::resolve_authority_secret(git_dir).is_ok();
+fn assert_ref_mutation_allowed(
+    git_dir: &std::path::Path,
+    args: &[String],
+    ref_name: &str,
+    is_delete: bool,
+) {
+    let floor = BranchGovernanceFloor::resolve(git_dir);
+    if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
+        reject(CliTag::VERIFY_FAIL, err.to_string());
+    }
+    let effective_ref: std::borrow::Cow<'_, str> = if ref_name == "HEAD" {
+        match DiskRefStore::new(git_dir).read_symbolic_ref("HEAD") {
+            Ok(Some(target)) => std::borrow::Cow::Owned(target),
+            _ => std::borrow::Cow::Borrowed(ref_name),
+        }
+    } else {
+        std::borrow::Cow::Borrowed(ref_name)
+    };
+    let checked_ref = effective_ref.as_ref();
+    let human_authorized = verify_human_authority(git_dir, extract_token_arg(args)).is_ok();
     if let Err(err) =
-        fg_gate::BranchGuard::check_ref_mutation(&floor, ref_name, is_delete, human_authorized)
+        BranchGuard::check_ref_mutation(&floor, checked_ref, is_delete, human_authorized)
     {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
+    if !is_delete
+        && floor.tier == BranchEnforcementTier::Strict
+        && !human_authorized
+        && !checked_ref.starts_with(fg_core::constants::REF_TELEMETRY_PREFIX)
+        && checked_ref != "HEAD"
+    {
+        let parsed = match FractalRef::from_git_ref_checked(checked_ref, &floor.spec) {
+            Ok(parsed) => parsed,
+            Err(err) => reject(CliTag::VERIFY_FAIL, err.to_string()),
+        };
+        let actor = ActorIdentity::agent(AgentPushContext {
+            agent_uid: "taxis-update-ref".into(),
+            cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+            role: "worker".into(),
+            is_force_push: false,
+        });
+        if let Err(err) =
+            PreReceiveGuard::assert_actor_authorized(&parsed, &actor, &TaxisPolicy::rust_strict())
+        {
+            reject(CliTag::AUTHORITY_BREACH, err.to_string());
+        }
+    }
+    let work_root = super::repo_view::resolve_work_root(git_dir);
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        git_dir,
+        &work_root,
+        fg_core::models::HookPhase::PreRefUpdate,
+        checked_ref,
+        &[],
+        false,
+    );
 }
 
-/// Deletes a ref, honouring the optional expected-value guard.
-fn delete_ref(ref_store: &DiskRefStore, ref_name: &str, expected: Option<&String>) -> ! {
-    let previous = match ref_store.get_ref(ref_name) {
-        Ok(Some(oid)) => oid,
-        Ok(None) => fail_fatal(format!("cannot lock ref '{ref_name}': no such ref")),
-        Err(read_err) => fail_fatal(format!("read ref '{ref_name}': {read_err}")),
-    };
-    // Git's old-value argument is a compare-and-swap guard; honouring it is what makes `update-ref`
-    // safe for concurrent agents, so a mismatch must abort rather than delete blindly.
-    if let Some(expected_text) = expected {
-        assert_expected_value(ref_name, expected_text, Some(previous));
-    }
-    match ref_store.delete_ref(ref_name) {
+/// Deletes a ref, enforcing compare-and-swap inside `DiskRefStore` lock.
+fn delete_ref(ref_store: &DiskRefStore, ref_name: &str, expected: Option<&str>) -> ! {
+    let expected_oid = expected.map(parse_expected_oid);
+    match ref_store.delete_ref_cas(ref_name, expected_oid.as_ref()) {
         Ok(true) => {
-            fg_core::diag_info!("refs", "deleted ref {ref_name} (was {})", previous.to_hex());
+            fg_core::diag_info!("refs", "deleted ref {ref_name}");
             std::process::exit(0)
         }
         Ok(false) => fail_fatal(format!("cannot lock ref '{ref_name}': no such ref")),
@@ -166,7 +224,7 @@ fn write_ref(
     ref_store: &DiskRefStore,
     ref_name: &str,
     new_value: &str,
-    expected: Option<&String>,
+    expected: Option<&str>,
 ) -> ! {
     let view = RepoView::open_or_exit(ctx);
     let target = match resolve_any_object(&view, new_value) {
@@ -174,19 +232,16 @@ fn write_ref(
         Err(resolve_err) => fail_fatal(format!("{new_value}: {resolve_err}")),
     };
 
-    let previous = ref_store.get_ref(ref_name).ok().flatten();
-    if let Some(expected_text) = expected {
-        assert_expected_value(ref_name, expected_text, previous);
-    }
-
-    match ref_store.update_ref(ref_name, &target, previous.as_ref()) {
+    let expected_oid = expected.map(parse_expected_oid);
+    match ref_store.update_ref(ref_name, &target, expected_oid.as_ref()) {
         Ok(()) => {
             fg_core::diag_info!(
                 "refs",
                 "updated ref {ref_name}: {} -> {}",
-                previous
+                expected_oid
+                    .filter(|oid| *oid != Oid::ZERO)
                     .map(|oid| oid.to_hex())
-                    .unwrap_or_else(|| "(none)".to_string()),
+                    .unwrap_or_else(|| "(none-or-unchecked)".to_string()),
                 target.to_hex()
             );
             std::process::exit(0)
@@ -223,13 +278,41 @@ pub fn handle_symbolic_ref(ctx: &CliContext) {
     let ref_store = DiskRefStore::new(view.git_dir());
 
     if opts.delete {
-        assert_ref_mutation_allowed(view.git_dir(), name, true);
+        assert_ref_mutation_allowed(view.git_dir(), &ctx.args, name, true);
         delete_symbolic_ref(&ref_store, name, opts.quiet);
         return;
     }
 
     if let Some(target) = opts.positional.get(1) {
-        assert_ref_mutation_allowed(view.git_dir(), target, false);
+        if target.starts_with(fg_core::constants::REF_TELEMETRY_PREFIX)
+            || target.starts_with(fg_core::constants::refs::REF_AUDIT_PREFIX)
+        {
+            reject(
+                CliTag::VERIFY_FAIL,
+                format!("FGT-TOP-001: cannot point symbolic ref '{name}' at append-only evidence '{target}'"),
+            );
+        }
+        if name == "HEAD" {
+            let floor = BranchGovernanceFloor::resolve(view.git_dir());
+            if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
+                reject(CliTag::VERIFY_FAIL, err.to_string());
+            }
+            if floor.tier == BranchEnforcementTier::Strict {
+                if let Err(err) = FractalRef::from_git_ref_checked(target, &floor.spec) {
+                    reject(CliTag::VERIFY_FAIL, err.to_string());
+                }
+            }
+            super::pipeline_hooks::dispatch_lifecycle_phase(
+                view.git_dir(),
+                view.work_root(),
+                fg_core::models::HookPhase::PreRefUpdate,
+                target,
+                &[],
+                false,
+            );
+        } else {
+            assert_ref_mutation_allowed(view.git_dir(), &ctx.args, name, false);
+        }
         match ref_store.write_symbolic_ref(name, target) {
             Ok(()) => {
                 fg_core::diag_info!("refs", "pointed {name} at {target}");
@@ -244,28 +327,38 @@ pub fn handle_symbolic_ref(ctx: &CliContext) {
 
 /// Parses command-line options for `taxis symbolic-ref`, returning `None` if `--help` was requested.
 fn parse_symbolic_ref_args(args: &[String]) -> Option<SymbolicRefOptions> {
-    let mut opts = SymbolicRefOptions {
-        quiet: false,
-        short: false,
-        delete: false,
-        positional: Vec::new(),
-    };
+    let mut quiet = false;
+    let mut short = false;
+    let mut delete = false;
+    let mut raw_positional: Vec<&str> = Vec::new();
     let mut cursor = 0;
     while cursor < args.len() {
         match args[cursor].as_str() {
             "-h" | "--help" => return None,
-            "-q" | "--quiet" => opts.quiet = true,
-            "--short" => opts.short = true,
-            "-d" | "--delete" => opts.delete = true,
+            "-q" | "--quiet" => quiet = true,
+            "--short" => short = true,
+            "-d" | "--delete" => delete = true,
             "-m" if cursor + 1 < args.len() => cursor += 1,
+            "--token" => {
+                if cursor + 1 >= args.len() {
+                    fail_usage("symbolic-ref: --token requires a value");
+                }
+                cursor += 1;
+            }
+            other if other.starts_with("--token=") => {}
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("symbolic-ref: unknown option '{other}'"));
             }
-            other => opts.positional.push(other.to_string()),
+            other => raw_positional.push(other),
         }
         cursor += 1;
     }
-    Some(opts)
+    Some(SymbolicRefOptions {
+        quiet,
+        short,
+        delete,
+        positional: raw_positional.into_iter().map(str::to_owned).collect(),
+    })
 }
 
 /// Deletes a symbolic reference, honouring `-q`.
@@ -306,7 +399,7 @@ fn read_and_print_symbolic_ref(ref_store: &DiskRefStore, name: &str, flags: (boo
 /// Dispatches `taxis merge-base`.
 pub fn handle_merge_base(ctx: &CliContext) {
     let mut is_ancestor = false;
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
     for argument in &ctx.args {
         match argument.as_str() {
             "-h" | "--help" => {
@@ -317,7 +410,7 @@ pub fn handle_merge_base(ctx: &CliContext) {
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("merge-base: unknown option '{other}'"));
             }
-            other => positional.push(other.to_string()),
+            other => positional.push(other),
         }
     }
 
@@ -326,18 +419,20 @@ pub fn handle_merge_base(ctx: &CliContext) {
     }
 
     let view = RepoView::open_or_exit(ctx);
-    let left = resolve_commit(&view, &positional[0]);
-    let right = resolve_commit(&view, &positional[1]);
+    let left = resolve_commit(&view, positional[0]);
+    let right = resolve_commit(&view, positional[1]);
 
     if is_ancestor {
         // A predicate reported through the exit status and nothing else. Printing the ref name here
         // would corrupt a shell conditional's intent, because `--is-ancestor` answers a yes/no
         // question and callers only read the status.
-        let verdict = ancestor_reachability(&view, &right).contains(&left);
+        let verdict = is_ancestor_commit(&view, &left, &right);
         std::process::exit(if verdict { 0 } else { EXIT_NO_MATCH });
     }
 
-    match best_common_ancestor(&view, &left, &right) {
+    let mut best = find_best_common_ancestors(&view, &left, &right);
+    best.sort_unstable();
+    match best.into_iter().next() {
         Some(base) => println!("{}", base.to_hex()),
         None => std::process::exit(EXIT_NO_MATCH),
     }
@@ -369,29 +464,14 @@ fn validate_ref_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Enforces the compare-and-swap guard passed as the old-value argument.
-fn assert_expected_value(ref_name: &str, expected_text: &str, actual: Option<Oid>) {
+/// Parses the optional old-value CAS argument into an OID (`Oid::ZERO` means must-not-exist).
+fn parse_expected_oid(expected_text: &str) -> Oid {
     if expected_text == "0000000000000000000000000000000000000000" {
-        // The all-zero sentinel means "must not exist yet", which is how a caller creates a ref
-        // atomically without clobbering a concurrent writer.
-        if actual.is_some() {
-            fail_fatal(format!(
-                "cannot lock ref '{ref_name}': reference already exists"
-            ));
-        }
-        return;
+        return Oid::ZERO;
     }
-    let expected = match Oid::from_hex(expected_text) {
+    match Oid::from_hex(expected_text) {
         Ok(oid) => oid,
         Err(parse_err) => fail_fatal(format!("{expected_text}: {parse_err}")),
-    };
-    if actual != Some(expected) {
-        fail_fatal(format!(
-            "cannot lock ref '{ref_name}': is at {} but expected {expected_text}",
-            actual
-                .map(|oid| oid.to_hex())
-                .unwrap_or_else(|| "(none)".to_string())
-        ));
     }
 }
 
@@ -416,51 +496,4 @@ fn resolve_commit(view: &RepoView, spec: &str) -> Oid {
         Ok(_) => fail_fatal(format!("{spec}: not a commit")),
         Err(object_err) => fail_fatal(format!("{spec}: {object_err}")),
     }
-}
-
-/// Collects every commit reachable from `tip`, including `tip` itself.
-fn ancestor_reachability(view: &RepoView, tip: &Oid) -> HashSet<Oid> {
-    let mut seen = HashSet::new();
-    let mut stack = vec![*tip];
-    while let Some(current) = stack.pop() {
-        if !seen.insert(current) {
-            continue;
-        }
-        if let Ok(object) = view.object(&current) {
-            if let Ok(record) = parse_commit_record(current, &object.payload) {
-                stack.extend(record.parents.iter().copied());
-            }
-        }
-    }
-    seen
-}
-
-/// Finds the best common ancestor: a common one that no other common ancestor supersedes.
-fn best_common_ancestor(view: &RepoView, left: &Oid, right: &Oid) -> Option<Oid> {
-    let left_ancestors = ancestor_reachability(view, left);
-    let right_ancestors = ancestor_reachability(view, right);
-    let mut common: Vec<Oid> = left_ancestors
-        .intersection(&right_ancestors)
-        .copied()
-        .collect();
-    if common.is_empty() {
-        return None;
-    }
-    if common.len() == 1 {
-        return common.pop();
-    }
-
-    // An ancestor that is itself reachable from another common ancestor is not "best": the later one
-    // is strictly closer to both tips, which is what `git merge-base` reports.
-    let mut best: Vec<Oid> = Vec::new();
-    for candidate in &common {
-        let dominated = common.iter().any(|other| {
-            other != candidate && ancestor_reachability(view, other).contains(candidate)
-        });
-        if !dominated {
-            best.push(*candidate);
-        }
-    }
-    best.sort_unstable_by_key(|oid| oid.to_hex());
-    best.into_iter().next()
 }

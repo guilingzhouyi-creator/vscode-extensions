@@ -39,30 +39,30 @@ static func teardown_env() -> void:
 	remove_test_dir_recursive("user://test_chain_accounts")
 	remove_test_dir_recursive("user://test_chain_worlds")
 	for test_slot_id in ["slot_99", "slot_guard_05", "slot_empty_strict", "slot_empty_force"]:
-		for ext in [".kalar_save", ".bak", ".tmp", ".sav"]:
-			var vault_file_path := "user://offline_vault/%s%s" % [test_slot_id, ext]
+		for extension in [".kalar_save", ".bak", ".tmp", ".sav"]:
+			var vault_file_path := "user://offline_vault/%s%s" % [test_slot_id, extension]
 			if FileAccess.file_exists(vault_file_path):
 				DirAccess.remove_absolute(vault_file_path)
 
 ## 递归删除测试临时目录
-static func remove_test_dir_recursive(dir_path: String) -> void:
-	if not DirAccess.dir_exists_absolute(dir_path):
+static func remove_test_dir_recursive(directory_path: String) -> void:
+	if not DirAccess.dir_exists_absolute(directory_path):
 		return
-	var dir_access := DirAccess.open(dir_path)
-	if dir_access == null:
+	var directory_access := DirAccess.open(directory_path)
+	if directory_access == null:
 		return
-	dir_access.list_dir_begin()
-	var file_name := dir_access.get_next()
+	directory_access.list_dir_begin()
+	var file_name := directory_access.get_next()
 	while not file_name.is_empty():
 		if file_name != "." and file_name != "..":
-			var sub := dir_path.path_join(file_name)
-			if dir_access.current_is_dir():
+			var sub := directory_path.path_join(file_name)
+			if directory_access.current_is_dir():
 				remove_test_dir_recursive(sub)
 			else:
 				DirAccess.remove_absolute(sub)
-		file_name = dir_access.get_next()
-	dir_access.list_dir_end()
-	DirAccess.remove_absolute(dir_path)
+		file_name = directory_access.get_next()
+	directory_access.list_dir_end()
+	DirAccess.remove_absolute(directory_path)
 
 ## 向测试运行时分发结构化请求指令
 static func dispatch(
@@ -73,5 +73,5 @@ static func dispatch(
 	account_id: String = "",
 	character_id: String = ""
 ) -> UnifiedResponseEnvelopeDTO:
-	var req := UnifiedProtocolFactory.create_human_request(domain, action_type, payload, token, account_id, character_id)
-	return UnifiedProtocolDispatcher.dispatch_request(req)
+	var request_envelope := UnifiedProtocolFactory.create_human_request(domain, action_type, payload, token, account_id, character_id)
+	return UnifiedProtocolDispatcher.dispatch_request(request_envelope)

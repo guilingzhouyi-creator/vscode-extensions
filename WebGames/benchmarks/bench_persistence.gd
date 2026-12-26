@@ -21,7 +21,7 @@ static func run_benchmarks() -> Dictionary:
 	GameConfig.ensure_loaded()
 
 	var payload := _build_payload()
-	var json_str := JSON.stringify(payload, "\t")
+	var json_text := JSON.stringify(payload, "\t")
 
 	metrics.append(BenchHarness.measure(
 		"JSON.stringify 存档信封序列化", 20_000,
@@ -30,11 +30,11 @@ static func run_benchmarks() -> Dictionary:
 	var json_parser := JSON.new()
 	metrics.append(BenchHarness.measure(
 		"JSON.parse 存档信封反序列化", 20_000,
-		func(): json_parser.parse(json_str)
+		func(): json_parser.parse(json_text)
 	))
 	metrics.append(BenchHarness.measure(
 		"SaveManager.compute_sha256 完整性签名", 20_000,
-		func(): SaveManager.compute_sha256(json_str)
+		func(): json_text.sha256_text()
 	))
 
 	# 完整 保存→读取 往返（含原子写 + SHA-256 校验），迭代压低避免磁盘抖动
@@ -61,8 +61,8 @@ static func _build_payload() -> Dictionary:
 	wallet.gold = 7
 	wallet.mana_monocrystals = 3
 	var items: Array = []
-	for i in range(60):
-		items.append({ "uid": "item_%04d" % i, "tid": "iron_sword", "count": (i % 9) + 1 })
+	for slot_index in range(60):
+		items.append({ "uid": "item_%04d" % slot_index, "tid": "iron_sword", "count": (slot_index % 9) + 1 })
 	return {
 		"wallet": {
 			"copper": wallet.copper, "silver": wallet.silver,
@@ -75,8 +75,8 @@ static func _build_payload() -> Dictionary:
 
 ## 删除基准探针存档（保持环境干净、可重复执行）
 static func _cleanup_probe() -> void:
-	var save_dir: String = GameConfig.get_string("infrastructure.persistence", "save_dir", "user://saves/")
-	var ext: String = GameConfig.get_string("infrastructure.persistence", "save_extension", ".kalar_save")
-	var probe := save_dir + BENCH_SAVE_NAME + ext
+	var save_directory: String = GameConfig.get_string("infrastructure.persistence", "save_dir", "user://saves/")
+	var save_extension: String = GameConfig.get_string("infrastructure.persistence", "save_extension", ".kalar_save")
+	var probe := save_directory + BENCH_SAVE_NAME + save_extension
 	if FileAccess.file_exists(probe):
 		DirAccess.remove_absolute(probe)

@@ -14,46 +14,46 @@ class_name RealEscMenuService
 extends "res://frontend/domain_boundary/interfaces/i_esc_menu_service.gd"
 
 func _dispatch_esc_action(action_type: String, extra_payload: Dictionary, result_callback: Callable) -> void:
-	RealProtocolBridge.dispatch_active_session("world_state", action_type, extra_payload, result_callback)
+	RealProtocolBridge.dispatch_active_session(EscMenuProtocol.DOMAIN, action_type, extra_payload, result_callback)
 
 ## 异步拉取 ESC 菜单可用状态
 func get_menu_state_async(result_callback: Callable) -> void:
-	_dispatch_esc_action("ESC_GET_MENU_STATE", {}, result_callback)
+	_dispatch_esc_action(EscMenuProtocol.ACTION_GET_MENU_STATE, {}, result_callback)
 
 ## 异步查询当前存储安全就绪度
 func query_readiness_async(result_callback: Callable, context_flags: Dictionary = {}) -> void:
-	_dispatch_esc_action("ESC_QUERY_READINESS", context_flags, result_callback)
+	_dispatch_esc_action(EscMenuProtocol.ACTION_QUERY_READINESS, context_flags, result_callback)
 
 ## 异步请求暂停游戏
 func pause_game_async(result_callback: Callable) -> void:
-	_dispatch_esc_action("ESC_PAUSE_GAME", {}, result_callback)
+	_dispatch_esc_action(EscMenuProtocol.ACTION_PAUSE_GAME, {}, result_callback)
 
 ## 异步请求恢复游戏运行
 func resume_game_async(result_callback: Callable) -> void:
-	_dispatch_esc_action("ESC_RESUME_GAME", {}, result_callback)
+	_dispatch_esc_action(EscMenuProtocol.ACTION_RESUME_GAME, {}, result_callback)
 
 ## 异步请求安全存盘
 func request_save_async(target_slot: String, is_quicksave: bool, result_callback: Callable) -> void:
 	var slot_to_save := target_slot if not target_slot.is_empty() else WorldSessionRuntimeService.get_active_slot_id()
-	_dispatch_esc_action("ESC_SAVE_GAME", {
+	_dispatch_esc_action(EscMenuProtocol.ACTION_SAVE_GAME, {
 		"slot_id": slot_to_save,
 		"is_quicksave": is_quicksave
 	}, result_callback)
 
 ## 异步应用 ESC 设置调整
 func apply_settings_async(settings_patch: Dictionary, result_callback: Callable) -> void:
-	_dispatch_esc_action("ESC_APPLY_SETTINGS", settings_patch, result_callback)
+	_dispatch_esc_action(EscMenuProtocol.ACTION_APPLY_SETTINGS, settings_patch, result_callback)
 
 ## 异步请求退出世界退回网关
 func exit_to_gateway_async(result_callback: Callable, auto_save: bool = true, allow_skip_unsaved: bool = false) -> void:
-	_dispatch_esc_action("ESC_EXIT_TO_GATEWAY", {
+	_dispatch_esc_action(EscMenuProtocol.ACTION_EXIT_TO_GATEWAY, {
 		"auto_save": auto_save,
 		"allow_skip_unsaved_exit": allow_skip_unsaved
 	}, result_callback)
 
 ## 异步请求安全优雅退出游戏
 func quit_game_async(result_callback: Callable, save_before_quit: bool = true, require_save_success: bool = false, force_quit: bool = false) -> void:
-	_dispatch_esc_action("ESC_QUIT_GAME", {
+	_dispatch_esc_action(EscMenuProtocol.ACTION_QUIT_GAME, {
 		"slot_id": WorldSessionRuntimeService.get_active_slot_id(),
 		"save_before_quit": save_before_quit,
 		"require_save_success": require_save_success,

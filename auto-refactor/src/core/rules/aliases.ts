@@ -6,7 +6,7 @@
  *     will be emitted under
  * Dependencies & Triggers: ./registry for the definition set, ./types for RULE_ID_PATTERN;
  *     consumed by the suppression matcher, by consumers migrating a baseline, and by
- *     scripts/validate-rule-aliases.js in `npm test`
+ *     `npm run validate-rule-aliases` (`tests/unit/quality/validate-rule-aliases.test.ts`).
  * Responsibilities: Publish `LEGACY_RULE_ALIASES` (legacy id -> canonical id) plus
  *     `canonicalRuleId()` / `toCanonicalRuleId()` / `areAliasForms()` /
  *     `isCanonical3LetterForm()`; keep the mapping complete (every `canonical: false`
@@ -64,24 +64,6 @@ export const LEGACY_RULE_ALIASES: Readonly<Record<string, string>> = Object.free
     'unused-export': 'DEP-UNX-001',
     'unused-module': 'DEP-UNM-001',
 });
-
-/**
- * Query lifecycle metadata for a given rule alias candidate under 4D-ECE governance.
- *
- * @param ruleId - Potential legacy alias identifier.
- * @returns Metadata descriptor or undefined if ruleId is not a legacy alias.
- */
-export function getLegacyRuleMetadata(ruleId: string): LegacyRuleAliasMetadata | undefined {
-    const canonicalId = LEGACY_RULE_ALIASES[ruleId];
-    if (!canonicalId) {
-        return undefined;
-    }
-    return {
-        canonicalId,
-        sunsetVersion: LEGACY_RULE_SUNSET_VERSION,
-        isDeprecated: true,
-    };
-}
 
 /**
  * Resolve any rule id to the canonical id that decides its identity.

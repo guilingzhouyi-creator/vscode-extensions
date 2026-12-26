@@ -21,8 +21,8 @@ pub const TAXC_MAGIC: [u8; 4] = *b"TAXC";
 /// every container this writer produces.
 pub const TAXC_MAGIC_WORD: u32 = u32::from_le_bytes(TAXC_MAGIC);
 
-/// Format version understood by this build.
-pub const TAXC_FORMAT_VERSION: u16 = 1;
+/// Format version understood by this build (TAXC v2 includes mandatory `CONF` section).
+pub const TAXC_FORMAT_VERSION: u16 = 2;
 
 /// Byte length of the container header.
 pub const HEADER_LEN: usize = 24;
@@ -53,17 +53,14 @@ pub const MAX_RECORD_COUNT: usize = 16 * 1024 * 1024;
 /// Ceiling on the byte length of any single length-prefixed string field.
 pub const MAX_FIELD_LEN: usize = 1 << 20;
 
+/// Bounded ceiling on any single TAXC section payload (64 MiB).
+pub const MAX_SECTION_PAYLOAD_LEN: u64 = 64 * 1024 * 1024;
+
 /// Minimum viable container length: header, trailer, and zero sections.
 pub const MIN_CONTAINER_LEN: usize = HEADER_LEN + TRAILER_LEN;
 
-/// Header flag: one or more section payloads are zlib-compressed.
-pub const FLAG_ZLIB_SECTIONS: u16 = 1 << 0;
-
 /// Header flag: the container is logically read-only.
 pub const FLAG_READ_ONLY: u16 = 1 << 1;
-
-/// Section flag: this section's payload is zlib-compressed.
-pub const SECTION_FLAG_ZLIB: u32 = 1 << 0;
 
 /// Conventional branch a freshly initialized repository has its head attached to.
 pub const DEFAULT_BRANCH_REF: &str = "refs/heads/main";
@@ -75,14 +72,4 @@ pub const CONTAINER_FILE_NAME: &str = "repo.txc";
 pub const OBJECTS_DIR_NAME: &str = "objects";
 
 /// Name of the directory, inside a repository directory, that holds the write-ahead journal.
-pub const JOURNAL_DIR_NAME: &str = "log";
-
-/// Name of the guard file written inside a repository directory.
-///
-/// The file is named `.git` on purpose: Git treats a directory containing `.git` as a repository
-/// root and stops descending into it, which is what keeps `git add -A` from swallowing the native
-/// store's contents into the host repository's index.
-pub const GUARD_FILE_NAME: &str = ".git";
-
-/// Contents of the guard file: a self-referential gitdir pointer.
-pub const GUARD_FILE_CONTENT: &str = "gitdir: .\n";
+pub const JOURNAL_DIR_NAME: &str = "journal";

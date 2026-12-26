@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/world_boss/configurable_phase_transition_fsm.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/world_boss.json | 信号: EventBus 领域广播
-# 职责说明: 判定首领血量归零切阶段、触发全屏转相清场机制与狂暴激怒 倍率与文案由 config/domains/world_boss.json、narratives/world_boss.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/world_boss.json | 信号: EventBus 领域广播
+# 职责说明: 判定首领血量归零切阶段、触发全屏转相清场机制与狂暴激怒 倍率与文案由 config/domains/world_boss.json、
+# narratives/world_boss.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -16,7 +18,7 @@ static func apply_boss_damage(
 	attacker_id: String,
 	damage: float
 ) -> Dictionary:
-	# L9-b（）：击败终态锁存——已击败首领不再受理伤害/结算（一次性语义 Inv-ON-1）
+	# 击败终态锁存：已击败首领不再受理伤害或结算（一次性语义 Inv-ON-1）
 	if boss.is_defeated:
 		return {
 			"actual_damage": 0.0,
@@ -59,8 +61,7 @@ static func apply_boss_damage(
 			EventBusCore.get_instance().emit_narrative_by_key(
 				"world_boss/phase_transition", "eco_swarm", [boss.boss_title, boss.current_phase_index]
 			)
-			# 补发（）：纯结构化通道——narratives 无 world_boss.phase_transition
-			# 文案键（既有斜杠叙事键保留），EventBus 解析不出即只广播 domain_event
+			# 同步广播纯结构化领域事件（narratives 无 world_boss.phase_transition 文案键，仅推送事件载荷）
 			EventBusCore.get_instance().emit_domain_event("world_boss.phase_transition", {
 				"args": [boss.boss_title, boss.current_phase_index],
 				"summary": {

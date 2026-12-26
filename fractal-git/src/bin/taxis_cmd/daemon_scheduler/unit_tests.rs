@@ -8,25 +8,43 @@
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "ast-gate")]
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
+    #[cfg(feature = "ast-gate")]
+    use std::sync::Mutex;
+    use std::sync::{mpsc, Arc};
 
+    #[cfg(feature = "ast-gate")]
     use fg_core::constants::git::{OBJ_BLOB, OBJ_COMMIT};
+    #[cfg(feature = "ast-gate")]
     use fg_core::models::FileMode;
+    #[cfg(feature = "ast-gate")]
     use fg_core::traits::{OdbStore, RefStore};
+    #[cfg(feature = "ast-gate")]
     use fg_index::InMemoryIndexTree;
+    #[cfg(feature = "ast-gate")]
     use fg_topology::refs::DiskRefStore;
+    #[cfg(feature = "ast-gate")]
     use fractal_git::LooseOdb;
 
-    use super::super::cycle::load_committed_ref_snapshot;
+    #[cfg(feature = "ast-gate")]
+    use super::super::cycle::{
+        dispatch_scheduled_cycle, load_committed_ref_snapshot, CycleDispatchArgs,
+    };
     use super::super::eloc_diff::diff_file_semantic_eloc;
+    #[cfg(feature = "ast-gate")]
     use super::super::hydration::bootstrap_scheduler_telemetry;
     use super::super::loop_batch::drain_burst_triggers;
+    #[cfg(feature = "ast-gate")]
     use super::super::materialize::{materialize_cloned_snapshot, MaterializeArgs};
     use super::super::*;
+    #[cfg(feature = "ast-gate")]
+    use crate::taxis_cmd::daemon::daemon_runtime::DaemonHotSession;
+    #[cfg(feature = "ast-gate")]
     use crate::taxis_cmd::daemon::daemon_transport::resolve_taxis_runtime_dir;
 
+    #[cfg(feature = "ast-gate")]
     fn write_test_commit(
         odb: &LooseOdb,
         git_dir: &Path,
@@ -92,6 +110,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "ast-gate")]
     #[test]
     fn scheduler_dedupes_idle_tree_and_hydrates_wal_after_restart() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -121,6 +140,18 @@ mod tests {
         .expect("first audit");
         assert!(first_audit.is_some());
 
+        let session = Arc::new(Mutex::new(DaemonHotSession::open(&git_dir)));
+        let scheduled = CycleDispatchArgs {
+            git_dir: &git_dir,
+            session: &session,
+            telemetry: &telemetry,
+            source_ref: Some("refs/heads/main"),
+            archetype: ProjectArchetype::Library,
+            force: false,
+        };
+        let idle_schedule = dispatch_scheduled_cycle(&scheduled).expect("scheduled idle audit");
+        assert!(idle_schedule.is_none());
+
         let dup_snapshot = load_committed_ref_snapshot(&git_dir, "refs/heads/main")
             .expect("load snap")
             .expect("commit present");
@@ -135,16 +166,9 @@ mod tests {
         .expect("idle dedup check");
         assert!(skipped_idle.is_none());
 
-        let forced_snapshot = load_committed_ref_snapshot(&git_dir, "refs/heads/main")
-            .expect("reload snap")
-            .expect("commit present");
-        let forced_audit = materialize_cloned_snapshot(MaterializeArgs {
-            git_dir: &git_dir,
-            telemetry: &telemetry,
-            source_ref: Some("refs/heads/main"),
-            archetype: ProjectArchetype::Library,
+        let forced_audit = dispatch_scheduled_cycle(&CycleDispatchArgs {
             force: true,
-            cloned: forced_snapshot,
+            ..scheduled
         })
         .expect("forced re-audit");
         assert!(forced_audit.is_some());
@@ -168,5 +192,31 @@ mod tests {
 
         assert_eq!(diff_file_semantic_eloc(baseline, comment_only), 0);
         assert_eq!(diff_file_semantic_eloc(baseline, semantic_edit), 2);
+    }
+
+    #[test]
+    fn audited_baselines_evicts_oldest_beyond_64_refs() {
+        use super::super::wal_telemetry::{insert_bounded_baseline, MAX_AUDITED_BASELINES};
+        use std::collections::BTreeMap;
+
+        let mut baselines = BTreeMap::new();
+        let instance_key = 0xdead_beefusize;
+        for idx in 0..(MAX_AUDITED_BASELINES + 10) {
+            let key = format!("refs/fractal/audit/cell/c{idx}/main");
+            insert_bounded_baseline(
+                instance_key,
+                &mut baselines,
+                key,
+                AuditedSnapshotBaseline {
+                    tree_oid: Oid::ZERO,
+                    composite_score: 90.0,
+                    sqale_minutes: 0.0,
+                    blobs: BTreeMap::new(),
+                },
+            );
+        }
+        assert_eq!(baselines.len(), MAX_AUDITED_BASELINES);
+        assert!(!baselines.contains_key("refs/fractal/audit/cell/c0/main"));
+        assert!(baselines.contains_key("refs/fractal/audit/cell/c73/main"));
     }
 }

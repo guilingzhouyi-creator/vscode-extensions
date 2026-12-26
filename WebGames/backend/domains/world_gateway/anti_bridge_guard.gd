@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/anti_bridge_guard.gd
 # 架构定位: Domain Security Guard / Anti-Privilege Escalation
-# 依赖与触发: 上游: WorldGatewayFSM, GameModeRoutingSolver | 下游: EventBus | 配置: config/domains/world_gateway/core.json
+# 依赖与触发: 上游: WorldGatewayFSM, GameModeRoutingSolver | 下游: EventBus | 配置:
+# config/domains/world_gateway/core.json
 # 职责说明: 拦截跨模式热切换、单机槽位跨界渗透联机与单机网络广播越权
 # 退出语义与设计依据: 业务领域第一性原理与气密级防越权安全规范
 # ==============================================================================
@@ -103,6 +104,7 @@ static func _check_multiplayer_authorization(probe_report: Variant) -> Dictionar
 
 ## 校验存档槽位模式亲和性（阻断单机槽位跨界渗透至联机界域）
 static func validate_slot_mode_affinity(slot_mode: int, target_mode: int, slot_mods: Array = []) -> Dictionary:
+	# 拦截单机存档槽位跨界进入联机模式及槽位模式不匹配
 	if slot_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER and target_mode == WorldGatewayModel.GameMode.MULTIPLAYER:
 		return {
 			"allowed": false,
@@ -117,9 +119,10 @@ static func validate_slot_mode_affinity(slot_mode: int, target_mode: int, slot_m
 			"message": GameConfig.msg_fmt("world_gateway", "slot_mode_mismatch", {"slot_mode": slot_mode, "target_mode": target_mode})
 		}
 
+	# 联机模式下严禁携带任何第三方非官方模组槽位
 	if target_mode == WorldGatewayModel.GameMode.MULTIPLAYER and not slot_mods.is_empty():
 		for mod_entry in slot_mods:
-			if not _is_vanilla_pack(mod_entry):
+			if not is_vanilla_pack(mod_entry):
 				return {
 					"allowed": false,
 					"error_code": SECURITY_ERR_SLOT_MODE_POISONING,
@@ -134,10 +137,6 @@ static func validate_slot_mode_affinity(slot_mode: int, target_mode: int, slot_m
 
 ## 判断指定模组项是否具有受信任官方基础包声明（废除裸 vanilla_/official_ 字符串前缀欺骗）
 static func is_vanilla_pack(mod_entry: Variant) -> bool:
-	return _is_vanilla_pack(mod_entry)
-
-## 受信任官方包声明底层解算（严格核验 is_official / pack_profile / trust_tier，拒绝伪造前缀字符串）
-static func _is_vanilla_pack(mod_entry: Variant) -> bool:
 	if mod_entry is String:
 		var clean_identifier := (mod_entry as String).strip_edges().to_lower()
 		if clean_identifier.is_empty():
@@ -174,6 +173,7 @@ static func _is_vanilla_pack(mod_entry: Variant) -> bool:
 
 ## 联机服务器权威模组清单（realm_mod_manifest）与本地已安装包的 SHA-256 摘要强核验
 static func verify_realm_mod_manifest(local_packs: Array, server_realm_manifest: Array) -> Dictionary:
+	# 索引本地已安装包并逐项比对服务器权威模组清单
 	var local_index: Dictionary = {}
 	for local_pack in local_packs:
 		_index_local_pack_metadata(local_pack, local_index)
@@ -185,6 +185,7 @@ static func verify_realm_mod_manifest(local_packs: Array, server_realm_manifest:
 	for required_entry in server_realm_manifest:
 		_check_realm_manifest_entry(required_entry, local_index, authorized_ids, authorized_set, mismatches)
 
+	# 存在版本或摘要失配即阻断，否则收集本地多余未授权包
 	if not mismatches.is_empty():
 		return {
 			"allowed": false,
@@ -210,6 +211,7 @@ static func verify_realm_mod_manifest(local_packs: Array, server_realm_manifest:
 	}
 
 
+## 提取本地 MOD 包版本与 SHA-256 元数据并写入索引表
 static func _index_local_pack_metadata(local_pack: Variant, target_index: Dictionary) -> void:
 	if local_pack is Dictionary:
 		var pack_map := local_pack as Dictionary
@@ -230,6 +232,7 @@ static func _index_local_pack_metadata(local_pack: Variant, target_index: Dictio
 			}
 
 
+## 校验单条服务器权威模组清单与本地元数据的版本及摘要一致性
 static func _check_realm_manifest_entry(
 	required_entry: Variant,
 	local_index: Dictionary,
@@ -237,6 +240,7 @@ static func _check_realm_manifest_entry(
 	authorized_set: Dictionary,
 	mismatches: Array[Dictionary]
 ) -> void:
+	# 校验条目格式、必填 pack_id 与本地安装存在性
 	if not (required_entry is Dictionary):
 		mismatches.append({"reason": "INVALID_ENTRY_TYPE"})
 		return
@@ -250,6 +254,7 @@ static func _check_realm_manifest_entry(
 	if not local_index.has(required_id):
 		mismatches.append({"pack_id": required_id, "reason": "MISSING_LOCAL_PACK"})
 		return
+	# 比对版本号与内容 SHA-256 摘要，通过后登记授权集合
 	var local_meta := local_index[required_id] as Dictionary
 	var local_version := str(local_meta.get("version", ""))
 	var local_sha := str(local_meta.get("content_sha256", ""))
@@ -264,6 +269,7 @@ static func _check_realm_manifest_entry(
 
 ## 校验模组界域纪律（联机模式拦截第三方非 Vanilla 模组，单机沙盒放行）
 static func validate_mod_realm_discipline(target_mode: int, active_mods: Array) -> Dictionary:
+	# 单机模式放行模组沙盒，联机模式逐项校验官方基础包资质
 	if target_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER:
 		return {
 			"allowed": true,
@@ -273,7 +279,7 @@ static func validate_mod_realm_discipline(target_mode: int, active_mods: Array) 
 
 	if target_mode == WorldGatewayModel.GameMode.MULTIPLAYER:
 		for mod_entry in active_mods:
-			if not _is_vanilla_pack(mod_entry):
+			if not is_vanilla_pack(mod_entry):
 				return {
 					"allowed": false,
 					"error_code": SECURITY_ERR_MULTIPLAYER_MOD_POISONING,

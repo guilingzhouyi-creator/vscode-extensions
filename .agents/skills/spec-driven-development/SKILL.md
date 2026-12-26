@@ -1,7 +1,7 @@
 ---
 name: spec-driven-development
 description: >-
-  【触发：clarify/design/rework/churn/spec/X-Y/contract/scope】Clarify ambiguous specs one question at a time, expose X-Y traps, and lock contracts before architecture edits.
+  【触发：clarify/design/rework/churn/spec/X-Y】Clarify ambiguous specs one question at a time; lock contracts pre-edit.
 ---
 
 # spec-driven-development — Single-Point Inquiry, Capability Map & Spec-First
@@ -11,14 +11,8 @@ Combines **Reverse ESR** and **Spec-Driven Development**: resolve ambiguity one 
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：无（通用方法论） → **本技能** → 无（通用方法论）；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：另 4 个领域支援
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：Draft 4-stage spec before building new gameplay → `spec-driven-development` + `webgames-workflow` + `test-benchmark-engineering`
+- **联动**：通用 → **本技能** → 通用（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；另 4 个领域支援）
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Activation Scope

@@ -18,6 +18,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const {
+  ensureLogDirectory,
+  writeAtomicFileSync,
+  rotateHistoryLedgerIfNeeded: rotateLedgerFile,
+} = require('./lib/atomic-ledger-io');
 
 const UTF8 = 'utf8';
 const DEFAULT_LOG_DIR = path.resolve(__dirname, '..', '..', '.audit-logs');
@@ -29,64 +34,16 @@ const RETAIN_HISTORY_LINES = 3000;
 const MAX_HISTORY_BYTES = 2 * 1024 * 1024; // 2 MB
 
 /**
- * Ensures the audit log target directory exists.
- *
- * @param {string} logDir - Target directory path
- */
-function ensureLogDirectory(logDir = DEFAULT_LOG_DIR) {
-  if (!fs.existsSync(logDir)) {
-    fs.mkdirSync(logDir, { recursive: true });
-  }
-}
-
-/**
- * Atomically writes data to a file using temporary file swap.
- *
- * @param {string} filePath - Destination file path
- * @param {string} content - Text content to write
- */
-function writeAtomicFileSync(filePath, content) {
-  const tmpPath = `${filePath}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, content, UTF8);
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    if (fs.existsSync(tmpPath)) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // Suppress secondary cleanup error
-      }
-    }
-    throw err;
-  }
-}
-
-/**
  * Truncates history ledger if line count or file size exceeds budget.
  *
  * @param {string} ledgerPath - Absolute path to history jsonl file
  */
 function rotateHistoryLedgerIfNeeded(ledgerPath) {
-  if (!fs.existsSync(ledgerPath)) return;
-
-  try {
-    const stat = fs.statSync(ledgerPath);
-    const isOverBytes = stat.size >= MAX_HISTORY_BYTES;
-
-    const raw = fs.readFileSync(ledgerPath, UTF8);
-    const lines = raw.split(/\r?\n/).filter(Boolean);
-    const isOverLines = lines.length > MAX_HISTORY_LINES;
-
-    if (!isOverBytes && !isOverLines) {
-      return;
-    }
-
-    const retained = lines.slice(-RETAIN_HISTORY_LINES);
-    writeAtomicFileSync(ledgerPath, retained.join('\n') + '\n');
-  } catch {
-    // Fail soft without disrupting commit execution
-  }
+  rotateLedgerFile(ledgerPath, {
+    maxLines: MAX_HISTORY_LINES,
+    retainLines: RETAIN_HISTORY_LINES,
+    maxBytes: MAX_HISTORY_BYTES,
+  });
 }
 
 /**

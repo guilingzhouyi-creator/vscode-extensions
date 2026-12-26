@@ -331,9 +331,9 @@ async function findDriftedArtifacts(artifacts) {
     const drifted = [];
     for (const artifact of artifacts) {
         const expected = await formatGenerated(artifact.content, artifact.filePath);
-        const actual = fs.existsSync(artifact.filePath)
-            ? fs.readFileSync(artifact.filePath, 'utf8')
-            : null;
+        const actual = await fs.promises
+            .readFile(artifact.filePath, 'utf8')
+            .catch((err) => (err && err.code === 'ENOENT' ? null : Promise.reject(err)));
         if (actual !== expected) {
             drifted.push(path.relative(REPO_ROOT, artifact.filePath));
         }
@@ -344,7 +344,7 @@ async function findDriftedArtifacts(artifacts) {
 async function writeArtifacts(artifacts) {
     for (const artifact of artifacts) {
         const formatted = await formatGenerated(artifact.content, artifact.filePath);
-        fs.writeFileSync(artifact.filePath, formatted, 'utf8');
+        await fs.promises.writeFile(artifact.filePath, formatted, 'utf8');
     }
 }
 

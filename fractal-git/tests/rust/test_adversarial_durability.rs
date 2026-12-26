@@ -6,15 +6,31 @@
 //!
 //! Domain Governance Rules: FGT-COR-001, FGT-PRF-001, FGT-STO-001, FGT-ALG-001.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
+use fg_native::{ContainerView, NativeError};
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use fractal_git::algorithms::cdc::apply_edits::{apply_edits, EditOp};
 use fractal_git::algorithms::cdc::FastCdcChunker;
-use fractal_git::core::models::{compute_object_oid, ObjectKind, Oid};
-use fractal_git::storage::cas_backend::CasBackend;
+use fractal_git::algorithms::succinct::EliasFano;
+use fractal_git::core::models::{compute_object_oid, FileMode, ObjectKind, Oid};
+use fractal_git::core::traits::OdbStore;
+use fractal_git::storage::backends::idx_writer::IdxWriter;
+use fractal_git::storage::backends::pack_writer::PackEntryMeta;
+use fractal_git::storage::backends::OdbRouter;
+use fractal_git::storage::loose::LooseOdb;
 use fractal_git::storage::wal_journal::{WalJournal, WalRecord};
+use fractal_git::{
+    CanonicalMergeResult, FractalError, GitTree, GitTreeEntry, GitTreeRef, PacketLine,
+    ThreeWayMerge,
+};
+use sha1::{Digest, Sha1};
+use std::io::Write;
 
 fn temp_adversarial_dir(prefix: &str) -> TempDir {
     let base = std::env::current_dir()
@@ -146,15 +162,144 @@ fn test_adversarial_wal_frame_durability_and_torn_tail_crash_recovery() {
         "WAL recovery must identify 7 discarded torn-tail bytes"
     );
 
-    // 4. Verify Asynchronous CAS Writeback can persist recovered payloads
-    let cas = CasBackend::without_cache(test_dir.join("cas"));
+    // 4. Verify Asynchronous LooseOdb Writeback can persist recovered payloads
+    let odb = LooseOdb::without_cache(test_dir);
     let sample_payload = b"Sample durable Git object content written asynchronously";
-    let persisted_oid = cas
-        .put_block(ObjectKind::Blob, sample_payload)
-        .expect("cas writeback");
+    let persisted_oid = odb
+        .write_object("blob", sample_payload)
+        .expect("odb writeback");
     let expected_oid = compute_object_oid(ObjectKind::Blob, sample_payload);
     assert_eq!(
         persisted_oid, expected_oid,
-        "CAS writeback OID must match computed Git SHA-1"
+        "LooseOdb writeback OID must match computed Git SHA-1"
     );
+}
+
+#[test]
+fn test_adversarial_taxc_body_length_wrap_and_git_tree_iter_termination() {
+    let mut bytes = vec![0u8; 32];
+    bytes[0..4].copy_from_slice(b"TAXC");
+    bytes[4..6].copy_from_slice(&fg_native::TAXC_FORMAT_VERSION.to_le_bytes());
+    let section_count = 10u32;
+    bytes[8..12].copy_from_slice(&section_count.to_le_bytes());
+    let table_end = 24u64 + u64::from(section_count) * 28;
+    let wrapped_body_len = (bytes.len() as u64).wrapping_sub(table_end).wrapping_sub(8);
+    assert!(wrapped_body_len > (1u64 << 60));
+    bytes[12..20].copy_from_slice(&wrapped_body_len.to_le_bytes());
+
+    let err = ContainerView::parse(&bytes).expect_err("wrapped TAXC body_len must fail");
+    assert!(matches!(err, NativeError::BodyLengthMismatch { .. }));
+
+    // Malformed GitTreeRef must yield one Err then terminate immediately without infinite loop.
+    let malformed_tree = GitTreeRef::from_bytes(b"100644_missing_space_and_nul");
+    let items: Vec<_> = malformed_tree.iter().take(10).collect();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].is_err());
+}
+
+#[test]
+fn test_adversarial_ref_delta_and_cas_pfx_cycle_rejection() {
+    let tmp = temp_adversarial_dir("cycle_rejection");
+    let objects_dir = tmp.path().join("objects");
+    let pack_dir = objects_dir.join("pack");
+    fs::create_dir_all(&pack_dir).expect("create pack dir");
+
+    let oid_a = Oid::from_bytes([0x61; 20]);
+    let delta_stream = [0x04u8, 0x04, 0x91, 0x00, 0x04];
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&delta_stream).expect("write delta");
+    let compressed = encoder.finish().expect("finish zlib");
+
+    let mut pack_bytes = Vec::new();
+    pack_bytes.extend_from_slice(b"PACK");
+    pack_bytes.extend_from_slice(&2u32.to_be_bytes());
+    pack_bytes.extend_from_slice(&1u32.to_be_bytes());
+    pack_bytes.push((7u8 << 4) | (delta_stream.len() as u8));
+    pack_bytes.extend_from_slice(oid_a.as_bytes());
+    pack_bytes.extend_from_slice(&compressed);
+    pack_bytes.extend_from_slice(&[0u8; 20]);
+
+    fs::write(pack_dir.join("pack-cycle.pack"), &pack_bytes).expect("write pack");
+    let idx_file = fs::File::create(pack_dir.join("pack-cycle.idx")).expect("create idx");
+    IdxWriter::write_idx(
+        vec![PackEntryMeta {
+            oid: oid_a,
+            crc32: 0,
+            offset: 12,
+        }],
+        &Oid::ZERO,
+        idx_file,
+    )
+    .expect("write idx");
+
+    let router = OdbRouter::open(&objects_dir).expect("open router");
+    let pack_err = router
+        .read(&oid_a)
+        .expect_err("cyclic REF_DELTA must fail without resetting budget");
+    assert!(matches!(pack_err, FractalError::CorruptStore(_)));
+}
+
+#[test]
+fn test_adversarial_succinct_three_way_and_packetline_bounds() {
+    // 1. EliasFano invalid low_bit_width > 64
+    let ef = EliasFano::from_slice(&[10, 20, 30]).expect("from_slice");
+    let mut ef_bytes = ef.to_bytes();
+    ef_bytes[6] = 65;
+    let payload_end = ef_bytes.len() - 20;
+    let mut hasher = Sha1::new();
+    hasher.update(&ef_bytes[..payload_end]);
+    let checksum: [u8; 20] = hasher.finalize().into();
+    ef_bytes[payload_end..].copy_from_slice(&checksum);
+    assert!(EliasFano::from_bytes(&ef_bytes).is_err());
+
+    // 2. ThreeWayMerge canonical dir/blob sort + empty name entry
+    let sub_base = GitTree::new(vec![GitTreeEntry::new(
+        FileMode::RegularFile,
+        "k.txt",
+        Oid::from_bytes([0x01; 20]),
+    )]);
+    let sub_theirs = GitTree::new(vec![
+        GitTreeEntry::new(FileMode::RegularFile, "k.txt", Oid::from_bytes([0x01; 20])),
+        GitTreeEntry::new(FileMode::RegularFile, "m.txt", Oid::from_bytes([0x02; 20])),
+    ]);
+    let base = GitTree::new(vec![
+        GitTreeEntry::new(FileMode::RegularFile, "", Oid::from_bytes([0x03; 20])),
+        GitTreeEntry::new(FileMode::Directory, "foo", *sub_base.oid()),
+    ]);
+    let ours = GitTree::new(vec![
+        GitTreeEntry::new(FileMode::RegularFile, "", Oid::from_bytes([0x03; 20])),
+        GitTreeEntry::new(
+            FileMode::RegularFile,
+            "foo-bar",
+            Oid::from_bytes([0x04; 20]),
+        ),
+        GitTreeEntry::new(FileMode::Directory, "foo", *sub_base.oid()),
+    ]);
+    let theirs = GitTree::new(vec![
+        GitTreeEntry::new(FileMode::RegularFile, "", Oid::from_bytes([0x03; 20])),
+        GitTreeEntry::new(FileMode::Directory, "foo", *sub_theirs.oid()),
+    ]);
+    let mut lookup = |oid: &Oid| -> Option<GitTree> {
+        if *oid == *sub_base.oid() {
+            Some(sub_base.clone())
+        } else if *oid == *sub_theirs.oid() {
+            Some(sub_theirs.clone())
+        } else {
+            None
+        }
+    };
+    let merged =
+        ThreeWayMerge::merge_canonical_trees(Some(&base), Some(&ours), Some(&theirs), &mut lookup);
+    match merged {
+        CanonicalMergeResult::Clean(tree) => {
+            let names: Vec<&str> = tree.entries().iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names, vec!["", "foo-bar", "foo"]);
+        }
+        other => panic!("expected clean canonical merge, got {other:?}"),
+    }
+
+    // 3. PacketLine > 65516 rejection
+    let oversized = vec![b'x'; 65_517];
+    assert!(PacketLine::try_encode_binary(&oversized).is_err());
+    assert!(PacketLine::try_encode_line(&"x".repeat(65_517)).is_err());
 }

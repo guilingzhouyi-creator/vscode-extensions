@@ -1642,28 +1642,28 @@
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/architecture/metaArchitectureEvaluator.ts",
+      "key": "constants|hardcoded-string|src/core/architecture/meta-architecture-evaluator.ts",
       "count": 3,
       "severities": {
         "warning": 3
       }
     },
     {
-      "key": "constants|magic-number|src/core/architecture/metaArchitectureEvaluator.ts",
+      "key": "constants|magic-number|src/core/architecture/meta-architecture-evaluator.ts",
       "count": 4,
       "severities": {
         "warning": 4
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/architecture/semanticArchitectureGraph.ts",
+      "key": "constants|hardcoded-string|src/core/architecture/semantic-architecture-graph.ts",
       "count": 5,
       "severities": {
         "warning": 5
       }
     },
     {
-      "key": "hygiene|HYG-CLN-001|src/core/architecture/semanticArchitectureGraph.ts",
+      "key": "hygiene|HYG-CLN-001|src/core/architecture/semantic-architecture-graph.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2125,21 +2125,21 @@
       }
     },
     {
-      "key": "governance|GOV-DAT-001|src/core/governance/rules/compressionBounds.ts",
+      "key": "governance|GOV-DAT-001|src/core/governance/rules/compression-bounds.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "hygiene|HYG-CLN-001|src/core/governance/rules/exceptionSafety.ts",
+      "key": "hygiene|HYG-CLN-001|src/core/governance/rules/exception-safety.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "hygiene|HYG-CLN-001|src/core/governance/rules/fileStructure.ts",
+      "key": "hygiene|HYG-CLN-001|src/core/governance/rules/file-structure.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2181,28 +2181,28 @@
       }
     },
     {
-      "key": "governance|GOV-DAT-001|src/core/governance/rules/typeSystem.ts",
+      "key": "governance|GOV-DAT-001|src/core/governance/rules/type-system.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "large-file|large-file|src/core/governance/semanticLiterals.ts",
+      "key": "large-file|large-file|src/core/governance/semantic-literals.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/governance/semanticLiterals.ts",
+      "key": "constants|hardcoded-string|src/core/governance/semantic-literals.ts",
       "count": 8,
       "severities": {
         "warning": 8
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/core/governance/semanticLiterals.ts",
+      "key": "simplify|SIM-TRN-001|src/core/governance/semantic-literals.ts",
       "count": 1,
       "severities": {
         "info": 1
@@ -2223,28 +2223,28 @@
       }
     },
     {
-      "key": "simplify|SIM-GUARD-001|src/core/intelligence/callChainImpactTracer.ts",
+      "key": "simplify|SIM-GUARD-001|src/core/intelligence/call-chain-impact-tracer.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "constants|magic-number|src/core/intelligence/callChainImpactTracer.ts",
+      "key": "constants|magic-number|src/core/intelligence/call-chain-impact-tracer.ts",
       "count": 3,
       "severities": {
         "warning": 3
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/core/intelligence/callChainImpactTracer.ts",
+      "key": "simplify|SIM-TRN-001|src/core/intelligence/call-chain-impact-tracer.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "simplify|SIM-LONG-001|src/core/intelligence/callChainImpactTracer.ts",
+      "key": "simplify|SIM-LONG-001|src/core/intelligence/call-chain-impact-tracer.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2272,14 +2272,14 @@
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/contextSlice.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/context-slice.ts",
       "count": 12,
       "severities": {
         "warning": 12
       }
     },
     {
-      "key": "simplify|SIM-LONG-001|src/core/intelligence/crossFunctionComplexity.ts",
+      "key": "simplify|SIM-LONG-001|src/core/intelligence/cross-function-complexity.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2293,7 +2293,7 @@
       }
     },
     {
-      "key": "large-file|large-file|src/core/intelligence/dataFlow.ts",
+      "key": "large-file|large-file|src/core/intelligence/data-flow.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2307,14 +2307,14 @@
       }
     },
     {
-      "key": "governance|GOV-DAT-001|src/core/intelligence/dependencyLayout.ts",
+      "key": "governance|GOV-DAT-001|src/core/intelligence/dependency-layout.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/dependencyLayout.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/dependency-layout.ts",
       "count": 2,
       "severities": {
         "warning": 2
@@ -2349,14 +2349,14 @@
       }
     },
     {
-      "key": "simplify|SIM-LONG-001|src/core/intelligence/errorFlow.ts",
+      "key": "simplify|SIM-LONG-001|src/core/intelligence/error-flow.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/errorFlow.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/error-flow.ts",
       "count": 2,
       "severities": {
         "warning": 2
@@ -2391,35 +2391,35 @@
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/incrementalMetrics.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/incremental-metrics.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "governance|GOV-DAT-001|src/core/intelligence/incrementalMetrics.ts",
+      "key": "governance|GOV-DAT-001|src/core/intelligence/incremental-metrics.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "constants|magic-number|src/core/intelligence/incrementalMetrics.ts",
+      "key": "constants|magic-number|src/core/intelligence/incremental-metrics.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/literalClusters.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/literal-clusters.ts",
       "count": 2,
       "severities": {
         "warning": 2
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/literalIndex.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/literal-index.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2468,14 +2468,14 @@
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/semanticArchitecture.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/semantic-architecture.ts",
       "count": 4,
       "severities": {
         "warning": 4
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/intelligence/symbolIndex.ts",
+      "key": "constants|hardcoded-string|src/core/intelligence/symbol-index.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2496,7 +2496,7 @@
       }
     },
     {
-      "key": "large-file|large-file|src/core/intelligence/testModernityAuditor.ts",
+      "key": "large-file|large-file|src/core/intelligence/test-modernity-auditor.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2601,21 +2601,21 @@
       }
     },
     {
-      "key": "simplify|SIM-LONG-001|src/core/memory/semanticMatcher.ts",
+      "key": "simplify|SIM-LONG-001|src/core/memory/semantic-matcher.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/memory/trainingExporter.ts",
+      "key": "constants|hardcoded-string|src/core/memory/training-exporter.ts",
       "count": 6,
       "severities": {
         "warning": 6
       }
     },
     {
-      "key": "governance|GOV-PRF-004|src/core/memory/trainingExporter.ts",
+      "key": "governance|GOV-PRF-004|src/core/memory/training-exporter.ts",
       "count": 3,
       "severities": {
         "warning": 3
@@ -2713,21 +2713,21 @@
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/praxis/multiAgentGovernance.ts",
+      "key": "constants|hardcoded-string|src/core/praxis/multi-agent-governance.ts",
       "count": 3,
       "severities": {
         "warning": 3
       }
     },
     {
-      "key": "constants|magic-number|src/core/praxis/multiAgentGovernance.ts",
+      "key": "constants|magic-number|src/core/praxis/multi-agent-governance.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-001|src/core/praxis/multiAgentGovernance.ts",
+      "key": "hygiene|HYG-WRAP-001|src/core/praxis/multi-agent-governance.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2755,14 +2755,14 @@
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/praxis/semanticEnricher.ts",
+      "key": "constants|hardcoded-string|src/core/praxis/semantic-enricher.ts",
       "count": 2,
       "severities": {
         "warning": 2
       }
     },
     {
-      "key": "constants|magic-number|src/core/praxis/semanticEnricher.ts",
+      "key": "constants|magic-number|src/core/praxis/semantic-enricher.ts",
       "count": 2,
       "severities": {
         "warning": 2
@@ -2783,7 +2783,7 @@
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-001|src/core/praxis/trajectoryLearningService.ts",
+      "key": "hygiene|HYG-WRAP-001|src/core/praxis/trajectory-learning-service.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2797,28 +2797,28 @@
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/core/profiler/manifestDetector.ts",
+      "key": "simplify|SIM-TRN-001|src/core/profiler/manifest-detector.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/profiler/maturityClassifier.ts",
+      "key": "constants|hardcoded-string|src/core/profiler/maturity-classifier.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/core/profiler/maturityClassifier.ts",
+      "key": "simplify|SIM-TRN-001|src/core/profiler/maturity-classifier.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "large-file|large-file|src/core/profiler/projectProfiler.ts",
+      "key": "large-file|large-file|src/core/profiler/project-profiler.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -2895,21 +2895,21 @@
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/router/sliceExtractor.ts",
+      "key": "constants|hardcoded-string|src/core/router/slice-extractor.ts",
       "count": 6,
       "severities": {
         "warning": 6
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/core/router/sliceExtractor.ts",
+      "key": "simplify|SIM-TRN-001|src/core/router/slice-extractor.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "simplify|SIM-GUARD-001|src/core/router/sliceExtractor.ts",
+      "key": "simplify|SIM-GUARD-001|src/core/router/slice-extractor.ts",
       "count": 1,
       "severities": {
         "info": 1
@@ -2972,21 +2972,21 @@
       }
     },
     {
-      "key": "governance|GOV-DAT-001|src/core/rules/evolution/dispatchComplexityRule.ts",
+      "key": "governance|GOV-DAT-001|src/core/rules/evolution/dispatch-complexity-rule.ts",
       "count": 2,
       "severities": {
         "info": 2
       }
     },
     {
-      "key": "hygiene|HYG-WRAP-001|src/core/rules/evolution/patternNormalizer.ts",
+      "key": "hygiene|HYG-WRAP-001|src/core/rules/evolution/pattern-normalizer.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/core/rules/evolution/patternNormalizer.ts",
+      "key": "simplify|SIM-TRN-001|src/core/rules/evolution/pattern-normalizer.ts",
       "count": 1,
       "severities": {
         "info": 1
@@ -3273,42 +3273,42 @@
       }
     },
     {
-      "key": "hygiene|HYG-STB-002|src/core/scoring/dimensionLiterals.ts",
+      "key": "hygiene|HYG-STB-002|src/core/scoring/dimension-literals.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "large-file|large-file|src/core/scoring/dimensionRuleTable.ts",
+      "key": "large-file|large-file|src/core/scoring/dimension-rule-table.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "governance|GOV-DAT-001|src/core/scoring/eightPillarModel.ts",
+      "key": "governance|GOV-DAT-001|src/core/scoring/eight-pillar-model.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "simplify|SIM-GUARD-001|src/core/scoring/patchQuality.ts",
+      "key": "simplify|SIM-GUARD-001|src/core/scoring/patch-quality.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "simplify|SIM-TRN-001|src/core/scoring/patchQuality.ts",
+      "key": "simplify|SIM-TRN-001|src/core/scoring/patch-quality.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "simplify|SIM-LONG-001|src/core/scoring/patchQuality.ts",
+      "key": "simplify|SIM-LONG-001|src/core/scoring/patch-quality.ts",
       "count": 1,
       "severities": {
         "warning": 1
@@ -3427,14 +3427,14 @@
       }
     },
     {
-      "key": "constants|magic-number|src/core/snapshot/snapshotManager.ts",
+      "key": "constants|magic-number|src/core/snapshot/snapshot-manager.ts",
       "count": 4,
       "severities": {
         "warning": 4
       }
     },
     {
-      "key": "governance|GOV-PRF-004|src/core/snapshot/snapshotManager.ts",
+      "key": "governance|GOV-PRF-004|src/core/snapshot/snapshot-manager.ts",
       "count": 6,
       "severities": {
         "warning": 6
@@ -3448,21 +3448,21 @@
       }
     },
     {
-      "key": "governance|GOV-DAT-001|src/core/trajectory/agentCollisionDetector.ts",
+      "key": "governance|GOV-DAT-001|src/core/trajectory/agent-collision-detector.ts",
       "count": 1,
       "severities": {
         "info": 1
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/trajectory/agentCollisionDetector.ts",
+      "key": "constants|hardcoded-string|src/core/trajectory/agent-collision-detector.ts",
       "count": 4,
       "severities": {
         "warning": 4
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/trajectory/anomalyDetector.ts",
+      "key": "constants|hardcoded-string|src/core/trajectory/anomaly-detector.ts",
       "count": 4,
       "severities": {
         "warning": 4
@@ -3476,49 +3476,49 @@
       }
     },
     {
-      "key": "constants|magic-number|src/core/trajectory/duplicateWorkAuditor.ts",
+      "key": "constants|magic-number|src/core/trajectory/duplicate-work-auditor.ts",
       "count": 2,
       "severities": {
         "warning": 2
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/trajectory/intentConflictDetector.ts",
+      "key": "constants|hardcoded-string|src/core/trajectory/intent-conflict-detector.ts",
       "count": 3,
       "severities": {
         "warning": 3
       }
     },
     {
-      "key": "constants|duplicate-literal|src/core/trajectory/intentConflictDetector.ts",
+      "key": "constants|duplicate-literal|src/core/trajectory/intent-conflict-detector.ts",
       "count": 1,
       "severities": {
         "warning": 1
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/trajectory/multiAgentCoordinator.ts",
+      "key": "constants|hardcoded-string|src/core/trajectory/multi-agent-coordinator.ts",
       "count": 3,
       "severities": {
         "warning": 3
       }
     },
     {
-      "key": "constants|magic-number|src/core/trajectory/patchArbiter.ts",
+      "key": "constants|magic-number|src/core/trajectory/patch-arbiter.ts",
       "count": 3,
       "severities": {
         "warning": 3
       }
     },
     {
-      "key": "constants|hardcoded-string|src/core/trajectory/patchArbiter.ts",
+      "key": "constants|hardcoded-string|src/core/trajectory/patch-arbiter.ts",
       "count": 2,
       "severities": {
         "warning": 2
       }
     },
     {
-      "key": "constants|magic-number|src/core/trajectory/regressionTrajectoryDetector.ts",
+      "key": "constants|magic-number|src/core/trajectory/regression-trajectory-detector.ts",
       "count": 6,
       "severities": {
         "warning": 6

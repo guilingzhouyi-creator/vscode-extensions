@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/persistence_protocol/save_data_access_layer.gd
 # 架构定位: Domain Entity / Aggregate Root
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: infrastructure.persistence.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# infrastructure.persistence.json | 信号: EventBus 领域广播
 # 职责说明: 作为全域数据持久化唯一访问门面，提供统一序列化装配、反序列化分发、 脏标记增量持久化、空壳档阻断与运行模式闸门控制（Inv-SV-2/6/10）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -107,7 +108,7 @@ static func mark_dirty(domain_id: String) -> void:
 static func is_dirty(domain_id: String) -> bool:
 	return _dirty_domains.get(domain_id, false)
 
-## 清除脏标记
+## 清除指定域或全部域的脏数据标记
 static func clear_dirty(domain_id: String = "") -> void:
 	if domain_id.is_empty():
 		_dirty_domains.clear()
@@ -150,6 +151,12 @@ static func apply_save_data(domains_payload: Dictionary, consumer_domain_ids: Ar
 			continue
 		consumers[domain_id] = contract.get_consumer_callable()
 	return GameSaveAssembler.apply_save_data(domains_payload, consumers)
+
+## 持久档位按账号、模式与世界隔离。逻辑槽位继续用于界面和账号索引。
+static func scoped_slot_name(account_id: String, game_mode: int, world_id: String, slot_id: String) -> String:
+	if account_id.is_empty() or world_id.is_empty() or slot_id.is_empty():
+		return slot_id
+	return "WS_" + JSON.stringify([account_id, game_mode, world_id, slot_id]).sha256_text().substr(0, 60)
 
 ## 统一存档写盘门面：四层隔离判定 + 空壳档阻断 + 原子写
 static func save_game(slot_name: String, payload: Dictionary = {}) -> Dictionary:
@@ -232,13 +239,13 @@ static func flush_dirty(slot_name: String = "quicksave_dirty") -> Dictionary:
 
 	var save_operation_result := save_game(slot_name, { "data": merged_domains_payload })
 	save_operation_result["written"] = dirty_ids.size()
-	# 写盘成功后才清除脏标记（评审收敛 L2）：失败时保留脏域，供下次 flush 重试，
-	# 避免介质错误/空壳判定等场景下增量更新静默丢失且不再重试
+	# 写盘成功后才清除脏标记：失败时保留脏域以便下次 flush 重试，
+	# 防止介质写入失败时增量更新丢失且不再重试
 	if bool(save_operation_result.get("success", false)):
 		clear_dirty()
 	return save_operation_result
 
-## 测试重置
+## 清空域契约注册表、脏域集合与基线缓存，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_domain_contracts.clear()
 	_dirty_domains.clear()

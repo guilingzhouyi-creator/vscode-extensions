@@ -82,6 +82,12 @@ export interface EpistemicCeilingScoringConfig {
     readonly baselineLines: number;
 }
 
+/** Project-level index aggregation strategy across evaluated files. */
+export type ProjectAggregationMode = 'micro-loc' | 'macro-jensen-free';
+
+/** Security dimension aggregation strategy across evaluated files. */
+export type SecurityAggregationMode = 'loc-weighted' | 'strict-absolute';
+
 /** Parameters governing a single-dimension index curve. */
 export interface QualityScoringConfig {
     /** Deduction density (points per 100 lines) at which a dimension index reads 50. */
@@ -92,6 +98,10 @@ export interface QualityScoringConfig {
     readonly macroFileLogWeight: number;
     /** Lower asymptote of the micro-file scale mapping in (0, 1). */
     readonly microFileFloorScale: number;
+    /** Project aggregation (`micro-loc` default; `macro-jensen-free` sums pre-curve). */
+    readonly projectAggregationMode: ProjectAggregationMode;
+    /** Security aggregation (`loc-weighted` default; `strict-absolute` prevents dilution). */
+    readonly securityAggregationMode: SecurityAggregationMode;
     readonly securityCeiling: SecurityCeilingScoringConfig;
     readonly epistemicCeiling: EpistemicCeilingScoringConfig;
 }
@@ -174,6 +184,8 @@ export const DEFAULT_SCORING_CONFIG: ScoringSystemConfig = Object.freeze({
         macroFileKneeScale: 10.0,
         macroFileLogWeight: 2.0,
         microFileFloorScale: 0.2,
+        projectAggregationMode: 'micro-loc',
+        securityAggregationMode: 'loc-weighted',
         securityCeiling: Object.freeze({
             exportWeight: 0.6,
             locWeight: 0.4,
@@ -374,6 +386,14 @@ export function assertValidScoringConfig(config: ScoringSystemConfig): ScoringSy
     const microFloor = config.quality.microFileFloorScale;
     if (!isFiniteNumber(microFloor) || microFloor < 0 || microFloor >= 1) {
         throw new RangeError('microFileFloorScale must be a finite number in [0, 1)');
+    }
+    const projMode = config.quality.projectAggregationMode;
+    if (projMode !== 'micro-loc' && projMode !== 'macro-jensen-free') {
+        throw new RangeError(`Unsupported projectAggregationMode: ${String(projMode)}`);
+    }
+    const secMode = config.quality.securityAggregationMode;
+    if (secMode !== 'loc-weighted' && secMode !== 'strict-absolute') {
+        throw new RangeError(`Unsupported securityAggregationMode: ${String(secMode)}`);
     }
     return config;
 }

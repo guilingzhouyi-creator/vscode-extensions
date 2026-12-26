@@ -86,7 +86,7 @@ impl SectionSlot {
             Self::Added => &["added", "新增", "新增内容", "新增功能"],
             Self::Changed => &["changed", "变更", "变更调整", "修改", "调整", "重构"],
             Self::Removed => &["removed", "删除", "移除"],
-            Self::Fixed => &["fixed", "修复", "修复缺陷"],
+            Self::Fixed => &["fixed", "修复", "修复缺陷", "修复内容"],
             Self::Breaking => &["breaking changes", "breaking change", "破坏性变更"],
             Self::Verification => &["verification", "验证", "验证结论"],
         }
@@ -157,7 +157,7 @@ impl SectionScan {
                 }
                 None => {
                     if let Some(current) = declared.last_mut() {
-                        current.lines.push(line.to_string());
+                        push_section_line(&mut current.lines, line);
                     }
                 }
             }
@@ -342,13 +342,7 @@ pub fn check_section_floors(scan: &SectionScan, violations: &mut Vec<String>) {
         }
         let substantive = section.substantive_chars();
         if substantive > 0 && substantive < floor {
-            violations.push(format!(
-                "{}: Section [{}] carries {} substantive characters; at least {} are needed to state a fact",
-                fg_core::constants::rules::RULE_FGT_MSG_003,
-                section.heading,
-                substantive,
-                floor
-            ));
+            push_short_section(violations, &section.heading, (substantive, floor));
         }
         if slot.is_change_group() || slot == SectionSlot::Breaking {
             reject_short_bullets(section, violations);
@@ -366,13 +360,7 @@ fn reject_short_bullets(section: &DeclaredSection, violations: &mut Vec<String>)
             .filter(|character| !character.is_whitespace() && !"`'\"()（）".contains(*character))
             .count();
         if substantive > 0 && substantive < 8 {
-            violations.push(format!(
-                "{}: Bullet '{}' in section [{}] carries {} substantive characters; state what changed",
-                fg_core::constants::rules::RULE_FGT_MSG_003,
-                item.trim(),
-                section.heading,
-                substantive
-            ));
+            push_short_bullet(violations, item.trim(), (&section.heading, substantive));
         }
     }
 }
@@ -381,19 +369,11 @@ fn reject_short_bullets(section: &DeclaredSection, violations: &mut Vec<String>)
 pub fn check_empty_sections(scan: &SectionScan, violations: &mut Vec<String>) {
     for section in &scan.declared {
         if section.is_empty_shell() {
-            violations.push(format!(
-                "{}: Structured section [{}] is an empty shell; add substantive facts or remove it",
-                fg_core::constants::rules::RULE_FGT_MSG_006,
-                section.heading
-            ));
+            push_empty_section(violations, &section.heading);
         }
     }
     for (slot, heading) in scan.duplicate_slots() {
-        violations.push(format!(
-            "{}: Duplicate structured section [{}] declared more than once",
-            fg_core::constants::rules::RULE_FGT_MSG_002,
-            heading
-        ));
+        push_duplicate_section(violations, &heading);
         let _ = slot;
     }
     if let Some((out_of_place, must_follow)) = scan.first_ordering_violation() {
@@ -419,10 +399,7 @@ pub fn check_body_formatting(lines: &[&str], violations: &mut Vec<String>) {
         if line.trim().is_empty() {
             consecutive_blank += 1;
             if consecutive_blank >= 2 {
-                violations.push(format!(
-                    "{}: Body contains consecutive blank lines; keep exactly one blank line between sections",
-                    fg_core::constants::rules::RULE_FGT_MSG_002
-                ));
+                push_consecutive_blank_lines(violations);
                 break;
             }
         } else {
@@ -438,11 +415,7 @@ pub fn check_body_formatting(lines: &[&str], violations: &mut Vec<String>) {
             || trimmed.ends_with('】')
             || trimmed.ends_with('］')
         {
-            violations.push(format!(
-                "{}: Section heading contains fullwidth brackets: '{}'; use ASCII '[' and ']'",
-                fg_core::constants::rules::RULE_FGT_MSG_002,
-                trimmed
-            ));
+            push_fullwidth_bracket_heading(violations, trimmed);
         }
         if trimmed.starts_with("* ")
             || trimmed.starts_with("+ ")
@@ -450,11 +423,69 @@ pub fn check_body_formatting(lines: &[&str], violations: &mut Vec<String>) {
             || trimmed.starts_with("、 ")
         {
             let marker = &trimmed[..trimmed.find(' ').unwrap_or(1)];
-            violations.push(format!(
-                "{}: List item uses invalid marker '{} '; list items must start with '- '",
-                fg_core::constants::rules::RULE_FGT_MSG_002,
-                marker
-            ));
+            push_invalid_bullet_marker(violations, marker);
         }
     }
+}
+
+fn push_section_line(lines: &mut Vec<String>, line: &str) {
+    lines.push(line.to_owned());
+}
+
+#[cold]
+fn push_short_section(violations: &mut Vec<String>, heading: &str, counts: (usize, usize)) {
+    let (substantive, floor) = counts;
+    violations.push(format!(
+        "{}: Section [{heading}] carries {substantive} substantive characters; at least {floor} are needed to state a fact",
+        fg_core::constants::rules::RULE_FGT_MSG_003
+    ));
+}
+
+#[cold]
+fn push_short_bullet(violations: &mut Vec<String>, item: &str, ctx: (&str, usize)) {
+    let (heading, substantive) = ctx;
+    violations.push(format!(
+        "{}: Bullet '{item}' in section [{heading}] carries {substantive} substantive characters; state what changed",
+        fg_core::constants::rules::RULE_FGT_MSG_003
+    ));
+}
+
+#[cold]
+fn push_empty_section(violations: &mut Vec<String>, heading: &str) {
+    violations.push(format!(
+        "{}: Structured section [{heading}] is an empty shell; add substantive facts or remove it",
+        fg_core::constants::rules::RULE_FGT_MSG_006
+    ));
+}
+
+#[cold]
+fn push_duplicate_section(violations: &mut Vec<String>, heading: &str) {
+    violations.push(format!(
+        "{}: Duplicate structured section [{heading}] declared more than once",
+        fg_core::constants::rules::RULE_FGT_MSG_002
+    ));
+}
+
+#[cold]
+fn push_consecutive_blank_lines(violations: &mut Vec<String>) {
+    violations.push(format!(
+        "{}: Body contains consecutive blank lines; keep exactly one blank line between sections",
+        fg_core::constants::rules::RULE_FGT_MSG_002
+    ));
+}
+
+#[cold]
+fn push_fullwidth_bracket_heading(violations: &mut Vec<String>, trimmed: &str) {
+    violations.push(format!(
+        "{}: Section heading contains fullwidth brackets: '{trimmed}'; use ASCII '[' and ']'",
+        fg_core::constants::rules::RULE_FGT_MSG_002
+    ));
+}
+
+#[cold]
+fn push_invalid_bullet_marker(violations: &mut Vec<String>, marker: &str) {
+    violations.push(format!(
+        "{}: List item uses invalid marker '{marker} '; list items must start with '- '",
+        fg_core::constants::rules::RULE_FGT_MSG_002
+    ));
 }

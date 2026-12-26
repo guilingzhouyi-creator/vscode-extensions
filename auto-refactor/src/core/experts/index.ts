@@ -15,13 +15,7 @@
  */
 
 import type { MoEExpertProfile } from './expert-types';
-import {
-    EXPERT_CATALOG,
-    EXPERT_BY_ID,
-    EXPERT_BY_BIT,
-    EXPERT_BY_INDEX,
-    EXPERT_MANIFEST,
-} from './expert-catalog';
+import { EXPERT_CATALOG, EXPERT_BY_ID, EXPERT_BY_BIT, EXPERT_BY_INDEX } from './expert-catalog';
 import {
     SHARED_EXPERTS,
     SHARED_EXPERTS_MASK,
@@ -90,7 +84,6 @@ export const ExpertActivationSubsystem = Object.freeze({
     byId: EXPERT_BY_ID,
     byBit: EXPERT_BY_BIT,
     byIndex: EXPERT_BY_INDEX,
-    manifest: EXPERT_MANIFEST,
     sharedExperts: SHARED_EXPERTS,
     sharedExpertsMask: SHARED_EXPERTS_MASK,
     allLanguageSpecificMask: ALL_LANGUAGE_SPECIFIC_MASK,

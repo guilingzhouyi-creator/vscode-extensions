@@ -5,7 +5,7 @@
 > 项目内私有脚本（如 `auto-refactor/scripts/*.js` 的 validate/bench 系列）不在此库，
 > 保留在各项目内部，由各自 `package.json` 引用。
 >
-> 本库当前收录 <!-- METRICS:BEGIN script-inventory -->**115 份**<!-- METRICS:END script-inventory -->受控脚本，逐项列于下表。
+> 本库当前收录 <!-- METRICS:BEGIN script-inventory -->**119 份**<!-- METRICS:END script-inventory -->受控脚本，逐项列于下表。
 
 ---
 
@@ -22,7 +22,7 @@
 | `common/` | Node.js | `validate-hardcoded-counts.js` | gate / counts（面向操作者的输出语句不得写死规模计数，须由实测数据插值渲染；内置反向探针自检，探针失效即自身阻断） | `pre-push-gate`、CI |
 | `common/` | Node.js | `validate-block-chains.js` | gate / chains（PowerShell 块链分支合法性：`else`/`elseif`/`catch`/`finally` 必须挂在可接受它的块之后；重复的 `else` 解析器零报错，只在运行时于该行失败） | `pre-push-gate`、CI |
 | `common/` | Node.js | `test-gate-guards.js` | validate / guards（负向自证：逐项证明顺序、词表、同构守卫确实能检出各自缺陷类别） | `pre-push-gate`、CI |
-| `common/` | Node.js | `validate-script-isomorphism.js` | audit / isomorphism（<!-- METRICS:BEGIN iso-pairs -->**29 对跨平台同构脚本**<!-- METRICS:END iso-pairs -->结构对应性、逐行换行一致性、`set -e`/pipefail 与 PowerShell 原生命令开关守卫；WebGames 按已文档化策略豁免 errexit） | `audit-all`、CI |
+| `common/` | Node.js | `validate-script-isomorphism.js` | audit / isomorphism（<!-- METRICS:BEGIN iso-pairs -->**34 对跨平台同构脚本**<!-- METRICS:END iso-pairs -->结构对应性、逐行换行一致性、`set -e`/pipefail 与 PowerShell 原生命令开关守卫；WebGames 按已文档化策略豁免 errexit） | `audit-all`、CI |
 | `common/` | Node.js | `validate-shell-parity.js` | audit / parity（Linux 命令面守卫：断言 AGENTS.md 承诺的每个命令都真实可绑定、兼容层同时具备 GNU 与 PowerShell 降级两条路径，并回报当前宿主解析出的模式 `gnu` / `native`） | `pre-push-gate`、CI |
 | `common/` | Node.js | `validate-branch-governance.js` | gate / branch（五层分形分支命名分类法与受保护集成主干拦截器，校验 `main`/`integration`/`cell/*/main`/人类别名投影并拦截临时黑话分支） | `pre-commit-gate`、`gate-receipts`、CI |
 | `common/` | Node.js | `validate-skills.js` | audit / skills（全工作区研发技能规范、死链与镜像等价性守卫） | `pre-commit-gate`、`audit-all` |
@@ -99,6 +99,7 @@
 | `common/` | JSON | `quality-budget-contract.json` | data / ssot（静态体积 ELOC/LOC、圈复杂度 CC、嵌套深度、噪声比、接线率 POR 与密度 tau 走廊参数契约） | `evaluate-eloc-budget`、`validate-code-density`、`validate-staged-slice` |
 | `common/` | JSON | `ten-dimensions-contract.json` | data / ssot（十维工程质量向量 canonical key、序号、中英文名称与简要说明的单源契约） | `render-audit-all-summary`、`record-workspace-trajectory`、`parity-assertions`、`validate-scoring-rule-closure`、CI |
 | `common/` | JSON | `diff-exemptions.json` | data / ledger（差分豁免授予账本：`schemaVersion` 加 `grants` 映射，逐条记录被豁免标识的测量值、floor 与 target，随提交走以便审计复算） | `diff-exemption-ledger`、`gate-differential-bounds` |
+| `common/` | JSON | `formal-toolchain-manifest.json` | data / ssot（Miri/Kani/Loom/DST/Proptest 形式化验证工具链清单与目标白名单契约） | `verify-formal`、CI |
 | `common/` | JSON | `rule-lexicon.json` | data / ssot（跨引擎与门禁脚本共享的规则标识符与语义步骤词汇形状单源字典） | 静态审查与提交门禁工具链 |
 | `sh/` | Bash | `pre-commit-gate.sh` | gate（本地提交物理卫生与多项前置检查，含 AST 切片） | `.githooks/pre-commit`、本地 CLI |
 | `ps1/` | PowerShell | `pre-commit-gate.ps1` | gate（pre-commit-gate.sh 同构双实现） | 本地 CLI（Windows） |
@@ -116,6 +117,7 @@
 | `ps1/` | PowerShell | `release-tag.ps1` | release（release-tag.sh 同构双实现） | 本地 CLI（Windows） |
 | `sh/` | Bash | `version-bump.sh` | release（全工作区版本号一致性递增工具） | 本地 CLI |
 | `ps1/` | PowerShell | `version-bump.ps1` | release（version-bump.sh 同构双实现） | 本地 CLI（Windows） |
+| `common/` | Node.js | `pr-pipeline.js` | tooling / ci（PR 流水线 CLI：路由分类、正文标题校验、MITNC-1.0 协议核验、摘要生成及 head 锁死 Squash 合入） | `.github/workflows/pr-review.yml`、本地 CLI |
 | `common/` | Node.js | `project-registry-resolver.js` | tooling / registry（全工作区受控项目单源动态发现与路径解析器，含 `--vscode-extensions` / `--json` / `--matrix-json` 单源 VS Code 扩展目录发现） | 本地 CLI、CI |
 | `common/` | Node.js | `remote-sandbox-gate.js` | tooling / gate（云端 Linux 预测试机切片调度中枢，把改动集路由到 hygiene、rust、timing、auto-refactor、webgames、impact 与 all 预演切片，支持 --sync 源码增量同步） | `remote-sandbox-test.ps1`、`remote-sandbox-test.sh`、CI |
 | `common/` | Node.js | `render-skill-catalog.js` | tooling / skills（将技能注册表渲染为面向人类的技能调用全景清单） | 本地 CLI |
@@ -126,8 +128,10 @@
 | `common/` | Node.js | `sync-skill-metadata.js` | tooling / skills（根据注册表向技能文件单源回填激活指令与关联链接） | 本地 CLI |
 | `ps1/` | PowerShell | `remote-sandbox-test.ps1` | tooling / gate（云端预测试机切片预演的 PowerShell 薄入口） | 本地 CLI、CI |
 | `ps1/` | PowerShell | `run-daily-staggered-push.ps1` | tooling / git（每日错峰分批 Git 提交安全推送脚本，Windows PowerShell 实现） | 本地 CLI、计划任务 |
+| `ps1/` | PowerShell | `verify-formal.ps1` | tooling / gate（跨工作区形式化验证五阶段 Runner 的 Windows PowerShell 入口） | 本地 CLI、CI |
 | `sh/` | Bash | `remote-sandbox-test.sh` | tooling / gate（云端预测试机切片预演的 POSIX Bash 薄入口） | 本地 CLI、CI |
 | `sh/` | Bash | `run-daily-staggered-push.sh` | tooling / git（每日错峰分批 Git 提交安全推送脚本，POSIX Bash 实现） | 本地 CLI、计划任务 |
+| `sh/` | Bash | `verify-formal.sh` | tooling / gate（跨工作区形式化验证五阶段 Runner 的 POSIX Bash 入口） | 本地 CLI、CI |
 | `py/` | Python | （预留，暂无脚本） | — | 规范见 [`py/README.md`](py/README.md) |
 
 > 职能域语义：`gate`=协作门禁（CNB 流水线触发）、`release`=发布流程、
@@ -146,6 +150,15 @@
 | `common/lib/fast-staged-checks.js` | 单遍文件物理卫生（EOL/BOM/缩进/空洞）与双轨 ELOC/LOC/POR 体积检查原语 | `gate-fast-staged.js` |
 | `common/lib/staged-slice-metrics.js` | TypeScript 编译器解析、McCabe 圈复杂度、嵌套深度与噪声稀释度量原语 | `staged-slice-analyzers.js` |
 | `common/lib/staged-slice-analyzers.js` | 函数可见性与爆炸半径分类、标识符命名校验及每函数/文件切片违规评估 | `validate-staged-slice.js` |
+| `common/lib/staged-diff-input.js` | 固定差分基准和属性来源，按 Git 对象 ID 批量加载暂存门禁使用的内容 | `gate-differential-bounds.js` |
+| `common/lib/audit-subproject-collectors.js` | 采集四大子项目实测 10D 向量、CAI、SQALE、严重度分布与报告新鲜度元数据 | `render-audit-all-summary.js` |
+| `common/lib/audit-scoring-engine.js` | v2 双轨质量分与门禁综合分引擎、统一 `90/80/70/60/50` 评级及 `sqrt(ELOC)` 跨项目 10D 聚合 | `render-audit-all-summary.js`、`audit-summary-renderers.js`、`audit-markdown-renderer.js` |
+| `common/lib/audit-failure-parser.js` | 从物理卫生 JSON 与子项目报告中提取精准 `errorSummary`、`targetFiles` 与 `violationRules` | `gate-failure-collector.ps1` |
+| `common/lib/audit-telemetry-io.js` | 读取 `auto-refactor` / `fractal-git` 实测报告并计算新鲜度与严重度计数 | `audit-subproject-collectors.js` |
+| `common/lib/audit-quant-markdown.js` | 渲染多语言均衡与 ADR-Q 量化风控 Markdown 表格行 | `audit-markdown-renderer.js` |
+| `common/lib/audit-markdown-renderer.js` | 渲染 `.audit-logs/audit-latest.md` 跨项目 10D 矩阵、新鲜度/债务表、ADR-Q 与 5D ELOC 看板 | `record-workspace-audit.js`、`audit-summary-renderers.js` |
+
+暂存差分门禁要求 Git 2.43 或更新版本。它使用固定基准提交的 `.gitattributes` 生成补丁，暂存的属性变更提交后才会用于后续差分。首次提交以空树为基准。仓库本地 `info/attributes` 及 Git 配置仍可影响补丁生成。
 
 ### 文档规模数字的渲染约定
 

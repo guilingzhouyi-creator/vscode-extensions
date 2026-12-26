@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/event_driven_audio/audio_bus_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/event_driven_audio.json | 信号: EventBus 领域广播
-# 职责说明: 监听全域战斗/剧情事件，限制同类音频并发播放路数（Polyphony Limiter）， 按总线轨映射音量并委托 SpatialAudioSolver 做空间声学求值； 并发上限/总线轨映射/默认音量由 config/domains/event_driven_audio.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/event_driven_audio.json | 信号: EventBus 领域广播
+# 职责说明: 监听全域战斗/剧情事件，限制同类音频并发播放路数（Polyphony Limiter）， 按总线轨映射音量并委托 SpatialAudioSolver 做空间声学求值；
+# 并发上限/总线轨映射/默认音量由 config/domains/event_driven_audio.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -76,6 +78,7 @@ static func dispatch_sound_event(
 	bus_volumes: Dictionary,
 	max_concurrency_per_sound: int = -1
 ) -> Dictionary:
+	# 1. 同音效实例并发数达到上限时直接拦截，避免超出声道预算
 	var configured_max_concurrency := GameConfig.get_int("domains.event_driven_audio", "concurrency/max_per_sound", 4)
 	var max_concurrency := max_concurrency_per_sound if max_concurrency_per_sound >= 0 else configured_max_concurrency
 	var current_playing: Variant = active_sound_counts.get(command.sound_id, 0)
@@ -85,6 +88,7 @@ static func dispatch_sound_event(
 			"reason": "CONCURRENCY_LIMIT_REACHED"
 		}
 
+	# 2. 映射总线名与音量后执行空间声学衰减与声像求值，通过后再递增并发计数
 	var bus_key := GameConfig.get_string("domains.event_driven_audio", "bus/default", "SE")
 	var tracks: Dictionary = GameConfig.get_dict("domains.event_driven_audio", "bus/tracks", {})
 	match command.bus_track:

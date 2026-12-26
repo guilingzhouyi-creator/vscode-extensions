@@ -2,10 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/dto/prologue_handoff_dto.gd
 # 架构定位: Data Transfer Object (DTO)
-# 依赖与触发: 上游: PrologueExecutionKernel | 下游: WorldGatewayFSM, AuthoritativeHudSyncService | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: PrologueExecutionKernel | 下游: WorldGatewayFSM, AuthoritativeHudSyncService
+#   配置: config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 序章推演完结向大地图探索与主循环跃迁交接的标准数据传输对象；
 #           严格守恒传递角色属性、装备道具、初始金币与因果突变标记。
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约 (Inv-HANDOFF-CONSERVATION-2)
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约 (Inv-HANDOFF-CONSERVATION-2)
 # ==============================================================================
 
 ## PrologueHandoffDTO：序章向大地图状态机与 HUD 状态装配交接的数据传输对象

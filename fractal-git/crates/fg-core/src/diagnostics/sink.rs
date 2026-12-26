@@ -7,14 +7,15 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fmt::Write as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
-/// Default maximum log file size before rotation: 5 MiB.
-pub const DEFAULT_MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+/// Default maximum log file size before rotation: 1 MiB.
+pub const DEFAULT_MAX_LOG_BYTES: u64 = 1024 * 1024;
 /// Default maximum number of rotated backups retained.
-pub const DEFAULT_MAX_BACKUPS: usize = 3;
+pub const DEFAULT_MAX_BACKUPS: usize = 2;
 
 /// Rotating file sink that appends lines to a log file and automatically
 /// rotates old log files when the capacity ceiling is reached.
@@ -23,10 +24,30 @@ pub struct RotatingLogSink {
     max_bytes: u64,
     max_backups: usize,
     current_size: u64,
+    rotations: u64,
+    writer: Option<BufWriter<File>>,
+    line_buf: Vec<u8>,
+}
+
+fn env_or_default_max_bytes() -> u64 {
+    std::env::var(crate::constants::env::ENV_LOG_MAX_BYTES)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_MAX_LOG_BYTES, |v| {
+            v.clamp(64 * 1024, 256 * 1024 * 1024)
+        })
+}
+
+fn env_or_default_max_backups() -> usize {
+    std::env::var(crate::constants::env::ENV_LOG_MAX_BACKUPS)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(DEFAULT_MAX_BACKUPS, |v| v.min(16))
 }
 
 impl RotatingLogSink {
-    /// Opens or creates the log file at `file_path`.
+    /// Opens or creates the log file handle metadata at `file_path` lazily without opening a file
+    /// until the first diagnostic line is actually written.
     pub fn open(
         file_path: PathBuf,
         max_bytes: Option<u64>,
@@ -38,52 +59,94 @@ impl RotatingLogSink {
         let current_size = fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
         Ok(Self {
             file_path,
-            max_bytes: max_bytes.unwrap_or(DEFAULT_MAX_LOG_BYTES),
-            max_backups: max_backups.unwrap_or(DEFAULT_MAX_BACKUPS),
+            max_bytes: max_bytes.unwrap_or_else(env_or_default_max_bytes),
+            max_backups: max_backups.unwrap_or_else(env_or_default_max_backups),
             current_size,
+            rotations: 0,
+            writer: None,
+            line_buf: Vec::with_capacity(256),
         })
     }
 
+    /// Number of rotations completed by this sink instance.
+    #[must_use]
+    pub const fn rotations(&self) -> u64 {
+        self.rotations
+    }
+
     /// Rotates existing backup files when file size exceeds the ceiling.
-    fn rotate_if_needed(&mut self, next_write_len: usize) -> Result<(), std::io::Error> {
+    fn rotate_if_needed(&mut self, next_write_len: usize) -> Result<bool, std::io::Error> {
         if self.current_size + (next_write_len as u64) <= self.max_bytes {
-            return Ok(());
+            return Ok(false);
         }
 
-        let base_str = self.file_path.to_string_lossy().to_string();
+        if let Some(mut active) = self.writer.take() {
+            let _ = active.flush();
+        }
+
+        let base_str = self.file_path.to_string_lossy();
+        let mut current_name = String::with_capacity(base_str.len() + 16);
+        let mut next_name = String::with_capacity(base_str.len() + 16);
         for idx in (1..=self.max_backups).rev() {
-            let current = PathBuf::from(format!("{base_str}.{idx}"));
+            current_name.clear();
+            let _ = write!(current_name, "{base_str}.{idx}");
+            let current = PathBuf::from(&current_name);
             if idx == self.max_backups {
                 if current.is_file() {
                     let _ = fs::remove_file(&current);
                 }
-            } else {
-                let next = PathBuf::from(format!("{base_str}.{}", idx + 1));
-                if current.is_file() {
-                    let _ = fs::rename(&current, &next);
-                }
+            } else if current.is_file() {
+                next_name.clear();
+                let _ = write!(next_name, "{base_str}.{}", idx + 1);
+                let _ = fs::rename(&current, PathBuf::from(&next_name));
             }
         }
-        let backup_1 = PathBuf::from(format!("{base_str}.1"));
+        current_name.clear();
+        let _ = write!(current_name, "{base_str}.1");
         if self.file_path.is_file() {
-            let _ = fs::rename(&self.file_path, &backup_1);
+            let _ = fs::rename(&self.file_path, PathBuf::from(&current_name));
         }
         self.current_size = 0;
-        Ok(())
+        self.rotations = self.rotations.saturating_add(1);
+        Ok(true)
     }
 
-    /// Appends one line to the log file.
+    /// Appends one serialized record as a JSONL line using the sink's reusable byte buffer.
+    pub fn append_serialized<T: serde::Serialize>(
+        &mut self,
+        record: &T,
+    ) -> Result<(), std::io::Error> {
+        self.line_buf.clear();
+        serde_json::to_writer(&mut self.line_buf, record).map_err(std::io::Error::other)?;
+        self.line_buf.push(b'\n');
+        self.write_framed_line()
+    }
+
+    /// Appends one line to the log file through the persistent buffered handle.
     pub fn append_line(&mut self, line: &str) -> Result<(), std::io::Error> {
-        let line_bytes_len = line.len() + 1;
+        self.line_buf.clear();
+        self.line_buf.extend_from_slice(line.as_bytes());
+        self.line_buf.push(b'\n');
+        self.write_framed_line()
+    }
+
+    fn write_framed_line(&mut self) -> Result<(), std::io::Error> {
+        let line_bytes_len = self.line_buf.len();
         let _ = self.rotate_if_needed(line_bytes_len);
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.file_path)?;
-        file.write_all(line.as_bytes())?;
-        file.write_all(b"\n")?;
-        self.current_size += line_bytes_len as u64;
+        if self.writer.is_none() {
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.file_path)?;
+            self.writer = Some(BufWriter::new(file));
+        }
+
+        if let Some(ref mut writer) = self.writer {
+            writer.write_all(&self.line_buf)?;
+            writer.flush()?;
+            self.current_size += line_bytes_len as u64;
+        }
         Ok(())
     }
 }

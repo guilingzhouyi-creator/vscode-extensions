@@ -21,16 +21,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fg_core::models::{FileMode, Oid, SubmoduleEntry};
-use fg_index::config::{read_config, set_value, ConfigKey, ConfigWriteMode};
+use fg_index::config::{ConfigKey, ConfigWriteMode};
 use fg_index::submodules::GitModules;
-use fg_index::GitIndex;
 use fg_topology::submodule::SubmoduleController;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskRefStore;
 
-use super::checkout::{materialize_files, remove_stale_files, update_dirc_index};
+use super::checkout::{materialize_files, remove_stale_files, save_staging_index};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, reject, CliContext};
-use super::config::write_config_entry;
+use super::config::{
+    read_repo_config as read_config, set_repo_value as set_value, write_config_entry, ConfigTarget,
+};
 use super::repo_view::RepoView;
 use super::submodule::collect_head_tree_gitlinks;
 use super::tree_view::flatten_commit_tree;
@@ -106,7 +107,7 @@ fn execute_submodule_update_in_repo(
     let mut gitlinks = collect_head_tree_gitlinks(view);
     collect_index_gitlinks(view, &mut gitlinks);
 
-    let config_entries = read_config(&view.git_dir().join("config")).unwrap_or_default();
+    let config_entries = read_config(ConfigTarget::RepoDir(view.git_dir())).unwrap_or_default();
     let mut updated_paths = Vec::new();
 
     for entry in gitmodules.entries().values() {
@@ -179,7 +180,7 @@ fn register_submodules_in_config(
     filter_paths: &[&str],
     suppress_print: bool,
 ) {
-    let config_path = view.git_dir().join("config");
+    let repo_dir = view.git_dir();
     for entry in gitmodules.entries().values() {
         if !filter_paths.is_empty()
             && !filter_paths.contains(&entry.path.as_str())
@@ -187,18 +188,14 @@ fn register_submodules_in_config(
         {
             continue;
         }
-        register_single_submodule_config(&config_path, entry, suppress_print);
+        register_single_submodule_config(repo_dir, entry, suppress_print);
     }
 }
 
 /// Persists `submodule.<name>.url` into repository configuration for one `.gitmodules` entry.
-fn register_single_submodule_config(
-    config_path: &Path,
-    entry: &SubmoduleEntry,
-    suppress_print: bool,
-) {
+fn register_single_submodule_config(repo_dir: &Path, entry: &SubmoduleEntry, suppress_print: bool) {
     let section = format!("submodule \"{}\"", entry.name);
-    let _ = write_config_entry(config_path, &section, "url", &entry.url);
+    let _ = write_config_entry(ConfigTarget::RepoDir(repo_dir), &section, "url", &entry.url);
     if !suppress_print {
         println!(
             "Submodule '{}' ({}) registered for path '{}'",
@@ -207,9 +204,9 @@ fn register_single_submodule_config(
     }
 }
 
-/// Collects Stage-0 Gitlink entries from `.git/index` in addition to `HEAD`.
+/// Collects Stage-0 Gitlink entries from `repo.txc` `INDX` in addition to `HEAD`.
 fn collect_index_gitlinks(view: &RepoView, gitlinks: &mut BTreeMap<String, (FileMode, Oid)>) {
-    let Ok(index) = GitIndex::load(view.git_dir().join("index")) else {
+    let Ok(Some(index)) = view.index() else {
         return;
     };
     for entry in index.entries() {
@@ -304,7 +301,7 @@ fn update_single_submodule(
     };
 
     let sub_git_dir = SubmoduleController::resolve_submodule_git_dir(&sub_work_root)
-        .unwrap_or_else(|| sub_work_root.join(".git"));
+        .unwrap_or_else(|| sub_work_root.join(".taxis"));
     ensure_submodule_git_scaffold(&sub_work_root, &sub_git_dir, effective_url);
     if let Err(io_err) = super::remote_sync::copy_object_store_contents(
         &src_git_dir.join("objects"),
@@ -347,31 +344,32 @@ fn update_single_submodule(
     target_oid
 }
 
-/// Initializes a bare `.git` directory scaffold inside the submodule worktree if absent.
+/// Initializes a Taxis-native `.taxis` container inside the submodule worktree if absent.
 fn ensure_submodule_git_scaffold(sub_work_root: &Path, sub_git_dir: &Path, url: &str) {
     if let Err(err) = fs::create_dir_all(sub_work_root) {
         fail_io("create submodule directory", err);
     }
-    for subdir in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
+    if !fg_native::container_path(sub_git_dir).is_file() {
+        let layout = fg_native::RepoLayout::release(sub_work_root, sub_git_dir);
+        if let Err(err) = layout.initialize() {
+            fail_fatal(format!(
+                "initialize native submodule repository '{}': {err}",
+                sub_work_root.display()
+            ));
+        }
+    }
+    for subdir in ["objects/pack", "objects/info"] {
         if let Err(err) = fs::create_dir_all(sub_git_dir.join(subdir)) {
-            fail_io("initialize submodule .git", err);
-        }
-    }
-    let head_path = sub_git_dir.join("HEAD");
-    if !head_path.is_file() {
-        if let Err(err) = fs::write(&head_path, "ref: refs/heads/main\n") {
-            fail_io("initialize submodule HEAD", err);
-        }
-    }
-    let config_path = sub_git_dir.join("config");
-    if !config_path.is_file() {
-        let base_cfg = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n";
-        if let Err(err) = fs::write(&config_path, base_cfg) {
-            fail_io("write submodule config", err);
+            fail_io("initialize submodule object store", err);
         }
     }
     if let Ok(origin_key) = ConfigKey::new("remote", Some("origin"), "url") {
-        let _ = set_value(&config_path, &origin_key, url, ConfigWriteMode::Replace);
+        let _ = set_value(
+            ConfigTarget::RepoDir(sub_git_dir),
+            &origin_key,
+            url,
+            ConfigWriteMode::Replace,
+        );
     }
 }
 
@@ -408,7 +406,7 @@ fn checkout_submodule_commit(sub_view: &RepoView, target_oid: Oid) {
         remove_stale_files(sub_view.work_root(), &previous_files, &files);
     }
     let entries = materialize_files(sub_view, &files);
-    update_dirc_index(sub_view.git_dir(), &entries);
+    save_staging_index(sub_view.git_dir(), &entries);
     if let Err(err) = DiskRefStore::new(sub_view.git_dir()).update_head_detached(&target_oid) {
         fail_io("update submodule HEAD", err);
     }

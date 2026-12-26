@@ -119,40 +119,16 @@ fn count_objects_reports_the_objects_that_exist() {
 }
 
 #[test]
-fn check_attr_distinguishes_set_from_unspecified() {
+fn removed_git_shell_inspect_commands_fail_closed() {
     let dir = test_temp_dir("attr-");
     seeded_repo(dir.path());
 
-    let (set_code, set_out, _) = run_in(dir.path(), &["check-attr", "text", "--", "one.txt"]);
-    assert_eq!(set_code, 0);
-    assert!(
-        set_out.contains("text: auto"),
-        "an assigned value must be reported verbatim:\n{set_out}"
-    );
-
-    let (none_code, none_out, _) = run_in(dir.path(), &["check-attr", "diff", "--", "one.txt"]);
-    assert_eq!(none_code, 0);
-    assert!(
-        none_out.contains("diff: unspecified"),
-        "an attribute no rule mentions is 'unspecified', not empty:\n{none_out}"
-    );
-}
-
-#[test]
-fn var_lists_configuration_and_reports_absence_through_status() {
-    let dir = test_temp_dir("var-");
-    seeded_repo(dir.path());
-
-    let (list_code, list_out, _) = run_in(dir.path(), &["var", "-l"]);
-    assert_eq!(list_code, 0);
-    assert!(
-        !list_out.trim().is_empty(),
-        "a repository always has some configuration, got nothing"
-    );
-
-    let (miss_code, miss_out, _) = run_in(dir.path(), &["var", "no.such.key"]);
-    assert_eq!(miss_code, 1, "an unset variable must exit 1");
-    assert!(miss_out.trim().is_empty());
+    let (attr_code, _, _) = run_in(dir.path(), &["check-attr", "text", "--", "one.txt"]);
+    assert_ne!(attr_code, 0, "check-attr must be removed");
+    let (strip_code, _, _) = run_in(dir.path(), &["stripspace"]);
+    assert_ne!(strip_code, 0, "stripspace must be removed");
+    let (var_code, _, _) = run_in(dir.path(), &["var", "-l"]);
+    assert_ne!(var_code, 0, "var must be removed");
 }
 
 #[test]

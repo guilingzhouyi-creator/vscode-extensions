@@ -1,7 +1,7 @@
 ---
 name: interaction-design-physics
 description: >-
-  【触发：style/design/jank/glitch/CSS/IME/dark/motion】Enforce dark lightness steps, single-border CSS, damped spring motion, power-law vignettes, and IME compose locks.
+  【触发：style/design/jank/glitch/CSS/IME】Dark lightness scale, single-border CSS, damped springs & IME compose locks.
 ---
 
 # interaction-design-physics — UI Engineering & Interaction Physics
@@ -9,14 +9,8 @@ description: >-
 Governs frontend/Webview layers via closed-form spring kinetics, perceptual luminance steps, single-border enclosure, and defensive IME/viewport state machines.
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md) → **本技能** → [test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)；并行支援 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`debugging-and-error-recovery`。
-- **领域**：VS Code Timing Extension（链上第 3 步）；其余 1 条领域链见 `docs/skill-catalog.md`
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：Webview jank, frame drops, or IME send glitch → `workspace-timing-dev` + `interaction-design-physics` + `algorithmic-operator-engineering`；Implement damped motion and power-law vignette curves → `webgames-workflow` + `interaction-design-physics` + `test-benchmark-engineering`
+- **联动**：[state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md) → **本技能** → [test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`spec-driven-development`；VS Code Timing Extension（链上第 3 步）；余 1 链见 docs/skill-catalog.md）
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ---

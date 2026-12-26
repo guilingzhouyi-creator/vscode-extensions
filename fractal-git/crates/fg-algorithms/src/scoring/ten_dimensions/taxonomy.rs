@@ -6,7 +6,9 @@
 //! Responsibilities: Define `QualityDimension`, `FindingSeverity`, `ScoringFinding`, and metric types.
 //! Exit Semantics & Design Rationale: Stack-only copyable DTO slices with zero runtime allocations.
 
-pub use super::archetypes::{family_dimension_of, tune_archetype_weights, ProjectArchetype};
+pub use super::archetypes::{
+    family_dimension_of, normalize_simplex_weights, tune_archetype_weights, ProjectArchetype,
+};
 
 /// Scale normalization mode for a quality dimension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +115,10 @@ pub struct FileMetricSummary<'a> {
     pub exported_symbols: usize,
     /// Function cyclomatic complexities extracted from the file.
     pub function_complexities: &'a [f64],
+    /// Count of detected pass-through trampoline jump functions in the file.
+    pub trampoline_count: usize,
+    /// Total lines occupied by detected pass-through trampoline functions in the file.
+    pub trampoline_lines: usize,
 }
 
 /// Weight array ordered identically to `QualityDimension::all()`.

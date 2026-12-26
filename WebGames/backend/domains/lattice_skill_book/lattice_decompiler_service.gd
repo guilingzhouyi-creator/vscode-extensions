@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/lattice_skill_book/lattice_decompiler_service.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/lattice.json | 信号: EventBus 领域广播
-# 职责说明: 空间测地线拓扑剪枝降能损、DAG 环路检测与拓扑哈希生成。 剪枝率/能损系数/签名格式由 config/lattice.json 驱动（签名格式 变化会破坏跨版本指纹兼容，改配置需谨慎）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/lattice.json | 信号: EventBus 领域广播
+# 职责说明: 空间测地线拓扑剪枝降能损、DAG 环路检测与拓扑哈希生成。 剪枝率/能损系数/签名格式由 config/lattice.json 驱动（签名格式 变化会破坏跨版本指纹兼容，
+# 改配置需谨慎）。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
@@ -36,6 +38,7 @@ static func is_acyclic_dag(subgraph_ast: SkillSubgraphAST) -> bool:
 	var in_degree: Dictionary = {}
 	var adjacency: Dictionary = {}
 
+	# 1. 初始化各节点入度与邻接表，并统计有向边连接关系
 	for node_id in subgraph_ast.nodes:
 		_register_dag_node_bucket(node_id, in_degree, adjacency)
 
@@ -46,6 +49,7 @@ static func is_acyclic_dag(subgraph_ast: SkillSubgraphAST) -> bool:
 			in_degree[to_node_id] += 1
 			adjacency[from_node_id].append(to_node_id)
 
+	# 2. 收集零入度起点并执行 Kahn 拓扑排序剥离后继节点
 	var queue: Array[String] = []
 	for node_id in in_degree:
 		if in_degree[node_id] == 0:
@@ -61,6 +65,7 @@ static func is_acyclic_dag(subgraph_ast: SkillSubgraphAST) -> bool:
 
 	return visited_count == subgraph_ast.nodes.size()
 
+## 为拓扑校验图节点初始化入度计数与邻接表桶
 static func _register_dag_node_bucket(node_id: Variant, in_degree: Dictionary, adjacency: Dictionary) -> void:
 	in_degree[node_id] = 0
 	adjacency[node_id] = []

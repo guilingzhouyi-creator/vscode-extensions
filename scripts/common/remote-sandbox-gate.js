@@ -49,7 +49,7 @@ const SLICE_DEFINITIONS = Object.freeze({
   rust: Object.freeze({
     title: 'fractal-git Rust 拓扑与内核子系统门禁',
     commands: [
-      'node fractal-git/scripts/common/run-audit-report.js --fast',
+      '(cd fractal-git && cargo run --quiet --features dev-ops --bin taxis-dev -- audit kernel --quality-report --fast --project-root .)',
       '(cd fractal-git && cargo fmt --all -- --check)',
       '(cd fractal-git && cargo clippy --workspace --all-targets -- -D warnings)'
     ]
@@ -67,7 +67,7 @@ const SLICE_DEFINITIONS = Object.freeze({
     commands: [
       '[ -f auto-refactor/dist/index.js ] || (cd auto-refactor && npm run build)',
       '(cd auto-refactor && npx vitest run tests/unit)',
-      '(cd auto-refactor && node scripts/gate-self.js)'
+      '(cd auto-refactor && node dist/index.js self-gate self)'
     ]
   }),
   webgames: Object.freeze({
@@ -147,7 +147,12 @@ function detectChangedFiles() {
         const items = out.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
         if (items.length > 0) return Array.from(new Set(items));
       }
-    } catch {}
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        process.stderr.write(`[remote-sandbox-gate] diff probe skipped (${cand}): ${err.message || String(err)}\n`);
+      }
+      continue;
+    }
   }
 
   try {

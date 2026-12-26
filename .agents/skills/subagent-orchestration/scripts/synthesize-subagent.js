@@ -39,7 +39,7 @@ const { validateBranchName } = require(
 );
 
 /** 技能激活契约最多列出的技能条数；其余仅列名，避免契约退化为技能目录。 */
-const SKILL_ACTIVATION_LIMIT = 6;
+const SKILL_ACTIVATION_LIMIT = 3;
 
 const MODE_ID_PATTERN = /^wg-[a-z]+$/u;
 
@@ -296,26 +296,19 @@ function buildSystemPrompt(archetypeObj, postureObj) {
   const verifyCommands = archetypeObj.localVerification.map((c) => `  $ ${c}`).join('\n');
 
   const verifySection = isReadOnly
-    ? `## Layer 4: Verification (Read-Only)
-Write tools stripped. Report factual evidence: exact file paths, line numbers, and registered SSOT rule IDs.`
-    : `## Layer 4: Local Verification
-Must pass before completion (clean build, test regression, and static rules green):
-${verifyCommands}`;
+    ? `## Verify (Read-Only): report exact file:line anchors and registered rule IDs.`
+    : `## Verify (Local): run before handoff\n${verifyCommands}`;
 
-  return `# SubAgent System Contract: [${archetypeObj.archetype}] x [${postureObj.posture}]
-## Layer 0: Precedence
-\`AGENTS.md\` is supreme. Precedence: Layer 2 Domain Axioms > Contract Layers > Skill Docs; conflicts yield to \`AGENTS.md\`.
-## Layer 1: Path Jail Guard
-* Allowed prefixes:
-${allowedList}
-* Forbidden prefixes (strictly blocked):
-${forbiddenList}
-* SSOT rule closure required; zero fabricated rule IDs (\`RCFG-RULE-DRIFT\`).
-## Layer 1.5: Skill Activation
+  return `# [${archetypeObj.archetype}] x [${postureObj.posture}]
+## Jail & Precedence
+- Rule precedence: AGENTS.md > Layer 2 Axioms > Skill Docs; zero fabricated rule IDs (RCFG-RULE-DRIFT).
+- Allowed:\n${allowedList}
+- Forbidden:\n${forbiddenList}
+## Skills
 ${renderSkillActivationContract(archetypeObj)}
-## Layer 2: Domain Rigid Axioms
+## Axioms
 ${axiomList}
-## Layer 3: Posture Invariants (${postureObj.posture})
+## Posture (${postureObj.posture})
 ${postureRuleList}
 ${verifySection}
 `;
@@ -327,9 +320,7 @@ const ARCHETYPE_CELL_MAP = Object.freeze({
   'cli-engine': 'auto-refactor',
   'game-engine': 'webgames',
   'git-kernel': 'fractal-git',
-  'infra-tool': 'infra',
   'workspace-meta': 'governance',
-  'skill-governance': 'governance',
 });
 
 /**

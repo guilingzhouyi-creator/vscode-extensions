@@ -23,7 +23,7 @@ import type {
     NamingDecouplingAuditor,
     SymbolEntry,
 } from '../core/architecture/naming-decoupling-auditor';
-import { ANALYZER_NAMING } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_NAMING } from '../core/scoring/dimension-literals';
 import { camelToSnake } from '../core/constants';
 import { hasTransientJargon } from './naming-path-helper';
 import type { NamingOptions } from './naming';
@@ -120,6 +120,10 @@ const JARGON_PATTERN = '\\b(p[0-9]+|phase[\\s_-]*[0-9]+|st[\\s_-]*[0-9]+|temp|tm
 const REGEX_IGNORE_CASE = 'i';
 
 const TEST_TITLE_JARGON_RE = new RegExp(JARGON_PATTERN, REGEX_IGNORE_CASE);
+const UPPER_SNAKE_RE = /^[A-Z][A-Z0-9_]*$/;
+const MAP_RELATION_INNER_RE = /(By[A-Z0-9]|To[A-Z0-9]|Map|Dict|Mapping)/;
+const MAP_RELATION_PREFIX_RE = /^(by|to)[A-Z0-9]/;
+const MAP_RELATION_SUFFIX_RE = /(To|By|Map|Dict)$/i;
 
 const TEST_RUNNER_FUNCTIONS = new Set(['describe', 'it', 'test', 'suite']);
 
@@ -146,7 +150,7 @@ export function checkTopLevelConstantHelper(
         return;
     }
     const isScalar = isScalarLiteral(init);
-    if (!isScalar || /^[A-Z][A-Z0-9_]*$/.test(name)) {
+    if (!isScalar || UPPER_SNAKE_RE.test(name)) {
         return;
     }
 
@@ -234,8 +238,10 @@ export function checkIdentifierVaguenessHelper(
     pos: ts.LineAndCharacter,
     aCtx: AstNamingContext,
 ): void {
+    if (aCtx.opts.checkVagueNames === false) return;
     const vagueSet = aCtx.vagueSet ?? DEFAULT_VAGUE_BLACKLIST;
-    if (aCtx.opts.checkVagueNames === false || !vagueSet.has(name.toLowerCase())) {
+    if (vagueSet === DEFAULT_VAGUE_BLACKLIST && (name.length < 3 || name.length > 6)) return;
+    if (!vagueSet.has(name.toLowerCase())) {
         return;
     }
     pushAstFinding(aCtx, {
@@ -263,8 +269,9 @@ export function checkSingleLetterHelper(
     inLoop: boolean,
     aCtx: AstNamingContext,
 ): void {
-    if (aCtx.opts.checkSingleLetters === false) return;
-    if (name.length !== 1 || !/^[a-zA-Z]$/.test(name)) return;
+    if (aCtx.opts.checkSingleLetters === false || name.length !== 1) return;
+    const ch = name.charCodeAt(0);
+    if (!((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122))) return;
 
     // An explicitly configured allow-list is a deliberate caller decision and applies in
     // every scope; the built-in default is a loop-index tolerance and applies only in loops.
@@ -273,7 +280,7 @@ export function checkSingleLetterHelper(
     const isAllowed = isExplicitAllowList
         ? singleAllowed.has(name)
         : inLoop && singleAllowed.has(name);
-    if (name === '_' || isAllowed) return;
+    if (isAllowed) return;
 
     pushAstFinding(aCtx, {
         line: pos.line + 1,
@@ -310,9 +317,9 @@ export function checkCollectionNamingHelper(
     // conventional form for lookup tables; matching it only in capitalised position made
     // the rule report tables whose name stated the relation more precisely than a suffix.
     const relationPattern =
-        /(By[A-Z0-9]|To[A-Z0-9]|Map|Dict|Mapping)/.test(name) ||
-        /^(by|to)[A-Z0-9]/.test(name) ||
-        /(To|By|Map|Dict)$/i.test(name);
+        MAP_RELATION_INNER_RE.test(name) ||
+        MAP_RELATION_PREFIX_RE.test(name) ||
+        MAP_RELATION_SUFFIX_RE.test(name);
     if (relationPattern) return;
 
     pushAstFinding(aCtx, {
@@ -339,6 +346,8 @@ export function auditDecouplingClustersHelper(
     aCtx: AstNamingContext,
 ): void {
     const clusterFindings = decouplingAuditor.auditClusters(discoveredSymbols);
+    if (clusterFindings.length === 0) return;
+
     const flaggedDecouplingSymbols = new Set<string>();
     for (const issue of aCtx.issues) {
         if (issue.rule === 'NAM-DEC-001') {

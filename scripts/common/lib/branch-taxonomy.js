@@ -132,32 +132,40 @@ function validateStrictCell(rawCell, contextLabel) {
   return `Unrecognized domain cell '${rawCell}'${contextLabel ? ` in ${contextLabel}` : ''}. Allowed: ${RECOGNIZED_CELLS.join(', ')}`;
 }
 
-function parseCellSegments(name, segments, allowLegacyCard) {
-  const cellId = segments[1];
-  if (segments.length === 3 && segments[2] === 'main') {
-    const cellErr = validateStrictCell(cellId, name);
-    return cellErr ? { valid: false, tier: 2, normalizedRef: name, error: cellErr } : { valid: true, tier: 2, normalizedRef: name, cellId, isLegacyCardFormat: false };
+function formatCellResult(name, tier, error, fields) {
+  if (error) return { valid: false, tier, normalizedRef: name, error };
+  return { valid: true, tier, normalizedRef: name, ...fields, isLegacyCardFormat: false };
+}
+
+function parseCardSegments(name, cellId, segments, allowLegacyCard) {
+  const cardId = segments[3];
+  const baseErr = validateStrictCell(cellId, name) || validateStrictSegment('card', cardId);
+  if (segments.length === 5 && segments[4] === CARD_CANONICAL_LEAF) {
+    return formatCellResult(name, 3, baseErr, { cellId, cardId });
   }
-  if (segments.length === 5 && segments[2] === 'card' && segments[4] === CARD_CANONICAL_LEAF) {
-    const cardId = segments[3];
-    const err = validateStrictCell(cellId, name) || validateStrictSegment('card', cardId);
-    return err ? { valid: false, tier: 3, normalizedRef: name, error: err } : { valid: true, tier: 3, normalizedRef: name, cellId, cardId, isLegacyCardFormat: false };
-  }
-  if (segments.length === 4 && segments[2] === 'card') {
-    const cardId = segments[3];
-    const err = validateStrictCell(cellId, name) || validateStrictSegment('card', cardId);
-    if (err) return { valid: false, tier: 3, normalizedRef: name, error: err };
+  if (segments.length === 4) {
+    if (baseErr) return { valid: false, tier: 3, normalizedRef: name, error: baseErr };
     const canonicalRef = `cell/${cellId}/card/${cardId}/${CARD_CANONICAL_LEAF}`;
     if (!allowLegacyCard) {
       return { valid: false, tier: 3, normalizedRef: canonicalRef, cellId, cardId, isLegacyCardFormat: true, error: `Legacy 4-segment card branch '${name}' causes D/F ref collisions; use '${canonicalRef}'` };
     }
     return { valid: true, tier: 3, normalizedRef: canonicalRef, cellId, cardId, isLegacyCardFormat: true };
   }
-  if (segments.length === 6 && segments[2] === 'card' && segments[4] === 'sub') {
-    const cardId = segments[3];
+  if (segments.length === 6 && segments[4] === 'sub') {
     const subId = segments[5];
-    const err = validateStrictCell(cellId, name) || validateStrictSegment('card', cardId) || validateStrictSegment('subagent', subId);
-    return err ? { valid: false, tier: 4, normalizedRef: name, error: err } : { valid: true, tier: 4, normalizedRef: name, cellId, cardId, subId, isLegacyCardFormat: false };
+    const err = baseErr || validateStrictSegment('subagent', subId);
+    return formatCellResult(name, 4, err, { cellId, cardId, subId });
+  }
+  return null;
+}
+
+function parseCellSegments(name, segments, allowLegacyCard) {
+  const cellId = segments[1];
+  if (segments.length === 3 && segments[2] === 'main') {
+    return formatCellResult(name, 2, validateStrictCell(cellId, name), { cellId });
+  }
+  if (segments[2] === 'card') {
+    return parseCardSegments(name, cellId, segments, allowLegacyCard);
   }
   return null;
 }

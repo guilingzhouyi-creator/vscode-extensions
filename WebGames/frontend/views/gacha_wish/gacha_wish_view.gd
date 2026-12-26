@@ -111,7 +111,7 @@ var result_overlay_visible: bool = false
 @onready var history_item_list: ItemList = %HistoryItemList
 
 # --- WISH_RESULT: 结果弹窗 ---
-@onready var _result_overlay: Control = %ResultOverlay
+@onready var result_overlay: Control = %ResultOverlay
 @onready var _label_result_title: Label = %LabelResultTitle
 @onready var result_items_grid: GridContainer = %ResultItemsGrid
 @onready var result_skip_button: Button = %BtnResultSkip
@@ -157,10 +157,6 @@ func execute_pull_preview(pull_count: int, preview_drops: Array) -> Dictionary:
 	anim_state = WishAnimationState.RESULT_REVEAL
 	return {"success": true, "pull_count": pull_count, "results": latest_pull_results}
 
-## 重置抽卡演出动画状态为 IDLE
-func reset_animation_state() -> void:
-	anim_state = WishAnimationState.IDLE
-
 # ==============================================================================
 # 生命周期
 # ==============================================================================
@@ -184,7 +180,7 @@ func _ready() -> void:
 	_refresh_currency()
 	_refresh_probability_label()
 	tabs.init_history_panel()
-	_init_result_overlay()
+	tabs.init_result_overlay()
 	tabs.connect_signals()
 	UIIntermediary.adapt_view(self)
 
@@ -210,10 +206,6 @@ func _render_from_snapshot() -> void:
 		_banners = FrontendSnapshot.read_array(snapshot, "banners")
 	if snapshot.has("pull_rules"):
 		_pull_rules = FrontendSnapshot.read_dict(snapshot, "pull_rules")
-
-func _on_banner_switch_pressed(banner_id: String) -> void:
-	switch_banner(banner_id)
-
 
 # ==============================================================================
 # WISH_MAIN: 保底进度条刷新
@@ -268,7 +260,7 @@ func _on_single_pull_pressed() -> void:
 	var purchase := service.purchase(currency_primogems, 1)
 	if not bool(purchase.get("success", false)):
 		UIIntermediary.resolve(_label_result_title, "ui.fe06.result.insufficient")
-		_show_result_overlay()
+		_get_tabs().show_result_overlay()
 		return
 	currency_primogems = int(purchase.get("balance", currency_primogems))
 	var drops := service.generate_drops(1, pity_5star, pity_4star)
@@ -280,7 +272,7 @@ func _on_single_pull_pressed() -> void:
 	tabs.refresh_history_list()
 	tabs.populate_result_grid(drops)
 	UIIntermediary.resolve(_label_result_title, "ui.fe06.result.title")
-	_show_result_overlay()
+	tabs.show_result_overlay()
 
 ## 十连按钮：服务校验余额并扣费，服务生成掉落后执行预演/刷新/展示结果
 func _on_ten_pull_pressed() -> void:
@@ -290,7 +282,7 @@ func _on_ten_pull_pressed() -> void:
 	var purchase := service.purchase(currency_primogems, 10)
 	if not bool(purchase.get("success", false)):
 		UIIntermediary.resolve(_label_result_title, "ui.fe06.result.insufficient_ten")
-		_show_result_overlay()
+		_get_tabs().show_result_overlay()
 		return
 	currency_primogems = int(purchase.get("balance", currency_primogems))
 	var drops := service.generate_drops(10, pity_5star, pity_4star)
@@ -302,29 +294,7 @@ func _on_ten_pull_pressed() -> void:
 	tabs.refresh_history_list()
 	tabs.populate_result_grid(drops)
 	UIIntermediary.resolve(_label_result_title, "ui.fe06.result.title_ten")
-	_show_result_overlay()
-
-# ==============================================================================
-# WISH_RESULT: 结果弹窗
-# ==============================================================================
-
-## 初始化结果弹窗：默认隐藏并回填默认标题
-func _init_result_overlay() -> void:
-	result_overlay_visible = false
-	_result_overlay.visible = false
-	UIIntermediary.resolve(_label_result_title, "ui.fe06.result.title")
-
-## 展示结果弹窗：置可见并推进动画状态为 RESULT_REVEAL
-func _show_result_overlay() -> void:
-	result_overlay_visible = true
-	_result_overlay.visible = true
-	anim_state = WishAnimationState.RESULT_REVEAL
-
-## 隐藏结果弹窗：置隐藏并回退动画状态为 IDLE
-func _hide_result_overlay() -> void:
-	result_overlay_visible = false
-	_result_overlay.visible = false
-	anim_state = WishAnimationState.IDLE
+	tabs.show_result_overlay()
 
 # ==============================================================================
 

@@ -55,7 +55,7 @@ pub fn write_daemon_meta_atomic(
 
     let staged_path = runtime_dir.join(format!("daemon.{}.staged", std::process::id()));
     let encoded = serde_json::to_vec_pretty(meta)?;
-    std::fs::write(&staged_path, &encoded)?;
+    write_private_staged_file(&staged_path, &encoded)?;
     std::fs::rename(&staged_path, &meta_path)?;
     Ok(DaemonDiscoveryGuard {
         meta_path,
@@ -64,7 +64,29 @@ pub fn write_daemon_meta_atomic(
     })
 }
 
-/// Binds a non-blocking platform listener and constructs its corresponding `DaemonRuntimeMeta`.
+fn write_private_staged_file(staged_path: &Path, encoded: &[u8]) -> FractalResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let _ = std::fs::remove_file(staged_path);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(staged_path)?;
+        file.write_all(encoded)?;
+        file.sync_all()?;
+        std::fs::set_permissions(staged_path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(staged_path, encoded)?;
+        Ok(())
+    }
+}
+
+/// Binds a blocking platform listener and constructs its corresponding `DaemonRuntimeMeta`.
 ///
 /// # Errors
 ///
@@ -73,7 +95,7 @@ pub fn bind_persistent_listener(
     #[cfg_attr(not(unix), allow(unused_variables))] git_dir: &Path,
     explicit_addr: Option<&str>,
 ) -> FractalResult<(PlatformListener, DaemonRuntimeMeta)> {
-    let token_hex = generate_session_token_hex();
+    let token_hex = generate_session_token_hex()?;
     let started_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|dur| u64::try_from(dur.as_millis()).unwrap_or(u64::MAX))
@@ -81,28 +103,32 @@ pub fn bind_persistent_listener(
 
     #[cfg(unix)]
     if explicit_addr.is_none() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        const UNIX_SUN_PATH_SAFE_LEN: usize = 100;
         let runtime_dir = resolve_taxis_runtime_dir(git_dir);
         std::fs::create_dir_all(&runtime_dir)?;
         let sock_path = runtime_dir.join(DAEMON_SOCK_FILENAME);
-        if sock_path.exists() {
-            let _ = std::fs::remove_file(&sock_path);
+        if sock_path.as_os_str().as_bytes().len() < UNIX_SUN_PATH_SAFE_LEN {
+            if sock_path.exists() {
+                let _ = std::fs::remove_file(&sock_path);
+            }
+            let unix_listener = std::os::unix::net::UnixListener::bind(&sock_path)?;
+            std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
+            let meta = DaemonRuntimeMeta {
+                pid: std::process::id(),
+                transport: String::from("unix"),
+                endpoint: sock_path.to_string_lossy().into_owned(),
+                token_hex,
+                manages_async_audit: true,
+                started_at_ms,
+            };
+            return Ok((PlatformListener::Unix(unix_listener), meta));
         }
-        let unix_listener = std::os::unix::net::UnixListener::bind(&sock_path)?;
-        unix_listener.set_nonblocking(true)?;
-        let meta = DaemonRuntimeMeta {
-            pid: std::process::id(),
-            transport: String::from("unix"),
-            endpoint: sock_path.to_string_lossy().into_owned(),
-            token_hex,
-            manages_async_audit: true,
-            started_at_ms,
-        };
-        return Ok((PlatformListener::Unix(unix_listener), meta));
     }
 
     let addr = explicit_addr.unwrap_or("127.0.0.1:0");
     let tcp_listener = TcpListener::bind(addr)?;
-    tcp_listener.set_nonblocking(true)?;
     let bound_addr = tcp_listener.local_addr()?;
     let meta = DaemonRuntimeMeta {
         pid: std::process::id(),

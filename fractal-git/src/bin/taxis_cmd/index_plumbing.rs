@@ -12,7 +12,7 @@
 //!   - Exits 129 on malformed command-line flags.
 //!
 //! ### Domain Governance Rules (SSOT):
-//! - `FGT-IDX-001`: DIRC v2 index binary framing guard
+//! - `FGT-IDX-001`: TAXC `INDX` / `index.txi` binary staging index framing guard
 //! - `FGT-OBJ-001`: Git tree and commit byte-parity serialization guard
 //! - `FGT-COR-001`: Core data model and error contract guard
 
@@ -70,8 +70,8 @@ pub fn handle_write_tree(ctx: &CliContext) {
 
 /// Dispatches `taxis commit-tree`.
 pub fn handle_commit_tree(ctx: &CliContext) {
-    let mut tree_arg: Option<String> = None;
-    let mut parent_args: Vec<String> = Vec::new();
+    let mut tree_arg: Option<&str> = None;
+    let mut parent_args: Vec<&str> = Vec::new();
     let mut message_parts: Vec<String> = Vec::new();
     let mut cursor = 0;
 
@@ -83,7 +83,7 @@ pub fn handle_commit_tree(ctx: &CliContext) {
                 let Some(parent_str) = ctx.args.get(cursor) else {
                     fail_usage("commit-tree: -p requires a parent commit id");
                 };
-                parent_args.push(parent_str.clone());
+                parent_args.push(parent_str.as_str());
             }
             "-m" => {
                 cursor += 1;
@@ -99,7 +99,7 @@ pub fn handle_commit_tree(ctx: &CliContext) {
                 if tree_arg.is_some() {
                     fail_usage("commit-tree: multiple tree arguments supplied");
                 }
-                tree_arg = Some(other.to_string());
+                tree_arg = Some(other);
             }
         }
         cursor += 1;
@@ -110,7 +110,7 @@ pub fn handle_commit_tree(ctx: &CliContext) {
     };
 
     let view = RepoView::open_or_exit(ctx);
-    let (_, tree_oid) = match view.resolve_tree(&raw_tree) {
+    let (_, tree_oid) = match view.resolve_tree(raw_tree) {
         Ok(resolved) => resolved,
         Err(err) => fail_fatal(err),
     };
@@ -170,12 +170,12 @@ pub(crate) fn resolve_git_signature(
     let name = std::env::var(name_env)
         .ok()
         .filter(|val| !val.trim().is_empty())
-        .or_else(|| read_repo_config_value(view.git_dir(), "user.name"))
+        .or_else(|| read_repo_config_value(view, "user.name"))
         .unwrap_or_else(|| "Taxis User".to_string());
     let email = std::env::var(email_env)
         .ok()
         .filter(|val| !val.trim().is_empty())
-        .or_else(|| read_repo_config_value(view.git_dir(), "user.email"))
+        .or_else(|| read_repo_config_value(view, "user.email"))
         .unwrap_or_else(|| "taxis@local".to_string());
     let (timestamp_sec, tz_offset) = std::env::var(date_env)
         .ok()
@@ -190,12 +190,10 @@ pub(crate) fn resolve_git_signature(
     }
 }
 
-/// Reads a single key from `<git_dir>/config` via `fg_index::config::read_value`.
-fn read_repo_config_value(git_dir: &Path, spec: &str) -> Option<String> {
+/// Reads a single key from cached `repo.txc` `CONF` or `<common_dir>/config`.
+fn read_repo_config_value(view: &RepoView, spec: &str) -> Option<String> {
     let key = fg_index::config::ConfigKey::parse(spec).ok()?;
-    fg_index::config::read_value(&git_dir.join("config"), &key)
-        .ok()
-        .flatten()
+    view.conf_value(key.section(), key.subsection(), key.name())
         .filter(|val| !val.trim().is_empty())
 }
 
@@ -301,6 +299,10 @@ fn apply_cacheinfo_arg(
             size: 0,
             mtime_seconds: 0,
             mtime_nanos: 0,
+            ctime_seconds: 0,
+            ctime_nanos: 0,
+            dev: 0,
+            ino: 0,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
@@ -365,7 +367,7 @@ fn update_index_path(
         Ok(oid) => oid,
         Err(err) => fail_fatal(err),
     };
-    let (size, mtime_seconds, mtime_nanos) = worktree_stat(&full_path, payload.len() as u32);
+    let stat = worktree_stat(&full_path, payload.len() as u64);
     index_map.insert(
         rel_path.clone(),
         IndexEntry {
@@ -373,9 +375,13 @@ fn update_index_path(
             mode,
             oid: blob_oid,
             stage: IndexStage::Normal,
-            size,
-            mtime_seconds,
-            mtime_nanos,
+            size: stat.size,
+            mtime_seconds: stat.mtime_seconds,
+            mtime_nanos: stat.mtime_nanos,
+            ctime_seconds: stat.ctime_seconds,
+            ctime_nanos: stat.ctime_nanos,
+            dev: stat.dev,
+            ino: stat.ino,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
@@ -385,12 +391,20 @@ fn update_index_path(
 
 /// Dispatches `taxis rev-parse`.
 pub fn handle_rev_parse(ctx: &CliContext) {
+    if ctx.args.len() == 1 && !ctx.args[0].starts_with('-') {
+        if let Some(oid_hex) =
+            super::daemon_cli_bridge::try_forward_rev_parse(&ctx.git_dir, &ctx.args[0])
+        {
+            println!("{oid_hex}");
+            return;
+        }
+    }
     let view = RepoView::open_or_exit(ctx);
     let mut verify = false;
     let mut quiet = false;
     let mut abbrev_ref = false;
     let mut short_len: Option<usize> = None;
-    let mut revisions: Vec<String> = Vec::new();
+    let mut revisions: Vec<&str> = Vec::new();
 
     for arg in &ctx.args {
         match arg.as_str() {
@@ -413,7 +427,7 @@ pub fn handle_rev_parse(ctx: &CliContext) {
             other if other.starts_with('-') => {
                 fail_usage(format!("rev-parse: unknown option '{other}'"));
             }
-            rev => revisions.push(rev.to_string()),
+            rev => revisions.push(rev),
         }
     }
 
@@ -424,7 +438,7 @@ pub fn handle_rev_parse(ctx: &CliContext) {
         fail_fatal("Needed a single revision");
     }
 
-    for rev in &revisions {
+    for rev in revisions {
         resolve_and_print_rev(&view, rev, (abbrev_ref, short_len, verify, quiet));
     }
 }
@@ -450,7 +464,7 @@ fn print_rev_parse_repo_query(view: &RepoView, flag: &str) {
         "--is-inside-work-tree" => println!("true"),
         "--is-inside-git-dir" => println!("false"),
         "--is-bare-repository" => {
-            let bare = read_repo_config_value(view.git_dir(), "core.bare").is_some_and(|val| {
+            let bare = read_repo_config_value(view, "core.bare").is_some_and(|val| {
                 matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
             });
             println!("{bare}");

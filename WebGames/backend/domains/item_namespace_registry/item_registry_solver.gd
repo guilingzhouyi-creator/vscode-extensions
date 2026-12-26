@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/item_namespace_registry/item_registry_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
-# 职责说明: 校验 ID 命名规范、防撞库冲突拦截、数字 ID 自动递增分配、 删除回收（注销）、建立倒排索引与模糊查找。 错误文案经 GameConfig.msg（item_namespace_registry）查表驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
+# 职责说明: 校验 ID 命名规范、防撞库冲突拦截、数字 ID 自动递增分配、 删除回收（注销）、建立倒排索引与模糊查找。 错误文案经
+# GameConfig.msg（item_namespace_registry）查表驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 物品命名空间注册与防撞库规范
 # ==============================================================================
 
@@ -27,6 +29,7 @@ static func validate_canonical_id_format(canonical_id: String) -> bool:
 			return false
 	return true
 
+## 校验命名空间首段是否为大写字母开头的大写字母/数字/下划线标识
 static func _is_valid_namespace_segment(namespace_token: String) -> bool:
 	if namespace_token.is_empty():
 		return false
@@ -41,6 +44,7 @@ static func _is_valid_namespace_segment(namespace_token: String) -> bool:
 			return false
 	return true
 
+## 构造标准失败响应字典
 static func _make_error(code: String, message: String) -> Dictionary:
 	return {
 		"success": false,
@@ -48,6 +52,7 @@ static func _make_error(code: String, message: String) -> Dictionary:
 		"message": message
 	}
 
+## 校验原型规范 ID 格式、冲突及统一英文名合法性
 static func _validate_prototype_identity(catalog: ItemRegistryCatalog, prototype: ItemRegistryCatalog.ItemPrototypeTemplate) -> Dictionary:
 	if not validate_canonical_id_format(prototype.canonical_id):
 		return _make_error("ERR_INVALID_ID_FORMAT", _msg_fmt("invalid_id_format"))
@@ -59,6 +64,7 @@ static func _validate_prototype_identity(catalog: ItemRegistryCatalog, prototype
 		return _make_error("ERR_ENGLISH_NAME_INVALID", _msg_fmt("english_name_invalid", {"english_name": prototype.english_name}))
 	return {}
 
+## 校验名称键、统一英文名与数字 ID 唯一性，缺省数字 ID 自动分配
 static func _validate_prototype_uniqueness(catalog: ItemRegistryCatalog, prototype: ItemRegistryCatalog.ItemPrototypeTemplate) -> Dictionary:
 	if not prototype.loc_name_key.is_empty() and catalog._localization_key_to_canonical.has(prototype.loc_name_key):
 		return _make_error("ERR_NAME_KEY_COLLISION", _msg_fmt("name_key_collision", {"loc_name_key": prototype.loc_name_key}))
@@ -70,6 +76,7 @@ static func _validate_prototype_uniqueness(catalog: ItemRegistryCatalog, prototy
 		return _make_error("ERR_NUMERIC_COLLISION", _msg_fmt("numeric_id_collision", {"numeric_id": prototype.numeric_id}))
 	return {}
 
+## 将校验通过的原型写入主注册表、数字映射、名称索引及别名倒排索引
 static func _commit_prototype_to_catalog(catalog: ItemRegistryCatalog, prototype: ItemRegistryCatalog.ItemPrototypeTemplate) -> void:
 	catalog._canonical_registry[prototype.canonical_id] = prototype
 	catalog._numeric_to_canonical[prototype.numeric_id] = prototype.canonical_id
@@ -85,6 +92,7 @@ static func _commit_prototype_to_catalog(catalog: ItemRegistryCatalog, prototype
 			seen_aliases[key] = true
 			_append_alias_index_entry(catalog._alias_inverted_index, key, prototype.canonical_id)
 
+## 向别名倒排索引桶追加 canonical_id（桶不存在时初始化）
 static func _append_alias_index_entry(index: Dictionary, alias_key: String, canonical_id: String) -> void:
 	if not index.has(alias_key):
 		index[alias_key] = []
@@ -117,6 +125,7 @@ static func register_prototype(catalog: ItemRegistryCatalog, prototype: ItemRegi
 ## 注销物品原型（配置删除后的回收入口）：
 ## 同步清理倒排索引、英文名索引、数字映射、名称键索引与主注册表，并将数字 ID 释放回空闲池。
 static func unregister_prototype(catalog: ItemRegistryCatalog, canonical_id: String) -> Dictionary:
+	# 1. 查找待注销的物品原型，未登记时返回未找到错误
 	var prototype: Variant = catalog._canonical_registry.get(canonical_id)
 	if prototype == null:
 		return {
@@ -125,6 +134,7 @@ static func unregister_prototype(catalog: ItemRegistryCatalog, canonical_id: Str
 			"message": _msg_fmt("not_found", {"canonical_id": canonical_id})
 		}
 
+	# 2. 从别名倒排索引中移除当前 canonical_id 并清理空桶
 	for alias in prototype.search_aliases:
 		var key: String = str(alias).to_lower().strip_edges()
 		if catalog._alias_inverted_index.has(key):
@@ -133,6 +143,7 @@ static func unregister_prototype(catalog: ItemRegistryCatalog, canonical_id: Str
 			if ids.is_empty():
 				catalog._alias_inverted_index.erase(key)
 
+	# 3. 释放数字 ID 并清理名称键、英文名与主注册表映射
 	catalog._numeric_to_canonical.erase(prototype.numeric_id)
 	catalog.release_numeric_id(prototype.numeric_id)
 	if not prototype.loc_name_key.is_empty():

@@ -20,14 +20,14 @@ import type {
     SecurityLevel,
     Thresholds,
 } from '../types';
-import { detectMaturityTier, detectProjectProfile } from '../profiler/projectProfiler';
+import { detectMaturityTier, detectProjectProfile } from '../profiler/project-profiler';
 import {
     evaluateScaleGrade,
     getMaturityTunedAnalyzerOptions,
     getMaturityTunedThresholds,
     getTunedAnalyzerOptions,
     getTunedThresholds,
-} from '../profiler/scaleTuner';
+} from '../profiler/scale-tuner';
 
 import {
     ANALYZER_ARCHITECTURE,

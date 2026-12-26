@@ -18,7 +18,8 @@
 use std::path::{Path, PathBuf};
 
 use fg_core::constants::branch::BRANCH_GOVERNANCE_ENV;
-use fg_core::models::{BranchEnforcementTier, ConflictPresentationMode, EnforcementTier};
+use fg_core::models::{BranchEnforcementTier, ConflictPresentationMode, EnforcementTier, RepoMode};
+use fg_gate::authority::{AuthoritySecret, AUTHORITY_SECRET_ENV};
 use fg_native::{LayoutMode, RepoDocument, RepoLayout};
 
 use super::common::{print_json, reject, CliContext};
@@ -29,11 +30,12 @@ use fractal_git::constants::cli::CliTag;
 struct InitRequest {
     workspace_root: PathBuf,
     release: bool,
-    git_compat: bool,
+    repo_mode: RepoMode,
     conflict_mode: ConflictPresentationMode,
     branch_floor: BranchEnforcementTier,
     commit_floor: EnforcementTier,
     lock_policy: bool,
+    authority_secret: Option<String>,
     home_root: Option<PathBuf>,
 }
 
@@ -41,15 +43,18 @@ struct InitRequest {
 pub fn print_init_help() {
     println!(
         "Usage: taxis init [options]\n\n\
-         Initializes a new Taxis-native or git-compatible repository.\n\n\
+         Initializes a new Taxis-native repository.\n\n\
          Options:\n\
+           --mode <normal|strict>      Choose immutable repo mode at init: 'normal' (Git-equivalent)\n\
+                                       or 'strict' (full Taxis governance/VFS/audit stack, default)\n\
+           --normal, --standard        Shorthand for --mode normal (immutable after init)\n\
+           --strict                    Select --mode strict and enforce strict branch & commit floors\n\
            --dev                       Initialize with dev layout (.taxis in workspace root, default)\n\
            --release                   Initialize with release layout (global CAS store with link)\n\
-           --git-compat                Generate .git compatibility projection\n\
-           --strict                    Enable strict 5-tier branch & commit governance vault\n\
            --branch-policy <tier>      Set branch governance tier: strict, advisory, or native\n\
            --commit-policy <tier>      Set commit governance tier: strict, conventional, or native\n\
-           --lock-policy               Seal vault with authority lock enabled\n\
+           --lock-policy               Seal vault with authority lock enabled (strict mode only)\n\
+           --authority-secret <hex>    Validate and pin core.authoritysecret into repository config\n\
            --conflict-mode <mode>      Set conflict mode: agent-algebraic, git-compat, or diff3\n\
            --workspace <dir>           Specify workspace root directory (default: current directory)\n\
            --home <dir>                Specify home directory for release stores\n\
@@ -86,7 +91,16 @@ pub fn handle_init(ctx: &CliContext) {
             format!("build repository identity: {create_err}"),
         ),
     };
+    document.meta.repo_mode = request.repo_mode;
     document.meta.conflict_mode = request.conflict_mode;
+    let _ = document
+        .conf
+        .set("conflict", None, "mode", request.conflict_mode.as_str());
+    if let Some(ref secret_raw) = request.authority_secret {
+        let _ = document
+            .conf
+            .set("core", None, "authoritysecret", secret_raw);
+    }
 
     let layout = if request.release {
         match release_layout(&request, &document) {
@@ -107,14 +121,6 @@ pub fn handle_init(ctx: &CliContext) {
         Err(init_err) => reject(CliTag::ERROR, format!("initialize repository: {init_err}")),
     };
 
-    let config_path = created.repo_dir.join("config");
-    let _ = super::config::write_config_entry(
-        &config_path,
-        "conflict",
-        "mode",
-        request.conflict_mode.as_str(),
-    );
-
     if request.release {
         if let Err(link_err) = link_workspace_entry(&request.workspace_root, layout.repo_dir()) {
             reject(
@@ -129,18 +135,6 @@ pub fn handle_init(ctx: &CliContext) {
         }
     }
 
-    if request.git_compat {
-        let git_dir = request.workspace_root.join(".git");
-        if let Err(export_err) =
-            fg_storage::export_native_to_git(layout.repo_dir(), &git_dir, false)
-        {
-            reject(
-                CliTag::ERROR,
-                format!("failed to generate --git-compat projection: {export_err}"),
-            );
-        }
-    }
-
     report(ctx, &request, &document, &created);
 }
 
@@ -148,11 +142,14 @@ pub fn handle_init(ctx: &CliContext) {
 fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
     let mut release = false;
     let mut dev = false;
-    let mut git_compat = false;
+    let mut requested_mode: Option<RepoMode> = None;
+    let mut saw_normal_flag = false;
+    let mut saw_strict_flag = false;
     let mut conflict_mode: Option<ConflictPresentationMode> = None;
     let mut branch_floor: Option<BranchEnforcementTier> = None;
     let mut commit_floor: Option<EnforcementTier> = None;
     let mut lock_policy = false;
+    let mut authority_secret_flag: Option<String> = None;
     let mut workspace_root: Option<PathBuf> = None;
     let mut home_root: Option<PathBuf> = None;
 
@@ -162,12 +159,71 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
         match argument {
             "--dev" => dev = true,
             "--release" => release = true,
-            "--git-compat" => git_compat = true,
+            "--normal" | "--standard" => {
+                saw_normal_flag = true;
+                requested_mode = Some(RepoMode::Normal);
+            }
+            "--mode" => {
+                let value = ctx
+                    .args
+                    .get(argument_cursor + 1)
+                    .ok_or_else(|| "--mode requires 'normal' or 'strict'".to_owned())?;
+                let parsed = parse_repo_mode_arg(value)?;
+                if let Some(prev) = requested_mode {
+                    if prev != parsed {
+                        return Err(format!(
+                            "conflicting repository modes requested: '{}' vs '{}'",
+                            prev.as_str(),
+                            parsed.as_str()
+                        ));
+                    }
+                }
+                requested_mode = Some(parsed);
+                if parsed.is_normal() {
+                    saw_normal_flag = true;
+                } else {
+                    saw_strict_flag = true;
+                }
+                argument_cursor += 1;
+            }
+            other if other.starts_with("--mode=") => {
+                let parsed = parse_repo_mode_arg(&other["--mode=".len()..])?;
+                if let Some(prev) = requested_mode {
+                    if prev != parsed {
+                        return Err(format!(
+                            "conflicting repository modes requested: '{}' vs '{}'",
+                            prev.as_str(),
+                            parsed.as_str()
+                        ));
+                    }
+                }
+                requested_mode = Some(parsed);
+                if parsed.is_normal() {
+                    saw_normal_flag = true;
+                } else {
+                    saw_strict_flag = true;
+                }
+            }
             "--strict" => {
+                saw_strict_flag = true;
+                if requested_mode == Some(RepoMode::Normal) {
+                    return Err("--normal and --strict are mutually exclusive".to_owned());
+                }
+                requested_mode = Some(RepoMode::Strict);
                 branch_floor = Some(BranchEnforcementTier::Strict);
                 commit_floor = Some(EnforcementTier::Strict);
             }
             "--lock-policy" => lock_policy = true,
+            "--authority-secret" => {
+                let value = ctx.args.get(argument_cursor + 1).ok_or_else(|| {
+                    "--authority-secret requires a 64-character hex secret".to_owned()
+                })?;
+                authority_secret_flag = Some(value.clone());
+                argument_cursor += 1;
+            }
+            other if other.starts_with("--authority-secret=") => {
+                authority_secret_flag = Some(other["--authority-secret=".len()..].to_owned());
+            }
             "--no-hide" => {}
             "--branch-policy" | "--branch-tier" => {
                 let value = ctx.args.get(argument_cursor + 1).ok_or_else(|| {
@@ -188,9 +244,7 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
                     "--conflict-mode requires a mode (agent-algebraic, git-compat, diff3)"
                         .to_owned()
                 })?;
-                conflict_mode = Some(ConflictPresentationMode::parse_str(value).ok_or_else(|| {
-                    format!("invalid conflict mode '{value}'; expected agent-algebraic, git-compat, or diff3")
-                })?);
+                conflict_mode = Some(parse_conflict_mode_arg(value)?);
                 argument_cursor += 1;
             }
             "--workspace" => {
@@ -224,6 +278,37 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
     if dev && release {
         return Err("--dev and --release are mutually exclusive".to_owned());
     }
+    if saw_normal_flag && saw_strict_flag {
+        return Err("--normal and --strict are mutually exclusive".to_owned());
+    }
+
+    let repo_mode = requested_mode.unwrap_or(RepoMode::Strict);
+    if repo_mode.is_normal() {
+        if lock_policy {
+            return Err("--lock-policy is only valid in 'strict' repository mode".to_owned());
+        }
+        if authority_secret_flag.is_some() {
+            return Err("--authority-secret is only valid in 'strict' repository mode".to_owned());
+        }
+        if matches!(
+            branch_floor,
+            Some(BranchEnforcementTier::Strict | BranchEnforcementTier::Advisory)
+        ) {
+            return Err(
+                "--branch-policy strict/advisory is only valid in 'strict' repository mode"
+                    .to_owned(),
+            );
+        }
+        if matches!(
+            commit_floor,
+            Some(EnforcementTier::Strict | EnforcementTier::Conventional)
+        ) {
+            return Err(
+                "--commit-policy strict/conventional is only valid in 'strict' repository mode"
+                    .to_owned(),
+            );
+        }
+    }
 
     let resolved_root = match workspace_root {
         Some(explicit) => explicit,
@@ -231,30 +316,64 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
             .map_err(|cwd_err| format!("resolve the current directory: {cwd_err}"))?,
     };
 
-    let resolved_conflict_mode = conflict_mode.unwrap_or(if git_compat {
-        ConflictPresentationMode::GitCompat
-    } else {
-        ConflictPresentationMode::AgentAlgebraic
-    });
+    let resolved_conflict_mode = conflict_mode.unwrap_or(ConflictPresentationMode::AgentAlgebraic);
 
-    let mut effective_branch_floor = branch_floor.unwrap_or(BranchEnforcementTier::Native);
-    if let Ok(env_raw) = std::env::var(BRANCH_GOVERNANCE_ENV) {
-        if let Some(env_tier) = BranchEnforcementTier::parse_str(&env_raw) {
-            if env_tier > effective_branch_floor {
-                effective_branch_floor = env_tier;
+    let (effective_branch_floor, effective_commit_floor, effective_authority_secret) =
+        if repo_mode.is_normal() {
+            (BranchEnforcementTier::Native, EnforcementTier::Native, None)
+        } else {
+            let mut resolved_branch = branch_floor.unwrap_or(BranchEnforcementTier::Native);
+            if let Ok(env_raw) = std::env::var(BRANCH_GOVERNANCE_ENV) {
+                if let Some(env_tier) = BranchEnforcementTier::parse_str(&env_raw) {
+                    if env_tier > resolved_branch {
+                        resolved_branch = env_tier;
+                    }
+                }
             }
-        }
-    }
+            let secret = if let Some(raw_flag) = authority_secret_flag {
+                let trimmed = raw_flag.trim();
+                AuthoritySecret::from_hex(trimmed).map_err(|err| err.to_string())?;
+                Some(trimmed.to_owned())
+            } else if let Ok(env_raw) = std::env::var(AUTHORITY_SECRET_ENV) {
+                let trimmed = env_raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    AuthoritySecret::from_env_or_config(Some(trimmed), None)
+                        .map_err(|err| err.to_string())?;
+                    Some(trimmed.to_owned())
+                }
+            } else {
+                None
+            };
+            (
+                resolved_branch,
+                commit_floor.unwrap_or(EnforcementTier::Strict),
+                secret,
+            )
+        };
 
     Ok(InitRequest {
         workspace_root: resolved_root,
         release,
-        git_compat,
+        repo_mode,
         conflict_mode: resolved_conflict_mode,
         branch_floor: effective_branch_floor,
-        commit_floor: commit_floor.unwrap_or(EnforcementTier::Strict),
+        commit_floor: effective_commit_floor,
         lock_policy,
+        authority_secret: effective_authority_secret,
         home_root,
+    })
+}
+
+fn parse_repo_mode_arg(value: &str) -> Result<RepoMode, String> {
+    RepoMode::parse_str(value)
+        .ok_or_else(|| format!("invalid repository mode '{value}'; expected 'normal' or 'strict'"))
+}
+
+fn parse_conflict_mode_arg(value: &str) -> Result<ConflictPresentationMode, String> {
+    ConflictPresentationMode::parse_str(value).ok_or_else(|| {
+        format!("invalid conflict mode '{value}'; expected agent-algebraic, git-compat, or diff3")
     })
 }
 
@@ -304,17 +423,14 @@ fn report(
     created: &fg_native::InitializedRepository,
 ) {
     let layout_class = if request.release { "release" } else { "dev" };
-    let guard_present = fg_native::read_guard_file(&created.repo_dir)
-        .ok()
-        .flatten()
-        .is_some();
 
     if ctx.json_mode {
         let payload = serde_json::json!({
             "engine": "taxis",
             "operation": "init",
+            "repo_mode": document.meta.repo_mode.as_str(),
+            "repo_mode_immutable": true,
             "layout_mode": layout_class,
-            "git_compat": request.git_compat,
             "conflict_mode": request.conflict_mode.as_str(),
             "branch_policy": request.branch_floor.as_str(),
             "commit_policy": format!("{:?}", request.commit_floor),
@@ -323,36 +439,33 @@ fn report(
             "container": created.container_path.display().to_string(),
             "repo_id": document.meta.repo_id_hex(),
             "hidden": created.hidden,
-            "guard_present": guard_present,
         });
         print_json(&payload);
         return;
     }
 
     println!("=== Taxis Native Repository Initialized ===");
-    println!("  Mode           : {layout_class}");
+    println!(
+        "  Repo mode      : {} (immutable)",
+        document.meta.repo_mode.as_str()
+    );
+    println!("  Layout mode    : {layout_class}");
     println!("  Workspace      : {}", request.workspace_root.display());
     println!("  Repository dir : {}", created.repo_dir.display());
     println!("  Container      : {}", created.container_path.display());
     println!("  Repository id  : {}", document.meta.repo_id_hex());
     println!("  Conflict mode  : {}", request.conflict_mode.as_str());
-    println!(
-        "  Branch policy  : {} (.taxis-policy.txp)",
-        request.branch_floor
-    );
-    if request.git_compat {
+    if document.meta.repo_mode.is_strict() {
         println!(
-            "  Git compat     : projected at {}",
-            request.workspace_root.join(".git").display()
+            "  Branch policy  : {} (.taxis-policy.txp)",
+            request.branch_floor
         );
+    } else {
+        println!("  Governance     : Git-equivalent normal mode (no policy vault)");
     }
     if let Some(hidden) = created.hidden {
         println!("  Hidden         : {}", if hidden { "yes" } else { "no" });
     }
-    println!(
-        "  Guard file     : {}",
-        if guard_present { "present" } else { "MISSING" }
-    );
 
     if request.release {
         println!("  Store          : {}", created.repo_dir.display());

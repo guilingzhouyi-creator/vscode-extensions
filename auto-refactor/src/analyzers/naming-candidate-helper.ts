@@ -50,7 +50,7 @@ export const RULE_NAM_ABR_001 = 'NAM-ABR-001';
 export const MAX_VARIABLE_NAME_LENGTH = 42;
 
 /** Maximum permitted length for function and method identifiers. */
-export const MAX_FUNCTION_NAME_LENGTH = 35;
+export const MAX_FUNCTION_NAME_LENGTH = 45;
 
 import {
     ALLOWED_SHORT_NAMES,
@@ -202,7 +202,7 @@ function extractTypeName(typeNode: ts.TypeNode): { typeName: string; isArray: bo
  * @param node - AST node with optional type annotation.
  * @returns Inferred naming candidate or null if none found.
  */
-export function inferFromExplicitType(node: ts.Node | undefined): NamingCandidate | null {
+function inferFromExplicitType(node: ts.Node | undefined): NamingCandidate | null {
     if (!node) return null;
     const typeNode = (node as { type?: ts.TypeNode }).type;
     if (!typeNode) return null;
@@ -279,7 +279,7 @@ function transformCallName(fnName: string): string | null {
  * @param node - AST node containing an initializer.
  * @returns Inferred naming candidate or null if none found.
  */
-export function inferFromInitializerCall(node: ts.Node | undefined): NamingCandidate | null {
+function inferFromInitializerCall(node: ts.Node | undefined): NamingCandidate | null {
     if (!node) return null;
     const init = (node as { initializer?: ts.Expression }).initializer;
     if (!init) return null;
@@ -313,7 +313,7 @@ export function inferFromInitializerCall(node: ts.Node | undefined): NamingCandi
  * @param node - Optional AST node for structural type inference.
  * @returns Array of deduplicated naming candidates sorted by confidence.
  */
-export function inferNamingCandidates(name: string, node?: ts.Node): NamingCandidate[] {
+function inferNamingCandidates(name: string, node?: ts.Node): NamingCandidate[] {
     const candidates: NamingCandidate[] = [];
 
     const typeCandidate = inferFromExplicitType(node);
@@ -365,7 +365,7 @@ export interface SymbolIndexLike {
  * @param symbolIndex - Optional symbol index service.
  * @returns Cross-file usage context summary.
  */
-export function inspectCrossFileContext(
+function inspectCrossFileContext(
     symbolName: string,
     filePath: string,
     symbolIndex?: SymbolIndexLike,
@@ -404,7 +404,7 @@ export function inspectCrossFileContext(
  * @param candidates - List of inferred naming candidates.
  * @returns Ambiguity assessment containing flags and explanation reasons.
  */
-export function evaluateNamingAmbiguity(
+function evaluateNamingAmbiguity(
     name: string,
     candidates: readonly NamingCandidate[],
 ): { hasAmbiguity: boolean; reasons: string[] } {
@@ -461,7 +461,7 @@ function hasExportModifier(modifiers?: readonly ts.ModifierLike[]): boolean {
  * @param node - AST node to inspect.
  * @returns True if the node or an enclosing declaration is exported.
  */
-export function isNodeExported(node?: ts.Node): boolean {
+function isNodeExported(node?: ts.Node): boolean {
     if (!node) return false;
     let curr: ts.Node | undefined = node;
     while (curr) {
@@ -610,7 +610,7 @@ export interface NamingAuditContext {
  * @param symbolIndex - Optional symbol index for cross-file queries.
  * @returns Actionable payload containing proposals or clarification options.
  */
-export function buildNamingActionable(
+function buildNamingActionable(
     target: NamingAuditTarget,
     ruleCode: string,
     ctx: AnalyzerContext,

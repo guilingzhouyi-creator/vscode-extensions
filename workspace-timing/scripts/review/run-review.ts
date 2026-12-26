@@ -39,6 +39,33 @@ if (selected.length === 0) {
   process.exit(2);
 }
 
+const CHANGED_CHECKER_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['src/', ['L0-COMPILE', 'L1-LINT', 'L2-LAYERS', 'L3-HARDCODE', 'L5-REFACTOR', 'L0-TEST', 'L4-TEST-BUDGET']],
+  ['test/', ['L0-COMPILE', 'L0-TEST', 'L4-TEST-BUDGET']],
+  ['scripts/', ['L3-SCRIPT-STANDARD', 'L3-REVIEW-CONFIG']],
+  ['.eslintrc.json', ['L1-LINT']],
+];
+
+function extractChangedPath(rawLine: string, prefix: string): string {
+  let changedPath = rawLine.slice(3).trim().replace(/^"|"$/g, '');
+  if (changedPath.includes(' -> ')) changedPath = changedPath.split(' -> ')[1];
+  if (prefix && changedPath.startsWith(prefix)) changedPath = changedPath.slice(prefix.length);
+  return changedPath;
+}
+
+function resolveAffectedCheckerIds(porcelain: string, prefix: string, allIds: readonly string[]): Set<string> {
+  const ids = new Set<string>();
+  for (const line of porcelain.split('\n')) {
+    if (!line.trim()) continue;
+    const changedPath = extractChangedPath(line, prefix);
+    if (!changedPath) continue;
+    const matched = CHANGED_CHECKER_MAP.filter(([pre]) => changedPath === pre || changedPath.startsWith(pre));
+    if (matched.length === 0) return new Set(allIds);
+    for (const [, mappedIds] of matched) mappedIds.forEach((id) => ids.add(id));
+  }
+  return ids;
+}
+
 /** --changed 定向扫描：git 变更路径 → 保守映射受影响检查器（未知路径回退全量） */
 async function filterChanged(list: CheckerEntry[]): Promise<CheckerEntry[]> {
   const prefixRes = await run(['git', 'rev-parse', '--show-prefix'], { cwd: ROOT, timeoutMs: 15000 });
@@ -47,27 +74,7 @@ async function filterChanged(list: CheckerEntry[]): Promise<CheckerEntry[]> {
     log.warn('git 不可用或非仓库，--changed 回退全量');
     return list;
   }
-  const prefix = prefixRes.stdout.trim();
-  const ALL = list.map((c) => c.id);
-  const MAP: Array<[string, string[]]> = [
-    ['src/', ['L0-COMPILE', 'L1-LINT', 'L2-LAYERS', 'L3-HARDCODE', 'L5-REFACTOR', 'L0-TEST', 'L4-TEST-BUDGET']],
-    ['test/', ['L0-COMPILE', 'L0-TEST', 'L4-TEST-BUDGET']],
-    ['scripts/', ['L3-SCRIPT-STANDARD', 'L3-REVIEW-CONFIG']],
-    ['.eslintrc.json', ['L1-LINT']],
-  ];
-  const ids = new Set<string>();
-  for (const line of statusRes.stdout.split('\n')) {
-    if (!line.trim()) continue;
-    let p = line.slice(3).trim().replace(/^"|"$/g, '');
-    if (p.includes(' -> ')) p = p.split(' -> ')[1];
-    if (prefix && p.startsWith(prefix)) p = p.slice(prefix.length);
-    if (!p) continue;
-    let hit = false;
-    for (const [pre, idsFor] of MAP) {
-      if (p === pre || p.startsWith(pre)) { idsFor.forEach((i) => ids.add(i)); hit = true; }
-    }
-    if (!hit) { ALL.forEach((i) => ids.add(i)); break; } // 未知路径：保守全量
-  }
+  const ids = resolveAffectedCheckerIds(statusRes.stdout, prefixRes.stdout.trim(), list.map((c) => c.id));
   log.info(`--changed: 命中检查器 ${[...ids].join(', ') || '(无)'}`);
   return list.filter((c) => ids.has(c.id));
 }
@@ -153,6 +160,41 @@ interface CheckResult {
   [key: string]: unknown;
 }
 
+function buildConfigError(c: CheckerEntry, durationMs: number, notes: string[]): CheckResult {
+  return { id: c.id, checker: c.checker, layer: c.layer, status: STATUS.CONFIG_ERROR, findings: [], durationMs, notes };
+}
+
+type EnvelopeValidationResult =
+  | { ok: true; envelope: CheckerEnvelope }
+  | { ok: false; error: CheckResult };
+
+function validateCheckerEnvelope(
+  c: CheckerEntry,
+  parsed: CheckerEnvelope | null,
+  code: number | null,
+  stderr: string,
+  fallbackMs: number,
+): EnvelopeValidationResult {
+  if (!parsed || parsed.schema !== 'wt-checker/v1') {
+    return {
+      ok: false,
+      error: buildConfigError(c, fallbackMs, [
+        `stdout 无法解析为 wt-checker/v1 信封（exit=${code}）`,
+        `stderr 摘要: ${(stderr || '').slice(0, 300)}`,
+      ]),
+    };
+  }
+  const durationMs = parsed.durationMs ?? fallbackMs;
+  if (parsed.checker !== c.id) {
+    return { ok: false, error: buildConfigError(c, durationMs, [`信封 checker="${parsed.checker}" 与注册表 id="${c.id}" 不符（漂移或伪装）`]) };
+  }
+  const bad = (parsed.findings ?? []).filter((f) => !f.ruleId || !f.message || !VALID_SEVERITIES.has(f.severity));
+  if (bad.length) {
+    return { ok: false, error: buildConfigError(c, durationMs, [`${bad.length} 条发现不合契约（缺 ruleId/message 或 severity 非法）`]) };
+  }
+  return { ok: true, envelope: parsed };
+}
+
 async function runChecker(c: CheckerEntry, deps: Map<string, number>): Promise<CheckResult> {
   const t0 = Date.now();
   const timeoutMs = c.timeoutMs ?? execCfg.defaultTimeoutMs ?? 180000;
@@ -162,7 +204,7 @@ async function runChecker(c: CheckerEntry, deps: Map<string, number>): Promise<C
     accessSync(srcPath);
   } catch {
     // 悬空注册：源文件已删除而注册表仍在（增量构建不清 dist 残留，须以源存在性为准）
-    return { id: c.id, checker: c.checker, layer: c.layer, status: STATUS.CONFIG_ERROR, findings: [], durationMs: Date.now() - t0, notes: [`悬空注册：源文件缺失 ${c.checker}（审查系统宣称执行实际缺失的能力）`] };
+    return buildConfigError(c, Date.now() - t0, [`悬空注册：源文件缺失 ${c.checker}（审查系统宣称执行实际缺失的能力）`]);
   }
   const exe = path.join(SCRIPTS_DIST, c.checker.replace(/\.ts$/, '.js'));
   const argv = [process.execPath, exe, '--json'];
@@ -171,29 +213,15 @@ async function runChecker(c: CheckerEntry, deps: Map<string, number>): Promise<C
     argv.push('--consume-duration', String(deps.get(c.consumeFrom)));
   }
   const r = await run(argv, { cwd: ROOT, timeoutMs });
-
-  const parsed = extractJsonObject(r.stdout) as CheckerEnvelope | null;
   if (r.timedOut) {
     return { id: c.id, checker: c.checker, layer: c.layer, status: STATUS.TIMEOUT, findings: [], durationMs: r.durationMs, notes: [`超过 ${timeoutMs}ms 已强杀`] };
   }
-  if (!parsed || parsed.schema !== 'wt-checker/v1') {
-    // 检查器崩溃或输出损坏 → fail-closed（门禁不得对"无法形成结论"输出 PASS）
-    return {
-      id: c.id, checker: c.checker, layer: c.layer, status: STATUS.CONFIG_ERROR, findings: [],
-      durationMs: Date.now() - t0,
-      notes: [`stdout 无法解析为 wt-checker/v1 信封（exit=${r.code}）`, `stderr 摘要: ${(r.stderr || '').slice(0, 300)}`],
-    };
-  }
-  // 信封身份与发现结构校验：检查器不得伪装他人身份或输出不合契约的发现
-  if (parsed.checker !== c.id) {
-    return { id: c.id, checker: c.checker, layer: c.layer, status: STATUS.CONFIG_ERROR, findings: [], durationMs: parsed.durationMs ?? Date.now() - t0, notes: [`信封 checker="${parsed.checker}" 与注册表 id="${c.id}" 不符（漂移或伪装）`] };
-  }
-  const bad = (parsed.findings ?? []).filter((f) => !f.ruleId || !f.message || !VALID_SEVERITIES.has(f.severity));
-  if (bad.length) {
-    return { id: c.id, checker: c.checker, layer: c.layer, status: STATUS.CONFIG_ERROR, findings: [], durationMs: parsed.durationMs ?? Date.now() - t0, notes: [`${bad.length} 条发现不合契约（缺 ruleId/message 或 severity 非法）`] };
-  }
+  const parsed = extractJsonObject(r.stdout) as CheckerEnvelope | null;
+  const fallbackMs = Date.now() - t0;
+  const validation = validateCheckerEnvelope(c, parsed, r.code, r.stderr, fallbackMs);
+  if (!validation.ok) return validation.error;
   // spread 在前、显式字段在后：checker/durationMs 以本编排器登记为准（防信封字段覆盖注册事实）
-  return { ...parsed, id: c.id, checker: c.checker, layer: c.layer, origin: c.origin, durationMs: parsed.durationMs ?? Date.now() - t0 };
+  return { ...validation.envelope, id: c.id, checker: c.checker, layer: c.layer, origin: c.origin, durationMs: validation.envelope.durationMs ?? fallbackMs };
 }
 
 async function runWave(list: CheckerEntry[], deps = new Map<string, number>()): Promise<CheckResult[]> {
@@ -281,8 +309,8 @@ if (!args.flags['no-report']) {
           await unlink(path.join(REVIEW_REPORT_DIR, staleFile));
         }
       }
-    } catch {
-      // 容错忽略清理异常
+    } catch (err: unknown) {
+      log.warn(`清理历史审查报告失败: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -340,8 +368,8 @@ if (verdictStr === 'BLOCK') {
   try {
     await mkdir(repoAuditLogsDir, { recursive: true });
     await writeFile(path.join(repoAuditLogsDir, 'last-failure.json'), JSON.stringify(envelope, null, 2), 'utf8');
-  } catch {
-    // 容错忽略落盘异常
+  } catch (err: unknown) {
+    log.warn(`写入失败诊断信封失败: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

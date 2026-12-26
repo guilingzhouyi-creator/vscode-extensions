@@ -152,12 +152,11 @@ impl PathBloomFilter {
     /// Kirsch-Mitzenmacher dual-seed 64-bit FNV-1a & Murmur-style hash pair.
     #[inline]
     fn hash_pair(path: &str) -> (u64, u64) {
-        let mut hash_primary = 0xcbf29ce484222325u64;
+        let mut hash_primary = crate::crypto::FNV_OFFSET_64;
         let mut hash_secondary = 0x84222325cbf29ce4u64;
 
         for &byte_val in path.as_bytes() {
-            hash_primary ^= byte_val as u64;
-            hash_primary = hash_primary.wrapping_mul(0x100000001b3);
+            hash_primary = crate::crypto::fnv1a_64_step(hash_primary, byte_val);
 
             hash_secondary ^= (byte_val as u64).rotate_left(3);
             hash_secondary = hash_secondary.wrapping_mul(0x517cc1b727220a95);

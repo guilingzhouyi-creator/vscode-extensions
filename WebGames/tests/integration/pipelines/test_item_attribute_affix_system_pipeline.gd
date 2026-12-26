@@ -22,17 +22,17 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_anti_spoofing_audit_security())
 
 	var all_passed := true
-	var passed_cnt := 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count := 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 		else:
 			all_passed = false
 
 	return {
 		"domain": "Item Dual UID & Special Affix System",
 		"all_passed": all_passed,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
 		"results": results
 	}
@@ -81,38 +81,38 @@ static func _test_three_attribute_categories() -> Dictionary:
 	var registry := ItemAttributeRegistry.get_shared()
 	var defs := registry.get_all_definitions()
 
-	var mount_a := ItemAttributeMountInstance.new()
-	mount_a.attribute_uid = "ATTR_INC_ATK_T1"
-	mount_a.category = ItemAttributeDefinition.AttributeCategory.INCREMENT
-	mount_a.current_value = 15.0
-	mount_a.visibility = ItemAttributeMountInstance.VisibilityState.VISIBLE
-	mount_a.is_active = true
+	var mount_first := ItemAttributeMountInstance.new()
+	mount_first.attribute_uid = "ATTR_INC_ATK_T1"
+	mount_first.category = ItemAttributeDefinition.AttributeCategory.INCREMENT
+	mount_first.current_value = 15.0
+	mount_first.visibility = ItemAttributeMountInstance.VisibilityState.VISIBLE
+	mount_first.is_active = true
 
-	var mount_b := ItemAttributeMountInstance.new()
-	mount_b.attribute_uid = "ATTR_DEC_DEF_CURSE_T1"
-	mount_b.category = ItemAttributeDefinition.AttributeCategory.DECREMENT
-	mount_b.current_value = 10.0
-	mount_b.visibility = ItemAttributeMountInstance.VisibilityState.VISIBLE
-	mount_b.is_active = true
+	var mount_second := ItemAttributeMountInstance.new()
+	mount_second.attribute_uid = "ATTR_DEC_DEF_CURSE_T1"
+	mount_second.category = ItemAttributeDefinition.AttributeCategory.DECREMENT
+	mount_second.current_value = 10.0
+	mount_second.visibility = ItemAttributeMountInstance.VisibilityState.VISIBLE
+	mount_second.is_active = true
 
-	var mount_c := ItemAttributeMountInstance.new()
-	mount_c.attribute_uid = "ATTR_SPECIAL_VAMPIRE_T1"
-	mount_c.category = ItemAttributeDefinition.AttributeCategory.SPECIAL_AFFIX
-	mount_c.current_value = 0.15
-	mount_c.visibility = ItemAttributeMountInstance.VisibilityState.HIDDEN
-	mount_c.is_active = false # C 类未鉴定前必须不激活
+	var mount_candidate := ItemAttributeMountInstance.new()
+	mount_candidate.attribute_uid = "ATTR_SPECIAL_VAMPIRE_T1"
+	mount_candidate.category = ItemAttributeDefinition.AttributeCategory.SPECIAL_AFFIX
+	mount_candidate.current_value = 0.15
+	mount_candidate.visibility = ItemAttributeMountInstance.VisibilityState.HIDDEN
+	mount_candidate.is_active = false # C 类未鉴定前必须不激活
 
-	var mounts: Array = [mount_a, mount_b, mount_c]
+	var mounts: Array = [mount_first, mount_second, mount_candidate]
 	var base_stats := {
 		"attack": 20.0,
 		"defense": 30.0,
 		"life_steal_rate": 0.0
 	}
 
-	var res := ItemAttributeEvaluationSolver.evaluate_effective_stats(
+	var call_outcome := ItemAttributeEvaluationSolver.evaluate_effective_stats(
 		"ITEM_TEST_ABC", base_stats, mounts, defs
 	)
-	var final_stats: Dictionary = res.get("final_stats", {})
+	var final_stats: Dictionary = call_outcome.get("final_stats", {})
 
 	# A 类：20 + 15 = 35.0
 	if absf(float(final_stats.get("attack", 0.0)) - 35.0) > 0.001:
@@ -142,29 +142,29 @@ static func _test_appraisal_state_lifecycle() -> Dictionary:
 	mount.is_active = false
 
 	# 1. 技能等级不足拦截
-	var fail_ctx_skill := {"appraisal_skill_level": 1, "unlocked_lores": ["BLOOD_ALCHEMY"]}
-	var r1 := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount, def, fail_ctx_skill)
-	if r1.success or r1.error_code != "SKILL_LEVEL_INSUFFICIENT" or mount.is_active:
+	var fail_context_skill := {"appraisal_skill_level": 1, "unlocked_lores": ["BLOOD_ALCHEMY"]}
+	var first_outcome := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount, def, fail_context_skill)
+	if first_outcome.success or first_outcome.error_code != "SKILL_LEVEL_INSUFFICIENT" or mount.is_active:
 		return {"test": "TC-AFFIX-03: 技能不足拦截", "passed": false, "error": "Appraisal succeeded illegally"}
 
 	# 2. 知识体系缺失拦截
-	var fail_ctx_lore := {"appraisal_skill_level": 5, "unlocked_lores": ["ANCIENT_RUNES"]}
-	var r2 := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount, def, fail_ctx_lore)
-	if r2.success or r2.error_code != "REQUIRED_LORE_MISSING" or mount.is_active:
+	var fail_context_lore := {"appraisal_skill_level": 5, "unlocked_lores": ["ANCIENT_RUNES"]}
+	var second_outcome := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount, def, fail_context_lore)
+	if second_outcome.success or second_outcome.error_code != "REQUIRED_LORE_MISSING" or mount.is_active:
 		return {"test": "TC-AFFIX-03: 知识缺失拦截", "passed": false, "error": "Lore check failed"}
 
 	# 3. 满足条件成功鉴定
-	var pass_ctx := {
+	var pass_context := {
 		"appraisal_skill_level": 4,
 		"unlocked_lores": ["BLOOD_ALCHEMY", "DIVINE_SCRIPTURE"],
 		"actor_id": "MASTER_APPRAISER_01"
 	}
-	var r3 := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount, def, pass_ctx)
-	if not r3.success or not mount.is_active:
+	var third_outcome := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount, def, pass_context)
+	if not third_outcome.success or not mount.is_active:
 		return {"test": "TC-AFFIX-03: 鉴定跃迁激活", "passed": false, "error": "Valid appraisal failed"}
 	if mount.visibility != ItemAttributeMountInstance.VisibilityState.APPRAISED:
 		return {"test": "TC-AFFIX-03: 可见性跃迁", "passed": false, "error": "Visibility not APPRAISED"}
-	if r3.audit_token.is_empty():
+	if third_outcome.audit_token.is_empty():
 		return {"test": "TC-AFFIX-03: 审计凭证签发", "passed": false, "error": "Audit token empty"}
 
 	return {"test": "TC-AFFIX-03: C类隐藏属性鉴定与激活生命周期", "passed": true}
@@ -189,13 +189,13 @@ static func _test_quality_dynamic_promotion() -> Dictionary:
 
 	# 执行合法鉴定：激活神圣之光词缀 (affix_score = 280.0，超过 tier_4 260.0 门槛)
 	var holy_def := registry.get_definition("ATTR_SPECIAL_HOLY_GLOW_T1")
-	var pass_ctx := {
+	var pass_context := {
 		"appraisal_skill_level": 5,
 		"unlocked_lores": ["DIVINE_SCRIPTURE"],
 		"actor_id": "HIGH_PRIEST_01"
 	}
-	var app_res := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount_holy, holy_def, pass_ctx)
-	if not app_res.success:
+	var app_outcome := ItemAttributeAppraisalSolver.appraise_mount_attribute(mount_holy, holy_def, pass_context)
+	if not app_outcome.success:
 		return {"test": "TC-AFFIX-04: 词缀鉴定", "passed": false, "error": "Holy glow appraisal failed"}
 
 	# 鉴定后：动态重新评估综合品阶
@@ -219,10 +219,10 @@ static func _test_non_negative_lower_bound_and_caps() -> Dictionary:
 	mount_curse.is_active = true
 
 	var base_stats := {"defense": 5.0}
-	var res := ItemAttributeEvaluationSolver.evaluate_effective_stats(
+	var call_outcome := ItemAttributeEvaluationSolver.evaluate_effective_stats(
 		"ITEM_CURSED_RING", base_stats, [mount_curse], defs
 	)
-	var final_def: float = float(res.get("final_stats", {}).get("defense", -1.0))
+	var final_def: float = float(call_outcome.get("final_stats", {}).get("defense", -1.0))
 
 	# 约束断言：计算结果为 -20，必须严格截断为 0.0
 	if absf(final_def - 0.0) > 0.001:
@@ -236,10 +236,10 @@ static func _test_non_negative_lower_bound_and_caps() -> Dictionary:
 	mount_overflow.visibility = ItemAttributeMountInstance.VisibilityState.VISIBLE
 	mount_overflow.is_active = true
 
-	var res_overflow := ItemAttributeEvaluationSolver.evaluate_effective_stats(
+	var outcome_overflow := ItemAttributeEvaluationSolver.evaluate_effective_stats(
 		"ITEM_SWORD_OVERFLOW", {"attack": 0.0}, [mount_overflow], defs
 	)
-	var final_atk: float = float(res_overflow.get("final_stats", {}).get("attack", 0.0))
+	var final_atk: float = float(outcome_overflow.get("final_stats", {}).get("attack", 0.0))
 	if final_atk > 50.0:
 		return {"test": "TC-AFFIX-05: 单属性上界截断", "passed": false, "error": "Attack exceeded cap: %f" % final_atk}
 
@@ -285,13 +285,13 @@ static func _test_anti_spoofing_audit_security() -> Dictionary:
 	valid_mount.visibility = ItemAttributeMountInstance.VisibilityState.HIDDEN
 	valid_mount.is_active = false
 
-	var pass_ctx := {
+	var pass_context := {
 		"appraisal_skill_level": 5,
 		"unlocked_lores": ["BLOOD_ALCHEMY"],
 		"actor_id": "MASTER_01"
 	}
-	var app_res := ItemAttributeAppraisalSolver.appraise_mount_attribute(valid_mount, def, pass_ctx)
-	if not app_res.success:
+	var app_outcome := ItemAttributeAppraisalSolver.appraise_mount_attribute(valid_mount, def, pass_context)
+	if not app_outcome.success:
 		return {"test": "TC-AFFIX-06: 正当鉴定执行", "passed": false, "error": "Legit appraisal failed"}
 
 	if not ItemAttributeSecurityGuard.verify_mount_integrity(valid_mount):

@@ -1,0 +1,139 @@
+{
+  "$schema": "webgames-doc-sync-rules/v1",
+  "schema_version": 1,
+  "description": "WebGames 文档数字与固定区块自动化同步单一事实源（WG-SYNC:BEGIN/END 驱动）",
+  "marker_prefix": "WG-SYNC",
+  "scan_targets": [
+    "README.md",
+    "scripts/README.md",
+    "docs/源码文档/**/*.md"
+  ],
+  "dynamic_prefixes": {
+    "domain_gd:": {
+      "resolver": "domain_gd_count",
+      "description": "backend/domains/<domain_id> 目录下的 .gd 文件数量"
+    }
+  },
+  "metrics": {
+    "wg_infra_gd": {
+      "resolver": "glob_count",
+      "pattern": "backend/infrastructure/**/*.gd",
+      "description": "backend/infrastructure 下 .gd 脚本总数"
+    },
+    "wg_domains_dir_total": {
+      "resolver": "subdir_count",
+      "path": "backend/domains",
+      "description": "backend/domains 下目录总数"
+    },
+    "wg_domains_biz": {
+      "resolver": "domains_json_metric",
+      "field": "biz_count",
+      "description": "domains.json 登记业务域数量"
+    },
+    "wg_domains_exempt": {
+      "resolver": "domains_json_metric",
+      "field": "exempt_count",
+      "description": "domains.json 豁免基础设施域目录数"
+    },
+    "wg_domains_gd_total": {
+      "resolver": "glob_count",
+      "pattern": "backend/domains/**/*.gd",
+      "description": "backend/domains 下 .gd 脚本总数"
+    },
+    "wg_domains_biz_gd": {
+      "resolver": "domains_json_metric",
+      "field": "biz_gd_count",
+      "description": "47 个登记业务域目录下的 .gd 脚本数"
+    },
+    "wg_domains_exempt_gd": {
+      "resolver": "domains_json_metric",
+      "field": "exempt_gd_count",
+      "description": "跨域基础设施豁免目录下的 .gd 脚本数"
+    },
+    "wg_frontend_gd": {
+      "resolver": "glob_count",
+      "pattern": "frontend/**/*.gd",
+      "description": "frontend 下 .gd 脚本总数"
+    },
+    "wg_frontend_tscn": {
+      "resolver": "glob_count",
+      "pattern": "frontend/**/*.tscn",
+      "description": "frontend 下 .tscn 场景总数"
+    },
+    "wg_dev_harness_gd": {
+      "resolver": "glob_count",
+      "pattern": "dev_harness/**/*.gd",
+      "description": "dev_harness 下 .gd 脚本总数"
+    },
+    "wg_config_json": {
+      "resolver": "glob_count",
+      "pattern": "config/**/*.json",
+      "description": "config 下 JSON 配置表总数"
+    },
+    "wg_config_infra_json": {
+      "resolver": "glob_count",
+      "pattern": "config/infrastructure/**/*.json",
+      "description": "config/infrastructure 下 JSON 配置表数量"
+    },
+    "wg_config_domains_json": {
+      "resolver": "glob_count",
+      "pattern": "config/domains/**/*.json",
+      "description": "config/domains 下 JSON 配置表数量"
+    },
+    "wg_benchmarks_gd": {
+      "resolver": "glob_count",
+      "pattern": "benchmarks/**/*.gd",
+      "description": "benchmarks 下 .gd 基准脚本总数"
+    },
+    "wg_tests_gd": {
+      "resolver": "glob_count",
+      "pattern": "tests/**/*.gd",
+      "description": "tests 下 .gd 脚本总数"
+    },
+    "wg_tests_unit_domains_gd": {
+      "resolver": "glob_count",
+      "pattern": "tests/unit/domains/**/*.gd",
+      "description": "tests/unit/domains 下测试脚本数"
+    },
+    "wg_tests_unit_infra_gd": {
+      "resolver": "glob_count",
+      "pattern": "tests/unit/infrastructure/**/*.gd",
+      "description": "tests/unit/infrastructure 下测试脚本数"
+    },
+    "wg_tests_unit_frontend_gd": {
+      "resolver": "glob_count",
+      "pattern": "tests/unit/frontend/**/*.gd",
+      "description": "tests/unit/frontend 下测试脚本数"
+    },
+    "wg_tests_integration_gd": {
+      "resolver": "glob_count",
+      "pattern": "tests/integration/**/*.gd",
+      "description": "tests/integration 下集成脚本数"
+    },
+    "wg_tests_pipelines_gd": {
+      "resolver": "glob_count",
+      "pattern": "tests/integration/pipelines/**/*.gd",
+      "description": "tests/integration/pipelines 下端到端流水线数"
+    },
+    "wg_tests_suite_total": {
+      "resolver": "test_registry_metric",
+      "field": "total",
+      "description": "TestRegistry 注册引擎测试套件总数"
+    },
+    "wg_tests_suite_backend": {
+      "resolver": "test_registry_metric",
+      "field": "backend",
+      "description": "TestRegistry 注册后端与横切测试套件数"
+    },
+    "wg_tests_suite_frontend": {
+      "resolver": "test_registry_metric",
+      "field": "frontend",
+      "description": "TestRegistry 注册前端测试套件数"
+    },
+    "wg_audit_task_count": {
+      "resolver": "audit_task_count",
+      "group": "audit",
+      "description": "audit_runner.py 中默认 audit 组门禁任务总数"
+    }
+  }
+}

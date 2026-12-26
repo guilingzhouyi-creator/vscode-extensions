@@ -19,13 +19,14 @@ import {
     ANALYZER_GDSCRIPT_MODERN,
     ANALYZER_STDLIB,
     ANALYZER_GO_MODERN,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 import {
     CATEGORY_CONTROL_FLOW,
     CATEGORY_INTERFACE_SIGNATURE,
     CATEGORY_GENERAL_CODE,
 } from '../../router/sliceTypes';
 import type { MoEExpertProfile } from '../expert-types';
+import { calcBaseScore } from './core-experts';
 
 const ARCH_DEMO = 'demo' as const;
 const ARCH_WEB = 'web' as const;
@@ -63,10 +64,6 @@ const ALL_ARCHETYPES = Object.freeze([
     ARCH_STDLIB,
     ARCH_SYSTEMS,
 ]);
-
-function calcBaseScore(weight: number, steadyCostUs: number): number {
-    return Math.round((weight * 1000) / Math.max(1, steadyCostUs));
-}
 
 /**
  * Stage 2 AST & Multi-Language Modernity Experts (Bit 11..18).

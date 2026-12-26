@@ -1,7 +1,7 @@
 ---
 name: workspace-timing-dev
 description: >-
-  【触发：write/sync/crash/lost/timing/RingBuf/i18n/zh-CN】Govern workspace-timing 5-layer decoupling, RingBuffer+Journal crash safety, zh-CN/en i18n parity, and dark UI.
+  【触发：write/crash/lost/timing/RingBuf/zh-CN】workspace-timing 5-layer flow, RingBuffer+Journal durability & i18n parity.
 ---
 
 # workspace-timing-dev — 5-Layer Architecture, Crash Safety & i18n
@@ -11,14 +11,8 @@ Governs `workspace-timing/` 5-layer flow, RingBuffer+Journal persistence, cross-
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：— → **本技能** → [state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：VS Code Timing Extension（领域入口）
-- **协作专员**：原型 `vs-extension`：`wt-construct`、`wt-review`、`wt-refactor`、`wt-explore`
-- **何时联动**：Webview jank, frame drops, or IME send glitch → `workspace-timing-dev` + `interaction-design-physics` + `algorithmic-operator-engineering`；Buffer loss on process kill or journal replay divergence → `workspace-timing-dev` + `state-concurrency-and-crash-recovery` + `test-benchmark-engineering`
+- **联动**：— → **本技能** → [state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；VS Code Timing Extension（领域入口））
+- **专员**：原型 `vs-extension`：`wt-construct`、`wt-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Five-Layer Flow & Headless Tests

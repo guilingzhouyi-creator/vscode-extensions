@@ -23,8 +23,7 @@ import type {
     PolyglotGeneralizationMetrics,
 } from './scoringTypes';
 import { calculatePolyglotGeneralizationIndex } from './modernization-formulas';
-import { nativeStatisticalMoments } from '../native/native-bridge';
-import { computePopoviciuDispersionPenalty } from '../math';
+import { computePopoviciuDispersionPenalty, computeStatisticalMoments } from '../math';
 import {
     ALL_QUALITY_DIMENSIONS,
     DEFAULT_QUALITY_WEIGHTS,
@@ -35,10 +34,10 @@ import {
     applyIssueDeductions,
     applyMetricDeductions,
     type IssueDeductionOptions,
-} from './dimensionDeductions';
+} from './dimension-deductions';
 import { evaluateTechnicalDebtAssessment } from './technical-debt-ratio';
 import { ArchetypeWeightTuner } from './archetype-weight-tuner';
-import { resolveScoringConfig } from './scoring-parameters';
+import { resolveScoringConfig, type QualityScoringConfig } from './scoring-parameters';
 import {
     DIMENSION_MAX_SCORE,
     GRADE_A_PLUS_MIN,
@@ -54,20 +53,129 @@ import {
     calculateConfidence,
     calculateConfidenceFromVolume,
     applyScaleDampedScores,
+    applyMacroProjectScores,
     computeDimensionCeiling,
     effectivePenaltyFromIndex,
     accumulateProjectMetrics,
+    sanitizeScaleFactor,
     CONFIDENCE_SCOPE_PROJECT,
     THEORETICAL_SCORE_CEILING,
 } from './scorer-formulas';
+import { propagateQualityUncertainty } from './quality-uncertainty';
 
 const LANG_SHELL = 'shell';
 const DEFAULT_SCALE_REFERENCE_LINES = 100;
 const MAX_REPORTED_RATIONALES = 10;
 const MAX_DISPERSION_SCORE = 100;
+const MIN_POSITIVE_MICRO_SCALE = 1e-6;
 
 /** Files named in the skipped-file warning before the list is truncated. */
 const SKIPPED_FILE_DETAIL_LIMIT = 5;
+
+function buildIndexMappingDescription(halfpoint: number): string {
+    return (
+        'density dims (Michaelis-Menten / Hill rational decay): index = 100 * H / (H + linearPoints / sanitizeScaleFactor(lines / 100)), H = ' +
+        `${halfpoint}; codeSecurity: index = max(0, securityCeiling - linearPoints); ` +
+        'absolute dims: index = max(0, 100 - linearPoints)'
+    );
+}
+
+function resolveDimensionLinearDeduction(
+    dim: QualityDimension,
+    fScore: QualityScoreBreakdown,
+    scaleCtx: { readonly effScale: number; readonly halfpoint: number },
+): number {
+    const explicitLinear = fScore.deductionsByDimension?.[dim]?.points;
+    if (typeof explicitLinear === 'number' && Number.isFinite(explicitLinear)) {
+        return explicitLinear;
+    }
+    if (dim === 'codeSecurity' || DIMENSION_SCALE_MODE[dim] === 'absolute') {
+        return Math.max(0, DIMENSION_MAX_SCORE - fScore.indices[dim]);
+    }
+    const clamped = Math.max(0.01, fScore.indices[dim]);
+    return ((DIMENSION_MAX_SCORE - clamped) / clamped) * scaleCtx.halfpoint * scaleCtx.effScale;
+}
+
+function buildSkippedFileWarning(skippedFiles: readonly string[]): string | undefined {
+    if (skippedFiles.length === 0) return undefined;
+    // Surfaced rather than swallowed: a file that leaves the project aggregate but
+    // stays in `filesScanned` biases the composite downward with no visible cause.
+    // Published on the breakdown so any consumer of the report can see it.
+    return (
+        `quality: ${skippedFiles.length} file(s) had metrics but no quality score and ` +
+        `were excluded from the project aggregate: ${skippedFiles
+            .slice(0, SKIPPED_FILE_DETAIL_LIMIT)
+            .join(', ')}${skippedFiles.length > SKIPPED_FILE_DETAIL_LIMIT ? ', …' : ''}`
+    );
+}
+
+function applyStrictSecurityAggregation(
+    rawScores: Record<QualityDimension, number>,
+    deductionPoints: Record<QualityDimension, number>,
+    ctx: {
+        readonly projectScale: number;
+        readonly totalSecurityDeduction: number;
+        readonly worstFileSecurityScore: number | undefined;
+        readonly qualityConfig: QualityScoringConfig;
+    },
+): void {
+    if (ctx.qualityConfig.securityAggregationMode !== 'strict-absolute') return;
+    const secCeiling = computeDimensionCeiling(
+        'codeSecurity',
+        null,
+        ctx.projectScale,
+        ctx.qualityConfig,
+    );
+    const strictScore = Math.max(
+        0,
+        Math.round((secCeiling - ctx.totalSecurityDeduction) * SCORE_ROUNDING) / SCORE_ROUNDING,
+    );
+    rawScores.codeSecurity =
+        ctx.worstFileSecurityScore !== undefined
+            ? Math.min(secCeiling, strictScore, ctx.worstFileSecurityScore)
+            : Math.min(secCeiling, strictScore);
+    deductionPoints.codeSecurity = Math.max(0, DIMENSION_MAX_SCORE - rawScores.codeSecurity);
+}
+
+function collectWorstSecurityAndLinearTotals(
+    fileQualityScores: Record<string, QualityScoreBreakdown>,
+    fileMetrics: FileMetric[],
+    qualityConfig: QualityScoringConfig,
+): {
+    readonly worstFileSecurityScore: number | undefined;
+    readonly totalLinearDeductions: Record<QualityDimension, number>;
+} {
+    const totals = {} as Record<QualityDimension, number>;
+    for (const dim of ALL_QUALITY_DIMENSIONS) {
+        totals[dim] = 0;
+    }
+    let minSec: number | undefined;
+
+    for (const metric of fileMetrics) {
+        const fScore = fileQualityScores[metric.file];
+        if (!fScore) continue;
+        const secVal = fScore.indices.codeSecurity;
+        if (typeof secVal === 'number' && Number.isFinite(secVal)) {
+            minSec = minSec === undefined ? secVal : Math.min(minSec, secVal);
+        }
+        const fileLines = metric.nonBlankLines ?? metric.lines ?? DEFAULT_SCALE_REFERENCE_LINES;
+        const rawScale =
+            fileLines <= 0 ? MIN_POSITIVE_MICRO_SCALE : fileLines / DEFAULT_SCALE_REFERENCE_LINES;
+        const effScale = sanitizeScaleFactor(rawScale, qualityConfig);
+        for (const dim of ALL_QUALITY_DIMENSIONS) {
+            totals[dim] += resolveDimensionLinearDeduction(dim, fScore, {
+                effScale,
+                halfpoint: qualityConfig.saturationHalfpoint,
+            });
+        }
+    }
+
+    return {
+        worstFileSecurityScore:
+            minSec === undefined ? undefined : Math.round(minSec * SCORE_ROUNDING) / SCORE_ROUNDING,
+        totalLinearDeductions: totals,
+    };
+}
 
 function resolveFileLanguage(ext: string): string | null {
     if (
@@ -167,7 +275,12 @@ export class QualityScorer {
         }
 
         const lines = metric?.nonBlankLines ?? metric?.lines ?? DEFAULT_SCALE_REFERENCE_LINES;
-        const scaleFactor = Math.max(1, lines / DEFAULT_SCALE_REFERENCE_LINES);
+        const scaleFactor =
+            lines <= 0
+                ? metric
+                    ? MIN_POSITIVE_MICRO_SCALE
+                    : 1
+                : lines / DEFAULT_SCALE_REFERENCE_LINES;
 
         // Snapshot the linear totals before the curve consumes them: the index curve is not
         // invertible from the index alone, so the report has to carry both.
@@ -217,10 +330,9 @@ export class QualityScorer {
             weights: { ...effectiveWeights },
             technicalDebt,
             formulas: {
-                indexMapping:
-                    'density dims (Michaelis-Menten / Hill rational decay): index = 100 * H / (H + linearPoints / scaleFactor), H = ' +
-                    `${scoringConfig.quality.saturationHalfpoint}; codeSecurity: index = max(0, securityCeiling - linearPoints); ` +
-                    'absolute dims: index = max(0, 100 - linearPoints)',
+                indexMapping: buildIndexMappingDescription(
+                    scoringConfig.quality.saturationHalfpoint,
+                ),
                 saturationHalfpoint: scoringConfig.quality.saturationHalfpoint,
                 compositeIndexFloor: scoringConfig.compositeIndexFloor,
                 dimensionScaleMode: { ...DIMENSION_SCALE_MODE },
@@ -274,18 +386,7 @@ export class QualityScorer {
             fileQualityScores,
             fileMetrics,
         );
-        let skippedFileWarning: string | undefined;
-
-        if (skippedFiles.length > 0) {
-            // Surfaced rather than swallowed: a file that leaves the project aggregate but
-            // stays in `filesScanned` biases the composite downward with no visible cause.
-            // Published on the breakdown so any consumer of the report can see it.
-            skippedFileWarning =
-                `quality: ${skippedFiles.length} file(s) had metrics but no quality score and ` +
-                `were excluded from the project aggregate: ${skippedFiles
-                    .slice(0, SKIPPED_FILE_DETAIL_LIMIT)
-                    .join(', ')}${skippedFiles.length > SKIPPED_FILE_DETAIL_LIMIT ? ', …' : ''}`;
-        }
+        const skippedFileWarning = buildSkippedFileWarning(skippedFiles);
 
         // At project level the per-file indices are already curve-shaped, so the linear
         // and effective views coincide: the gap between them only exists within a file.
@@ -293,20 +394,46 @@ export class QualityScorer {
         const divisor = totalWeight || 1;
         const scoringConfig = resolveScoringConfig(config?.scoring);
         const projectScale = Math.max(1, totalWeight / DEFAULT_SCALE_REFERENCE_LINES);
-        for (const dim of ALL_QUALITY_DIMENSIONS) {
-            const weightedScore = rawScores[dim] / divisor;
-            const dimCeiling = computeDimensionCeiling(
-                dim,
-                null,
-                projectScale,
+        const { worstFileSecurityScore, totalLinearDeductions } =
+            collectWorstSecurityAndLinearTotals(
+                fileQualityScores,
+                fileMetrics,
                 scoringConfig.quality,
             );
-            rawScores[dim] = Math.min(
-                dimCeiling,
-                Math.round(weightedScore * SCORE_ROUNDING) / SCORE_ROUNDING,
+
+        if (scoringConfig.quality.projectAggregationMode === 'macro-jensen-free') {
+            const macroIndices = applyMacroProjectScores(
+                totalLinearDeductions,
+                totalWeight,
+                scoringConfig.quality,
             );
-            deductionPoints[dim] = Math.max(0, DIMENSION_MAX_SCORE - rawScores[dim]);
+            for (const dim of ALL_QUALITY_DIMENSIONS) {
+                rawScores[dim] = Math.round(macroIndices[dim] * SCORE_ROUNDING) / SCORE_ROUNDING;
+                deductionPoints[dim] = Math.max(0, DIMENSION_MAX_SCORE - rawScores[dim]);
+            }
+        } else {
+            for (const dim of ALL_QUALITY_DIMENSIONS) {
+                const weightedScore = rawScores[dim] / divisor;
+                const dimCeiling = computeDimensionCeiling(
+                    dim,
+                    null,
+                    projectScale,
+                    scoringConfig.quality,
+                );
+                rawScores[dim] = Math.min(
+                    dimCeiling,
+                    Math.round(weightedScore * SCORE_ROUNDING) / SCORE_ROUNDING,
+                );
+                deductionPoints[dim] = Math.max(0, DIMENSION_MAX_SCORE - rawScores[dim]);
+            }
         }
+
+        applyStrictSecurityAggregation(rawScores, deductionPoints, {
+            projectScale,
+            totalSecurityDeduction: totalLinearDeductions.codeSecurity,
+            worstFileSecurityScore,
+            qualityConfig: scoringConfig.quality,
+        });
 
         allRationales.sort((itemA, itemB) => itemA.delta - itemB.delta);
 
@@ -342,7 +469,7 @@ export class QualityScorer {
         const technicalDebt = evaluateTechnicalDebtAssessment(allIssues ?? [], totalWeight);
 
         const fileScores = Object.values(fileQualityScores).map((f) => f.compositeScore);
-        const moments = nativeStatisticalMoments(fileScores);
+        const moments = computeStatisticalMoments(fileScores);
         const penaltyFactor = computePopoviciuDispersionPenalty(moments.standardDeviation);
         const dispersionMetrics = {
             mean: Math.round(moments.mean * SCORE_ROUNDING) / SCORE_ROUNDING,
@@ -351,6 +478,22 @@ export class QualityScorer {
                 Math.round(moments.standardDeviation * SCORE_ROUNDING) / SCORE_ROUNDING,
             penaltyFactor: Math.round(penaltyFactor * SCORE_ROUNDING) / SCORE_ROUNDING,
         };
+        const dispersionAdjustedComposite = Math.min(
+            THEORETICAL_SCORE_CEILING,
+            Math.round(compositeScore * penaltyFactor * SCORE_ROUNDING) / SCORE_ROUNDING,
+        );
+        const uncertainty = allIssues
+            ? propagateQualityUncertainty({
+                  issues: allIssues,
+                  indices: rawScores,
+                  weights: effectiveWeights,
+                  compositeScore,
+                  scaleFactor: projectScale,
+                  halfpoint: scoringConfig.quality.saturationHalfpoint,
+                  evaluatedDimensions,
+                  linearDeductions: totalLinearDeductions,
+              })
+            : undefined;
 
         return {
             indices: rawScores,
@@ -360,11 +503,13 @@ export class QualityScorer {
             weights: { ...effectiveWeights },
             technicalDebt,
             dispersionMetrics,
+            worstFileSecurityScore,
+            dispersionAdjustedComposite,
+            ...(uncertainty ? { uncertainty } : {}),
             formulas: {
-                indexMapping:
-                    'density dims (Michaelis-Menten / Hill rational decay): index = 100 * H / (H + linearPoints / scaleFactor), H = ' +
-                    `${scoringConfig.quality.saturationHalfpoint}; codeSecurity: index = max(0, securityCeiling - linearPoints); ` +
-                    'absolute dims: index = max(0, 100 - linearPoints)',
+                indexMapping: buildIndexMappingDescription(
+                    scoringConfig.quality.saturationHalfpoint,
+                ),
                 saturationHalfpoint: scoringConfig.quality.saturationHalfpoint,
                 compositeIndexFloor: scoringConfig.compositeIndexFloor,
                 dimensionScaleMode: { ...DIMENSION_SCALE_MODE },
@@ -417,7 +562,7 @@ export class QualityScorer {
         if (activeLangKeys.length === 0) return undefined;
 
         const index = calculatePolyglotGeneralizationIndex(langScores);
-        const moments = nativeStatisticalMoments(Object.values(langScores));
+        const moments = computeStatisticalMoments(Object.values(langScores));
         const meanScore = Math.round(moments.mean * SCORE_ROUNDING) / SCORE_ROUNDING;
         const standardDeviation =
             Math.round(moments.standardDeviation * SCORE_ROUNDING) / SCORE_ROUNDING;

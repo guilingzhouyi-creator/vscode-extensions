@@ -220,9 +220,6 @@ export function computeOmnibusCapacity(
     return Math.max(OMNIBUS_MIN_CAPACITY, Math.round(baseCapacity));
 }
 
-/** Backward compatible alias for computeOmnibusCapacity. */
-export const calculateOmnibusCapacityThreshold = computeOmnibusCapacity;
-
 /** Input metrics bundle for semantic volume calculation. */
 export interface SemanticVolumeMetrics {
     readonly eloc: number;
@@ -272,9 +269,6 @@ export function calculateSemanticVolume(
         weights.wd * astDepth;
     return Math.round(rawSV * PERCENT_ROUNDING_SCALE) / PERCENT_ROUNDING_SCALE;
 }
-
-/** Backward compatible alias for calculateSemanticVolume. */
-export const computeSemanticVolume = calculateSemanticVolume;
 
 /**
  * Records pairwise co-occurrence counts into an accumulator index.
@@ -411,9 +405,6 @@ export function calculateMultiModalCohesion(
         weights.wh * Math.max(0, Math.min(1, historyCovariance));
     return Math.round(score * COHESION_ROUNDING_SCALE) / COHESION_ROUNDING_SCALE;
 }
-
-/** Backward compatible alias for calculateMultiModalCohesion. */
-export const computeMultiModalCohesion = calculateMultiModalCohesion;
 
 /** Diagnostic report containing discovered SCC cycle components and remedies. */
 export interface SccCycleDiagnosis {
@@ -669,9 +660,6 @@ export function calculateTripartiteRisk(
     };
 }
 
-/** Backward compatible alias for calculateTripartiteRisk. */
-export const computeTripartiteRisk = calculateTripartiteRisk;
-
 /** Diagnostic finding emitted by resource topology validation. */
 export interface ResourceTopologyFinding {
     readonly ruleId: string;
@@ -699,7 +687,7 @@ function auditResourceScaleFindings(
     coreELOC: number,
     findings: ResourceTopologyFinding[],
 ): void {
-    const semanticVolume = computeSemanticVolume(candidateFile);
+    const semanticVolume = calculateSemanticVolume(candidateFile);
     const capacityLimit = computeOmnibusCapacity(candidateFile.language, coreELOC);
 
     if (

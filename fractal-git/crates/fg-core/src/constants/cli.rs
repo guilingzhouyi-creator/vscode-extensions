@@ -50,44 +50,6 @@ impl CliTag {
     pub const UNDO_OK: &'static str = "[UNDO_OK]";
 }
 
-/// Canonical subcommand names.
-pub struct Subcommand;
-
-impl Subcommand {
-    /// Subcommand inspecting repository and worktree status.
-    pub const STATUS: &'static str = "status";
-    /// Subcommand persisting validated commits into Git history.
-    pub const COMMIT: &'static str = "commit";
-    /// Subcommand managing fractal branch references.
-    pub const BRANCH: &'static str = "branch";
-    /// Subcommand computing hierarchical differences between revisions.
-    pub const DIFF: &'static str = "diff";
-    /// Subcommand checking out specific branches or commits into slots.
-    pub const CHECKOUT: &'static str = "checkout";
-    /// Subcommand validating topological invariants and governance rules.
-    pub const VERIFY: &'static str = "verify";
-    /// Subcommand reclaiming inactive or stale workspace slots.
-    pub const RECLAIM: &'static str = "reclaim";
-    /// Subcommand managing concurrent agent worktree pools.
-    pub const WORKTREE: &'static str = "worktree";
-    /// Subcommand managing staged candidate promotions into trunk.
-    pub const PROMOTION: &'static str = "promotion";
-    /// Subcommand executing regression benchmarks and perf baselines.
-    pub const BENCH: &'static str = "bench";
-    /// Subcommand launching the background IPC daemon.
-    pub const DAEMON: &'static str = "daemon";
-    /// Subcommand reverting recent operations via the operation graph.
-    pub const UNDO: &'static str = "undo";
-    /// Subcommand inspecting recorded operation journal entries.
-    pub const OPERATION: &'static str = "operation";
-    /// Subcommand listing commit revisions in topological order.
-    pub const REV_LIST: &'static str = "rev-list";
-    /// Subcommand displaying binary version and build metadata.
-    pub const VERSION: &'static str = "version";
-    /// Subcommand displaying usage and help information.
-    pub const HELP: &'static str = "help";
-}
-
 /// Canonical CLI option flags.
 pub struct CliFlag;
 

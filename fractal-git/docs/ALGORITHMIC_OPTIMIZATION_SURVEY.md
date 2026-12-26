@@ -1,7 +1,9 @@
 # Algorithmic Optimization Survey: Compact Data Structures, Cache-Oblivious Trees, Minimal Perfect Hashing & Differential Chunking for Taxis (Fractal Git)
 
+> **Status Notice — Research Survey & Future Proposals Only**: Sections 2–8 describe **unimplemented forward-looking research candidates** (`select9`/`darray`, multi-word `bit_parallel`, async group-commit WAL, `LeapCDC`/`WideCDC`, `PTHash` `.txidx`, `GRAIL`, `HAMT`, `LOUDS`/`BP`, `COLA`). Projected speedups or memory reductions in Sections 2–9 are **theoretical / literature estimates**, not measured properties of the current Taxis binary. For implemented and measured baselines, see [`docs/README.md`](README.md).
+
 **Author:** Taxis Kernel Algorithm Architecture Group  
-**Status:** Approved Technical Survey & Subsystem Adaptation Blueprint  
+**Status:** Forward-Looking Research Survey (Unimplemented Proposals)  
 **Target Codebase:** `fractal-git` (`fg-core`, `fg-object`, `fg-pools`, `fg-index`, `fg-storage`, `fg-algorithms`, `fg-topology`, `fg-transport`, `fg-gate`, `fg-native`)  
 **Governance Invariants:** `FGT-ALG-001`, `FGT-STO-001`, `FGT-COR-001`, `FGT-PRF-001`, `FGT-LCK-001`, `FGT-TOP-001`
 
@@ -61,22 +63,22 @@ A systematic audit of the current `fractal-git` codebase reveals a robust but sc
 ```
 CRATE TOPOLOGY (UNIDIRECTIONAL 4-TIER DEPENDENCY GRAPH)
 +------------------------------------------------------------------------------------+
-| Layer 3: fg-topology (Worktree/Jail) | fg-transport | fg-gate | fg-native          |
+| Layer 3: fg-topology (5-Tier Refs/Jail) | fg-transport | fg-gate                   |
 +------------------------------------------------------------------------------------+
                                        │ (depends downward only)
                                        ▼
 +------------------------------------------------------------------------------------+
-| Layer 2: fg-algorithms (CDC/Diff/Poset) | fg-storage (CAS/ODB) | fg-index (DIRC)   |
+| Layer 2: fg-storage (Loose/Pack/WAL/TIPSE) | fg-native (TAXC v2) | fg-pools        |
 +------------------------------------------------------------------------------------+
                                        │ (depends downward only)
                                        ▼
 +------------------------------------------------------------------------------------+
-| Layer 1: fg-object (Git Object AST) | fg-pools (PageBufferPool/LRU)               |
+| Layer 1: fg-algorithms (CDC/Diff/Poset) | fg-index (InMemoryTree) | fg-object      |
 +------------------------------------------------------------------------------------+
                                        │ (depends downward only)
                                        ▼
 +------------------------------------------------------------------------------------+
-| Layer 0: fg-core (Oid, CorrectedCommitDate, PathBloomFilter, Invariants)          |
+| Layer 0: fg-core (Multi-Hash Oid, CorrectedCommitDate, PathBloomFilter, Traits)    |
 +------------------------------------------------------------------------------------+
 ```
 
@@ -132,8 +134,8 @@ Traversal: ( ( ( ) ( ) ) ( ) ( ( ) ) )
 | **Cache Line Behavior** | Excellent for directory iteration (siblings contiguous in memory) | Excellent for recursive subtree hashing and tree diffs | Moderate |
 | **Implementation Complexity**| **Minimal**: requires only standard `rank`/`select` bitvectors | **High**: requires hierarchical RMQ / Min-Tree auxiliary structures | **Very High**: complex edge cases on node degree |
 
-#### 2.1.2 Application to Taxis Merkle Tree Architecture
-- **In-Memory Merkle Caching (`fg-object::GitTree`, `fg-storage::cas_backend`)**:
+#### 2.1.2 Potential Application to Taxis Merkle Tree Architecture
+- **In-Memory Merkle Caching (`fg-object::GitTree`, `fg-storage::OdbRouter`)**:
   - Git trees represent wide, shallow hierarchies. Monorepos often feature directories with 10,000 files.
   - **LOUDS** is optimal for directory entry index scanning: finding the $i$-th entry or listing all children of a directory requires trivial integer additions on contiguous bit sequences, achieving 2 bits per tree node with zero pointer dereferences.
   - **Balanced Parentheses (BP)** is selected when computing recursive aggregate statistics, such as subtree file sizes or total blob counts for `taxis status` and `taxis du`, because $\text{subtree\_size}(v)$ resolves in exactly one memory lookup to the parenthesis match table.
@@ -786,21 +788,11 @@ TAXIS SUBSYSTEM ALGORITHMIC RE-ENGINEERING TOPOLOGY
    - **Target**: `crates/fg-object/src/tree.rs`, `crates/fg-native/src/container.rs`.
 
 3. **Cache-Oblivious Lookahead Array (COLA) Storage Engine in `crates/fg-storage/`**:
-   - **Action**: Deploy COLA for staging journal compaction and object deduplication, eliminating compaction write stalls entirely.
-   - **Impact**: Delivers deterministic, zero-stall background writeback under continuous, heavy multi-agent commit workloads.
-   - **Target**: `crates/fg-storage/src/cas_backend.rs`, `repack.rs`.
+   - **Action**: Evaluate COLA for staging journal compaction and object deduplication to reduce compaction write stalls.
+   - **Target**: `crates/fg-storage/src/wal_journal.rs`, `repack.rs`.
 
 ---
 
 ## 9. Conclusion
 
-The architectural investigation and algorithmic survey confirm that while Taxis currently provides a zero-panic, zero-allocation foundation based on solid baselines (FastCDC, Bit-Parallel Myers, Fossil matcher, Elias-Fano, CCD v2), its scalability is capped by scalar execution loops, pointer-based collections, and synchronous OS flushes.
-
-By systematically adopting **Partitioned Elias-Fano and broadword `select9`**, **PTHash Minimal Perfect Hashing**, **LeapCDC/WideCDC vector chunking**, **GRAIL randomized interval labeling**, and **asynchronous group-committed writeback**, Taxis can achieve:
-- **$10\times$ faster integer index lookups** ($< 3$ ns);
-- **$95\%$ reduction in static index memory** ($28$ MB $\to 1.15$ MB per 1M objects);
-- **$3\times$ to $8\times$ higher chunking throughput** ($1.5$ GB/s $\to > 10$ GB/s);
-- **$> 98\%$ instant rejection of negative DAG reachability queries** ($< 10$ ns);
-- **$30\times$ lower staging latency** via decoupled progressive projection and asynchronous background writeback.
-
-These upgrades firmly establish Taxis as an ultra-high-performance, agent-native distributed version control kernel capable of operating at information-theoretic efficiency limits.
+The current `fractal-git` codebase implements deterministic baselines for FastCDC, 64-line bit-parallel Myers, Fossil delta matching, Elias-Fano, and CCD v2 (with verified release micro-benchmarks documented in [`docs/README.md`](README.md)). The candidate techniques surveyed above—broadword `select9`, multi-word bit-parallel diff, `PTHash` static pack indexes, `LeapCDC`/`WideCDC`, `GRAIL` interval labeling, persistent HAMT trees, LOUDS bitvectors, and asynchronous group-commit WAL—represent **unimplemented research options** whose actual gains require prototyping and empirical benchmarking against representative Taxis workloads before adoption.

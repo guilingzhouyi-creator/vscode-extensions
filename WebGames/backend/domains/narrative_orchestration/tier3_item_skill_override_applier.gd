@@ -3,7 +3,8 @@
 # 文件路径: res://backend/domains/narrative_orchestration/tier3_item_skill_override_applier.gd
 # 架构定位: Domain Component / Tier 3 Items & Skills Override Applier
 # 依赖与触发: 上游: Tier3ContentOverrideLoader | 下游: Tier3ContentRecordParser
-# 职责说明: 执行 Tier 3 content/items/ 与 content/skills/ 差分载荷向运行时工作配置表（items.mod_overrides 与 domains.combat.mechanics）的 MERGE / REPLACE_ENTRY / TOTAL_PURGE 写入。
+# 职责说明: 执行 Tier 3 content/items/ 与 content/skills/ 差分载荷向运行时工作配置表（items.mod_overrides 与
+# domains.combat.mechanics）的 MERGE / REPLACE_ENTRY / TOTAL_PURGE 写入。
 # 退出语义与设计依据: 业务领域第一性原理与非破坏性运行时覆盖契约
 # ==============================================================================
 
@@ -52,10 +53,12 @@ static func apply_items_override(
 		)
 	return true
 
+## 若候选项为字典则深拷贝并追加到目标列表
 static func _append_dict_copy(target_list: Array, candidate: Variant) -> void:
 	if candidate is Dictionary:
 		target_list.append((candidate as Dictionary).duplicate(true))
 
+## 按 canonical_id 原位更新已有物品或追加新物品条目
 static func _merge_single_incoming_item(
 	raw_item: Variant,
 	working_tables: Dictionary,
@@ -108,6 +111,7 @@ static func apply_skills_override(
 					_upsert_skill_card(target_cards, raw_card as Dictionary, replace_whole)
 	return true
 
+## 清理工作配置表中指定前缀的所有表并记录已清洗前缀
 static func _purge_prefix_in_working_tables(
 	working_tables: Dictionary,
 	touched_tables: Dictionary,
@@ -125,6 +129,7 @@ static func _purge_prefix_in_working_tables(
 		working_tables.erase(erase_key)
 		touched_tables.erase(erase_key)
 
+## 从载荷提取物品或武器数组
 static func _extract_items_array(payload_map: Dictionary) -> Array:
 	if payload_map.get("items") is Array:
 		return payload_map.get("items") as Array
@@ -132,6 +137,7 @@ static func _extract_items_array(payload_map: Dictionary) -> Array:
 		return payload_map.get("weapons") as Array
 	return []
 
+## 构建工作表中已有物品 canonical_id 到表名与下标的索引
 static func _build_item_location_index(working_tables: Dictionary) -> Dictionary:
 	var index_map: Dictionary = {}
 	for table_key_variant in working_tables.keys():
@@ -153,6 +159,7 @@ static func _build_item_location_index(working_tables: Dictionary) -> Dictionary
 					index_map[entry_id] = {"table_name": table_name, "array_index": array_index}
 	return index_map
 
+## 在索引定位的表下标处整条替换或深合并物品字典
 static func _replace_or_merge_item_at_location(
 	working_tables: Dictionary,
 	touched_tables: Dictionary,
@@ -171,6 +178,7 @@ static func _replace_or_merge_item_at_location(
 		Tier3ContentRecordParser.deep_merge_dictionary(merged_item, item_dictionary)
 		target_items[target_index] = merged_item
 
+## 按覆写模式处理战斗机制表中的 verbs 动词映射
 static func _apply_verbs_section(
 	mechanics_table: Dictionary,
 	payload_map: Dictionary,
@@ -195,12 +203,14 @@ static func _apply_verbs_section(
 		return
 	Tier3ContentRecordParser.deep_merge_dictionary(mechanics_table["verbs"] as Dictionary, incoming_verbs)
 
+## 深拷贝或直接赋值单个动词配置条目
 static func _assign_verb_entry(target_verbs_map: Dictionary, verb_key: Variant, incoming_verb_value: Variant) -> void:
 	if incoming_verb_value is Dictionary:
 		target_verbs_map[verb_key] = (incoming_verb_value as Dictionary).duplicate(true)
 	else:
 		target_verbs_map[verb_key] = incoming_verb_value
 
+## 按 card_id 更新已有技能卡或追加新技能卡
 static func _upsert_skill_card(cards_array: Array, card_dictionary: Dictionary, replace_whole: bool) -> void:
 	var target_card_identifier := String(card_dictionary.get("card_id", "")).strip_edges()
 	if target_card_identifier.is_empty():
@@ -216,6 +226,7 @@ static func _upsert_skill_card(cards_array: Array, card_dictionary: Dictionary, 
 		return
 	cards_array.append(card_dictionary.duplicate(true))
 
+## 在技能卡数组中按 card_id 查找匹配下标
 static func _find_card_index(cards_array: Array, target_card_identifier: String) -> int:
 	var card_index: int = 0
 	for existing_card in cards_array:

@@ -1,15 +1,15 @@
 //! Module: taxis_cmd::checkout — Worktree Materialization & Branch Switching
 //! File Path: src/bin/taxis_cmd/checkout.rs
 //! Architecture Role: Full worktree checkout engine: parses target revisions and branch flags,
-//!   validates worktree cleanliness, materializes tree payloads to disk, updates the binary DIRC v2
-//!   index, and synchronizes HEAD and branch references across native and git backends.
+//!   validates worktree cleanliness, materializes tree payloads to disk, updates the staging
+//!   index (`INDX` / `index.txi`), and synchronizes HEAD and branch references cleanly.
 //! Dependencies & Triggers: Dispatched by `taxis checkout`.
-//! Responsibilities: Worktree materialization, uncommitted change guard, DIRC index synchronization,
+//! Responsibilities: Worktree materialization, uncommitted change guard, staging index sync,
 //!   and atomic reference updating.
 //! Exit Semantics & Design Rationale:
 //!   - Carries uncommitted changes across a switch when the path is identical in both trees and
 //!     refuses only when the switch would overwrite them, matching Git; `--force` / `-f` overrides.
-//!   - Atomically updates worktree files, DIRC index, and HEAD references.
+//!   - Atomically updates worktree files, staging index, and HEAD references.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
@@ -20,25 +20,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
-use fg_core::models::FileMode;
-use fg_core::models::{safe_join, IndexStage, Oid};
-use fg_index::{write_dirc_v2, DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
-use fg_native::sections::head::HeadState as NativeHeadState;
-use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, StatCache};
-use fg_native::sections::refs::RefRecord;
-use fg_native::RepoDocument;
+use fg_core::models::{safe_join, FileMode, IndexStage, Oid};
+use fg_index::entry::{stat_from_metadata, EntryStat};
+use fg_index::{DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
+use fg_storage::{MaterializeTargetKind, MaterializedBlobPool};
+use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{DiskRefStore, RefStore};
 
-use super::common::{fail_io, fail_usage, reject, CliContext};
+pub(crate) use super::checkout_refs::update_references;
+use super::checkout_refs::{print_checkout_verdict, sync_container_index_and_refs};
+use super::common::{fail_io, fail_usage, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 use super::status::collect_status;
 use super::switch::{
-    assert_switch_branch_target, execute_orphan_branch, record_prev_head,
-    resolve_previous_head_target, take_flag_value, validate_branch_fork,
+    assert_switch_branch_target, execute_orphan_branch, resolve_previous_head_target,
+    take_flag_value, validate_branch_fork,
 };
-use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
+use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
 
 /// Parsed options for `taxis checkout` and `taxis switch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +54,7 @@ pub(crate) struct CheckoutOptions {
     pub(crate) facade_type: Option<String>,
     pub(crate) bypass_branch_guard: bool,
     pub(crate) bypass_reason: Option<String>,
+    pub(crate) auth_token: Option<String>,
 }
 
 /// Dispatches the `checkout` command: resolves targets, materializes worktrees, and updates HEAD.
@@ -81,6 +80,15 @@ pub fn handle_checkout(ctx: &CliContext) {
                 None
             };
             handle_path_restore(&view, tree_spec, &paths);
+            if ctx.json_mode {
+                print_json(&serde_json::json!({
+                    "engine": "taxis",
+                    "ok": true,
+                    "operation": "checkout-paths",
+                    "tree": tree_spec,
+                    "paths": paths,
+                }));
+            }
             return;
         }
     }
@@ -92,12 +100,17 @@ pub fn handle_checkout(ctx: &CliContext) {
 /// Executes parsed `checkout` or `switch` options against the opened repository.
 pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOptions) {
     let view = RepoView::open_or_exit(ctx);
+    super::workflow_state::assert_native_container_or_reject(
+        view.git_dir(),
+        if opts.is_switch { "switch" } else { "checkout" },
+    );
 
     if opts.target == "-" || opts.target == "@{-1}" {
         resolve_previous_head_target(&view, &mut opts);
     }
 
     if let Some(slug) = opts.cascade_slug.clone() {
+        super::repo_mode::assert_strict_mode_or_reject(view.git_dir(), "checkout --cascade");
         let floor = fg_gate::BranchGovernanceFloor::resolve(view.git_dir());
         let base_override = (opts.target != "HEAD").then_some(opts.target.as_str());
         let (_parent, child_short) = match super::fractal_context::derive_cascade_short_branch(
@@ -114,6 +127,25 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     }
 
     if let Some(orphan_branch) = opts.orphan.clone() {
+        let orphan_paths: Vec<String> = if opts.is_switch {
+            view.head_commit()
+                .ok()
+                .flatten()
+                .or_else(|| view.resolve("HEAD").ok())
+                .and_then(|oid| flatten_commit_tree(&view, &oid).ok())
+                .map(|files| files.into_keys().collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PreCheckout,
+            &orphan_branch,
+            &orphan_paths,
+            false,
+        );
         execute_orphan_branch(&view, &opts, &orphan_branch);
         return;
     }
@@ -128,17 +160,29 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
             if let Some(ref new_b) = opts.new_branch {
                 if opts.target == "HEAD" && view.effective_head_commit().ok().flatten().is_none() {
                     validate_branch_fork(&view, new_b, Some(&opts.target), &opts);
-                    let head_path = view.git_dir().join("HEAD");
+                    super::pipeline_hooks::dispatch_lifecycle_phase(
+                        view.git_dir(),
+                        view.work_root(),
+                        fg_core::models::HookPhase::PreCheckout,
+                        new_b,
+                        &[],
+                        false,
+                    );
                     let sym_target = format!("refs/heads/{new_b}");
-                    if let Err(io_err) = fs::write(&head_path, format!("ref: {sym_target}\n")) {
-                        fail_io("update HEAD reference", io_err);
+                    if let Err(err) =
+                        DiskRefStore::new(view.git_dir()).update_head_symbolic(&sym_target)
+                    {
+                        fail_io("update HEAD reference", err);
                     }
-                    let container_path = fg_native::container_path(view.git_dir());
-                    if container_path.is_file() {
-                        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-                            doc.head = NativeHeadState::Symbolic { target: sym_target };
-                            let _ = doc.save_atomic(&container_path);
-                        }
+                    if ctx.json_mode {
+                        print_json(&serde_json::json!({
+                            "engine": "taxis",
+                            "ok": true,
+                            "operation": if opts.is_switch { "switch" } else { "checkout" },
+                            "branch": new_b,
+                            "initial_empty": true,
+                        }));
+                        return;
                     }
                     if !opts.quiet {
                         eprintln!("Switched to a new branch '{new_b}'");
@@ -169,7 +213,7 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
         .unwrap_or_else(|| "0".repeat(40));
 
     let mut new_files = BTreeMap::new();
-    if let Err(diff_err) = flatten_tree_for_diff(&view, &tree_oid, "", &mut new_files) {
+    if let Err(diff_err) = flatten_tree(&view, &tree_oid, "", &mut new_files) {
         reject(CliTag::ERROR, diff_err);
     }
 
@@ -183,28 +227,49 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     {
         reject(CliTag::ERROR, detail);
     }
+    let mutated_paths: Vec<&str> = current_files
+        .keys()
+        .filter(|path| !new_files.contains_key(*path))
+        .chain(new_files.keys().filter(|path| !carried.contains(*path)))
+        .map(String::as_str)
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &mutated_paths);
+    let hook_paths: Vec<String> = mutated_paths.iter().copied().map(str::to_owned).collect();
+    let hook_ref = effective_branch.as_deref().unwrap_or(opts.target.as_str());
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreCheckout,
+        hook_ref,
+        &hook_paths,
+        false,
+    );
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(&view, &new_files, &carried, &existing_index);
-    update_dirc_index(view.git_dir(), &index_entries);
-    update_references(
+    sync_container_index_and_refs(
         view.git_dir(),
-        view.work_root(),
+        &index_entries,
         target_commit,
         effective_branch.as_deref(),
     );
 
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    super::git_hooks::run_post_hook(
-        &hook_runner,
-        "post-checkout",
-        &[previous_head, target_commit.to_hex(), "1".to_string()],
-    );
-
+    let _ = previous_head;
     let target_subject = view
         .object(&target_commit)
         .ok()
         .and_then(|object| commit_subject(&object.payload));
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
+            "operation": if opts.is_switch { "switch" } else { "checkout" },
+            "branch": effective_branch,
+            "commit_oid": target_commit.to_hex(),
+            "subject": target_subject,
+        }));
+        return;
+    }
     if !opts.quiet {
         print_checkout_verdict(
             &opts,
@@ -234,13 +299,14 @@ fn commit_subject(payload: &[u8]) -> Option<String> {
 }
 
 /// Parses command-line arguments into structured checkout options.
-fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
+pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
     let mut new_branch: Option<&str> = None;
     let mut orphan: Option<&str> = None;
-    let mut cascade_slug: Option<String> = None;
-    let mut facade_type: Option<String> = None;
+    let mut cascade_slug: Option<&str> = None;
+    let mut facade_type: Option<&str> = None;
     let mut bypass_branch_guard = false;
-    let mut bypass_reason: Option<String> = None;
+    let mut bypass_reason: Option<&str> = None;
+    let mut auth_token: Option<&str> = None;
     let mut force_create = false;
     let mut detach = false;
     let mut force = false;
@@ -271,13 +337,20 @@ fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
                 cursor += 1;
             }
             "--cascade" => {
-                cascade_slug = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+                cascade_slug = Some(take_flag_value(args, &mut cursor, arg));
             }
             "--facade" => {
-                facade_type = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+                facade_type = Some(take_flag_value(args, &mut cursor, arg));
             }
             "--bypass-reason" | "--reason" => {
-                bypass_reason = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+                bypass_reason = Some(take_flag_value(args, &mut cursor, arg));
+            }
+            "--token" => {
+                auth_token = Some(take_flag_value(args, &mut cursor, arg));
+            }
+            _ if arg.starts_with("--token=") => {
+                auth_token = Some(&arg["--token=".len()..]);
+                cursor += 1;
             }
             "-b" => {
                 new_branch = Some(take_flag_value(args, &mut cursor, arg));
@@ -293,11 +366,11 @@ fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
                 cursor += 1;
             }
             _ if arg.starts_with("--cascade=") => {
-                cascade_slug = Some(arg["--cascade=".len()..].to_owned());
+                cascade_slug = Some(&arg["--cascade=".len()..]);
                 cursor += 1;
             }
             _ if arg.starts_with("--facade=") => {
-                facade_type = Some(arg["--facade=".len()..].to_owned());
+                facade_type = Some(&arg["--facade=".len()..]);
                 cursor += 1;
             }
             _ if arg.starts_with('-') && arg != "-" => {
@@ -322,10 +395,11 @@ fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
         quiet,
         is_switch: false,
         was_reset: false,
-        cascade_slug,
-        facade_type,
+        cascade_slug: cascade_slug.map(str::to_owned),
+        facade_type: facade_type.map(str::to_owned),
         bypass_branch_guard,
-        bypass_reason,
+        bypass_reason: bypass_reason.map(str::to_owned),
+        auth_token: auth_token.map(str::to_owned),
     }
 }
 
@@ -341,6 +415,11 @@ pub(crate) fn check_switch_conflicts(
     new_files: &BTreeMap<String, TreeEntry>,
     force: bool,
 ) -> BTreeSet<String> {
+    if force {
+        // `--force` discards all local worktree and staged index modifications, so no entry
+        // may be carried over across the target tree materialization.
+        return BTreeSet::new();
+    }
     let changed: BTreeSet<String> = current_files
         .iter()
         .filter_map(|(path, head)| match new_files.get(path) {
@@ -369,7 +448,7 @@ pub(crate) fn check_switch_conflicts(
             ));
         }
     }
-    if !force && !collisions.is_empty() {
+    if !collisions.is_empty() {
         let msg = DirtyWorktreeGuard::format_rejection(&collisions, "checkout");
         reject(CliTag::ERROR, msg);
     }
@@ -391,7 +470,9 @@ fn same_tree_entry(left: &TreeEntry, right: &TreeEntry) -> bool {
 
 /// Loads the normal-stage index entries keyed by path, tolerating a missing or unreadable index.
 pub(crate) fn load_index_entries(git_dir: &Path) -> BTreeMap<String, IndexEntry> {
-    fg_index::GitIndex::load(git_dir.join("index"))
+    super::native_index::StagingIndex::load(git_dir)
+        .ok()
+        .flatten()
         .map(|index| {
             index
                 .entries()
@@ -538,7 +619,7 @@ pub(crate) fn materialize_files(
 }
 
 /// Materializes files while leaving carried paths and their recorded index entries untouched.
-fn materialize_files_preserving(
+pub(crate) fn materialize_files_preserving(
     view: &RepoView,
     new_files: &BTreeMap<String, TreeEntry>,
     carried: &BTreeSet<String>,
@@ -557,6 +638,9 @@ fn materialize_files_preserving(
         .collect();
 
     let mut index_entries = Vec::with_capacity(new_files.len());
+    let pool = super::worktree_projection::open_materialized_pool_for_repo(view.git_dir());
+    let same_vol = pool.is_same_volume_as(view.work_root());
+    let mut populated = Vec::new();
 
     for (path, tree_entry, full_path) in planned_paths {
         if carried.contains(path) && full_path.exists() && !full_path.is_symlink() {
@@ -571,21 +655,26 @@ fn materialize_files_preserving(
         }
         if let Some(parent) = full_path.parent() {
             if let Err(err) = fs::create_dir_all(parent) {
-                fail_io(format!("create directory '{}'", parent.display()), err);
+                remove_blocking_parent_files(view.work_root(), parent);
+                if let Err(retry_err) = fs::create_dir_all(parent) {
+                    fail_checkout_create_dir(parent, retry_err);
+                }
+                let _ = err;
             }
         }
-
-        let payload = match view.blob_payload(&tree_entry.oid) {
-            Ok(bytes) => bytes,
-            Err(err) => reject(
-                CliTag::ERROR,
-                format!("read blob {}: {err}", tree_entry.oid.to_hex()),
-            ),
-        };
-
-        if let Err(err) = fs::write(&full_path, &payload) {
-            fail_io(format!("write file '{}'", full_path.display()), err);
+        if full_path.is_symlink() {
+            let _ = fs::remove_file(&full_path);
+        } else if full_path.is_dir() {
+            let _ = fs::remove_dir_all(&full_path);
         }
+
+        materialize_single_checkout_file(
+            view,
+            (&pool, same_vol),
+            &tree_entry.oid,
+            &full_path,
+            &mut populated,
+        );
 
         #[cfg(unix)]
         {
@@ -595,175 +684,137 @@ fn materialize_files_preserving(
             }
         }
 
-        let (size, mtime_sec, mtime_nano) = worktree_stat(&full_path, payload.len() as u32);
+        let stat = worktree_stat(&full_path, 0);
 
         index_entries.push(IndexEntry {
             path: path.clone(),
             mode: tree_entry.mode,
             oid: tree_entry.oid,
             stage: IndexStage::Normal,
-            size,
-            mtime_seconds: mtime_sec,
-            mtime_nanos: mtime_nano,
+            size: stat.size,
+            mtime_seconds: stat.mtime_seconds,
+            mtime_nanos: stat.mtime_nanos,
+            ctime_seconds: stat.ctime_seconds,
+            ctime_nanos: stat.ctime_nanos,
+            dev: stat.dev,
+            ino: stat.ino,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
         });
     }
 
+    let _ = pool.commit_ring_batch(&populated);
+    let _ = FileMode::RegularFile;
     index_entries
+}
+
+fn materialize_single_checkout_file(
+    view: &RepoView,
+    pool_ctx: (&MaterializedBlobPool, bool),
+    oid: &Oid,
+    full_path: &Path,
+    populated: &mut Vec<(Oid, u64)>,
+) {
+    let (pool, same_vol) = pool_ctx;
+    if pool
+        .materialize_if_present_on_volume(
+            oid,
+            full_path,
+            MaterializeTargetKind::WritableInScope,
+            same_vol,
+        )
+        .is_some()
+    {
+        return;
+    }
+    let payload = match view.blob_payload(oid) {
+        Ok(bytes) => bytes,
+        Err(err) => reject_checkout_blob(oid, &err),
+    };
+    match pool.populate_and_materialize(
+        oid,
+        &payload,
+        full_path,
+        MaterializeTargetKind::WritableInScope,
+    ) {
+        Ok((_, true)) => populated.push((*oid, payload.len() as u64)),
+        Ok((_, false)) => {}
+        Err(err) => fail_checkout_write(full_path, err),
+    }
+}
+
+/// Removes blocking non-directory entries along ancestor paths strictly inside `work_root`.
+fn remove_blocking_parent_files(work_root: &Path, parent: &Path) {
+    let mut cursor = Some(parent);
+    while let Some(dir) = cursor {
+        if dir == work_root || !dir.starts_with(work_root) {
+            break;
+        }
+        if dir.is_file() || dir.is_symlink() {
+            let _ = fs::remove_file(dir);
+        }
+        cursor = dir.parent();
+    }
 }
 
 /// Records the stat cache of a carried file whose index entry was never written.
 fn describe_worktree_file(full_path: &Path, path: &str, tree_entry: &TreeEntry) -> IndexEntry {
-    let (size, mtime_seconds, mtime_nanos) = worktree_stat(full_path, 0);
+    let stat = worktree_stat(full_path, 0);
     IndexEntry {
         path: path.to_string(),
         mode: tree_entry.mode,
         oid: tree_entry.oid,
         stage: IndexStage::Normal,
-        size,
-        mtime_seconds,
-        mtime_nanos,
+        size: stat.size,
+        mtime_seconds: stat.mtime_seconds,
+        mtime_nanos: stat.mtime_nanos,
+        ctime_seconds: stat.ctime_seconds,
+        ctime_nanos: stat.ctime_nanos,
+        dev: stat.dev,
+        ino: stat.ino,
         assume_valid: false,
         skip_worktree: false,
         intent_to_add: false,
     }
 }
 
-/// Reads the stat cache tuple for a worktree file, falling back to the payload length.
-pub(crate) fn worktree_stat(full_path: &Path, fallback_size: u32) -> (u32, u32, u32) {
-    let Ok(meta) = fs::metadata(full_path) else {
-        return (fallback_size, 0, 0);
+/// Reads the full 64-bit stat cache snapshot for a worktree file, falling back to `fallback_size`.
+pub(crate) fn worktree_stat(full_path: &Path, fallback_size: u64) -> EntryStat {
+    let Ok(meta) = fs::symlink_metadata(full_path) else {
+        return EntryStat {
+            size: fallback_size,
+            ..EntryStat::default()
+        };
     };
-    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    let duration = mtime
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    (
-        meta.len() as u32,
-        duration.as_secs() as u32,
-        duration.subsec_nanos(),
-    )
+    stat_from_metadata(&meta)
 }
 
 /// Converts `IndexEntry` slice into a native `IndxSection` in memory without re-reading disk.
 pub(crate) fn build_native_index_section(entries: &[IndexEntry]) -> fg_native::IndxSection {
-    let mut native_indx = fg_native::IndxSection::new();
-    for entry in entries {
-        let _ = native_indx.upsert(NativeIndexEntry {
-            path: entry.path.clone(),
-            mode: entry.mode,
-            oid: entry.oid,
-            stage: entry.stage,
-            stat: StatCache {
-                size: u64::from(entry.size),
-                mtime_secs: i64::from(entry.mtime_seconds),
-                mtime_nanos: entry.mtime_nanos,
-                ctime_secs: i64::from(entry.mtime_seconds),
-                ctime_nanos: entry.mtime_nanos,
-                dev: 0,
-                ino: 0,
-                uid: 0,
-                gid: 0,
-            },
-            flags: 0,
-        });
-    }
-    native_indx
+    super::native_index::StagingIndex::to_native_section(entries).unwrap_or_default()
 }
 
-/// Persists the materialized entries into the binary DIRC index file and native container `indx` section.
-pub(crate) fn update_dirc_index(git_dir: &Path, entries: &[IndexEntry]) {
-    let index_path = git_dir.join("index");
-    if let Err(err) = write_dirc_v2(&index_path, entries) {
-        fail_io(format!("write index '{}'", index_path.display()), err);
+/// Atomically persists staged entries into the native container `INDX` section (or linked `index.txi`).
+pub(crate) fn save_staging_index(git_dir: &Path, entries: &[IndexEntry]) {
+    if let Err(err) = super::native_index::StagingIndex::save_atomic(git_dir, entries) {
+        fail_io(
+            format!("write staging index in '{}'", git_dir.display()),
+            err,
+        );
     }
-    let container_path = fg_native::container_path(git_dir);
-    if container_path.is_file() {
-        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            doc.indx = build_native_index_section(entries);
-            let _ = doc.save_atomic(&container_path);
-        }
-    }
-}
-
-/// Returns the predecessor `refs/fractal/cell/<default>/<branch>` mirror ref only outside `Strict`
-/// mode and only for non-fractal compatibility branch names.
-fn legacy_compat_cell_ref(git_dir: &Path, branch: &str) -> Option<String> {
-    if branch.starts_with("refs/") || branch.starts_with("cell/") || branch == "integration" {
-        return None;
-    }
-    let floor = fg_gate::BranchGovernanceFloor::resolve(git_dir);
-    if floor.tier == fg_core::models::BranchEnforcementTier::Strict
-        || floor.spec.is_allowed_facade(branch)
-    {
-        return None;
-    }
-    Some(format!(
-        "refs/fractal/cell/{}/{branch}",
-        fg_core::constants::policy::DEFAULT_CELL_ID
-    ))
-}
-
-/// Writes the branch reference and HEAD through the ref store, returning the first failure.
-fn write_references(
-    ref_store: &DiskRefStore,
-    target_commit: Oid,
-    branch_name: Option<&str>,
-) -> Option<String> {
-    match branch_name {
-        Some(branch) => {
-            let reference = if branch.starts_with("refs/") {
-                branch.to_string()
-            } else {
-                format!("refs/heads/{branch}")
-            };
-            let cell_ref = legacy_compat_cell_ref(ref_store.git_dir(), branch);
-            let head_ref_exists = ref_store.get_ref(&reference).ok().flatten().is_some();
-            let cell_ref_exists = cell_ref
-                .as_deref()
-                .and_then(|c| ref_store.get_ref(c).ok().flatten())
-                .is_some();
-
-            if !head_ref_exists && cell_ref_exists {
-                if let Some(ref c_ref) = cell_ref {
-                    if let Err(err) = ref_store.update_ref(c_ref, &target_commit, None) {
-                        return Some(format!("update cell reference '{c_ref}': {err}"));
-                    }
-                }
-            } else {
-                if let Err(err) = ref_store.update_ref(&reference, &target_commit, None) {
-                    return Some(format!("update branch reference '{reference}': {err}"));
-                }
-                if cell_ref_exists {
-                    if let Some(ref c_ref) = cell_ref {
-                        let _ = ref_store.update_ref(c_ref, &target_commit, None);
-                    }
-                }
-            }
-            if let Err(err) = ref_store.update_head_symbolic(&reference) {
-                return Some(format!("update symbolic HEAD '{reference}': {err}"));
-            }
-        }
-        None => {
-            if let Err(err) = ref_store.update_head_detached(&target_commit) {
-                return Some(format!("update detached HEAD: {err}"));
-            }
-        }
-    }
-    None
 }
 
 /// Restores paths in the working tree from the specified tree or the index.
 fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str]) {
+    super::workflow_state::assert_native_container_or_reject(view.git_dir(), "checkout");
     let source_files: BTreeMap<String, TreeEntry> = if let Some(spec) = tree_spec {
         let (_, tree_oid) = match view.resolve_tree(spec) {
             Ok(resolved) => resolved,
             Err(err) => reject(CliTag::ERROR, err),
         };
         let mut files = BTreeMap::new();
-        if let Err(err) = flatten_tree_for_diff(view, &tree_oid, "", &mut files) {
+        if let Err(err) = flatten_tree(view, &tree_oid, "", &mut files) {
             reject(CliTag::ERROR, err);
         }
         files
@@ -772,23 +823,28 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
     };
 
     let index = load_index_entries(view.git_dir());
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), paths);
+    let hook_paths: Vec<String> = paths.iter().copied().map(str::to_owned).collect();
+    let hook_ref = tree_spec.unwrap_or("INDEX");
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreCheckout,
+        hook_ref,
+        &hook_paths,
+        false,
+    );
 
     for path in paths {
         let oid = if tree_spec.is_some() {
-            let entry = source_files.get(*path).ok_or_else(|| {
-                format!("error: pathspec '{path}' did not match any file(s) known to git")
-            });
-            match entry {
-                Ok(e) => e.oid,
-                Err(err) => reject(CliTag::ERROR, err),
+            match source_files.get(*path) {
+                Some(entry) => entry.oid,
+                None => reject_missing_checkout_pathspec(path),
             }
         } else {
-            let entry = index.get(*path).ok_or_else(|| {
-                format!("error: pathspec '{path}' did not match any file(s) known to git")
-            });
-            match entry {
-                Ok(e) => e.oid,
-                Err(err) => reject(CliTag::ERROR, err),
+            match index.get(*path) {
+                Some(entry) => entry.oid,
+                None => reject_missing_checkout_pathspec(path),
             }
         };
 
@@ -812,287 +868,25 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
     }
 }
 
-/// Updates HEAD and branch references on disk and within the native container if present.
-///
-/// A reference-transaction hook may veto the update, so the preparing and prepared
-/// phases run before anything durable changes; a veto records the aborted phase and
-/// fails the command, while I/O errors do the same after the fact.
-pub(crate) fn update_references(
-    git_dir: &Path,
-    work_root: &Path,
-    target_commit: Oid,
-    branch_name: Option<&str>,
-) {
-    let ref_store = DiskRefStore::new(git_dir);
-    record_prev_head(git_dir, &ref_store, branch_name, Some(target_commit));
-    let hook_runner = super::git_hooks::discover(git_dir, work_root);
-    let previous_head = ref_store.get_ref("HEAD").ok().flatten();
-    let branch_update = branch_name.map(|branch| {
-        let reference = if branch.starts_with("refs/") {
-            branch.to_string()
-        } else {
-            format!("refs/heads/{branch}")
-        };
-        let previous = ref_store.get_ref(&reference).ok().flatten();
-        super::git_hooks::ReferenceUpdate {
-            previous,
-            next: target_commit.to_hex(),
-            name: reference,
-        }
-    });
-    let head_next = branch_update
-        .as_ref()
-        .map(|update| format!("ref: {}", update.name))
-        .unwrap_or_else(|| target_commit.to_hex());
-    let head_update = [super::git_hooks::ReferenceUpdate {
-        previous: previous_head,
-        next: head_next,
-        name: "HEAD".to_string(),
-    }];
-    let prepared_updates = branch_update
-        .clone()
-        .map(|update| vec![update])
-        .unwrap_or_else(|| head_update.to_vec());
-
-    if !super::git_hooks::run_reference_transaction(&hook_runner, "preparing", &head_update) {
-        let _ = super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &head_update);
-        reject(
-            CliTag::ERROR,
-            "reference-transaction hook rejected the reference update",
-        );
-    }
-    if !super::git_hooks::run_reference_transaction(&hook_runner, "prepared", &prepared_updates) {
-        let _ =
-            super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &prepared_updates);
-        reject(
-            CliTag::ERROR,
-            "reference-transaction hook rejected the reference update",
-        );
-    }
-
-    let write_error = write_references(&ref_store, target_commit, branch_name);
-    if let Some(detail) = write_error {
-        let _ =
-            super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &prepared_updates);
-        reject(CliTag::ERROR, detail);
-    }
-    let _ =
-        super::git_hooks::run_reference_transaction(&hook_runner, "committed", &prepared_updates);
-
-    // 2. Synchronize native container (repo.txc) if present
-    let container_path = fg_native::container_path(git_dir);
-    if container_path.is_file() {
-        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            if let Some(branch) = branch_name {
-                let target_ref = if branch.starts_with("refs/") {
-                    branch.to_string()
-                } else {
-                    format!("refs/heads/{branch}")
-                };
-                let cell_ref = legacy_compat_cell_ref(git_dir, branch);
-                let head_in_doc = doc.refs.get(&target_ref).is_some();
-                let cell_in_doc = cell_ref.as_deref().and_then(|c| doc.refs.get(c)).is_some();
-
-                if !head_in_doc && cell_in_doc {
-                    if let Some(c_ref) = cell_ref {
-                        let _ = doc.refs.upsert(RefRecord {
-                            name: c_ref,
-                            oid: target_commit,
-                            peeled: None,
-                        });
-                    }
-                } else {
-                    let _ = doc.refs.upsert(RefRecord {
-                        name: target_ref.clone(),
-                        oid: target_commit,
-                        peeled: None,
-                    });
-                    if cell_in_doc {
-                        if let Some(c_ref) = cell_ref {
-                            let _ = doc.refs.upsert(RefRecord {
-                                name: c_ref,
-                                oid: target_commit,
-                                peeled: None,
-                            });
-                        }
-                    }
-                }
-                doc.head = NativeHeadState::Symbolic { target: target_ref };
-            } else {
-                doc.head = NativeHeadState::Detached { oid: target_commit };
-            }
-            let _ = doc.save_atomic(&container_path);
-        }
-    }
+#[cold]
+fn fail_checkout_create_dir(parent: &Path, err: std::io::Error) -> ! {
+    fail_io(format!("create directory '{}'", parent.display()), err);
 }
 
-/// Prints the confirmation Git writes to stderr after a successful checkout.
-///
-/// Git keeps stdout empty so a caller that captures it (`dir=$(git checkout -b b)`) never picks up
-/// a human sentence. The detached form reports the new commit as "HEAD is now at <short> <subject>";
-/// the longer detached-HEAD advice paragraph is suppressed here because Git only prints it once per
-/// repository and its exact wording depends on the advice.* configuration.
-fn print_checkout_verdict(
-    opts: &CheckoutOptions,
-    target_commit: Oid,
-    branch_name: Option<&str>,
-    subject: Option<&str>,
-) {
-    match branch_name {
-        Some(branch) if opts.was_reset => {
-            eprintln!("Switched to and reset branch '{branch}'");
-        }
-        Some(branch) if opts.new_branch.is_some() => {
-            eprintln!("Switched to a new branch '{branch}'");
-        }
-        Some(branch) => eprintln!("Switched to branch '{branch}'"),
-        None => {
-            let short = &target_commit.to_hex()[..7];
-            match subject {
-                Some(subject) => eprintln!("HEAD is now at {short} {subject}"),
-                None => eprintln!("HEAD is now at {short}"),
-            }
-        }
-    }
+#[cold]
+fn reject_checkout_blob(oid: &Oid, err: &dyn std::fmt::Display) -> ! {
+    reject(CliTag::ERROR, format!("read blob {}: {err}", oid.to_hex()));
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[cold]
+fn fail_checkout_write(full_path: &Path, err: std::io::Error) -> ! {
+    fail_io(format!("write file '{}'", full_path.display()), err);
+}
 
-    #[test]
-    fn parses_plain_branch_target() {
-        let args = vec!["main".to_string()];
-        let opts = parse_checkout_options(&args);
-        assert_eq!(opts.target, "main");
-        assert_eq!(opts.new_branch, None);
-        assert!(!opts.force);
-        assert!(!opts.detach);
-    }
-
-    #[test]
-    fn parses_create_branch_with_base() {
-        let args = vec![
-            "-b".to_string(),
-            "feature-x".to_string(),
-            "origin/main".to_string(),
-        ];
-        let opts = parse_checkout_options(&args);
-        assert_eq!(opts.target, "origin/main");
-        assert_eq!(opts.new_branch, Some("feature-x".to_string()));
-        assert!(!opts.force);
-    }
-
-    #[test]
-    fn parses_create_branch_defaulting_to_head() {
-        let args = vec!["-b".to_string(), "hotfix".to_string()];
-        let opts = parse_checkout_options(&args);
-        assert_eq!(opts.target, "HEAD");
-        assert_eq!(opts.new_branch, Some("hotfix".to_string()));
-        assert!(!opts.force);
-    }
-
-    #[test]
-    fn parses_force_flag_short_and_long() {
-        let args1 = vec!["-f".to_string(), "dev".to_string()];
-        let opts1 = parse_checkout_options(&args1);
-        assert_eq!(opts1.target, "dev");
-        assert!(opts1.force);
-
-        let args2 = vec!["--force".to_string(), "dev".to_string()];
-        let opts2 = parse_checkout_options(&args2);
-        assert_eq!(opts2.target, "dev");
-        assert!(opts2.force);
-    }
-
-    #[test]
-    fn plan_worktree_path_accepts_ordinary_relative_paths() {
-        let root = Path::new("/work/repo");
-        for rel in ["a.txt", "src/main.rs", "src/deep/mod.rs", ".gitmodules"] {
-            let resolved = plan_worktree_path(root, rel).expect("valid tree path");
-            assert_eq!(resolved, root.join(rel));
-        }
-    }
-
-    #[test]
-    fn plan_worktree_path_rejects_traversal_and_absolute_spellings() {
-        let root = Path::new(concat!("C:", "/work/repo"));
-        for rel in [
-            "../evil",
-            "../../etc/passwd",
-            "/abs",
-            concat!("C:", "/x"),
-            "a\\b",
-            "src/../../evil",
-            "src/./main.rs",
-            "src//main.rs",
-        ] {
-            let failure = plan_worktree_path(root, rel).expect_err("path must be rejected");
-            assert!(
-                failure.starts_with("[PATH_ESCAPE]"),
-                "rejection must carry the PATH_ESCAPE tag, got: {failure}"
-            );
-        }
-    }
-
-    #[test]
-    fn plan_worktree_path_rejects_windows_reinterpretation() {
-        let root = Path::new(concat!("C:", "/work/repo"));
-        for rel in [
-            "CON",
-            "src/aux",
-            "file:stream",
-            "src/trailing.",
-            "src/trailing ",
-        ] {
-            assert!(plan_worktree_path(root, rel).is_err(), "accepted '{rel}'");
-        }
-    }
-
-    #[test]
-    fn preflight_worktree_paths_reports_the_first_escape() {
-        let root = Path::new(concat!("C:", "/work/repo"));
-        assert!(preflight_worktree_paths(root, ["a.txt", "src/main.rs"]).is_ok());
-        let failure = preflight_worktree_paths(root, ["a.txt", "../../escape", "b.txt"])
-            .expect_err("an escape anywhere in the batch must reject the whole batch");
-        assert!(failure.starts_with("[PATH_ESCAPE]"), "got: {failure}");
-    }
-
-    #[test]
-    fn rejected_paths_never_touch_the_filesystem() {
-        let test_base = std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join("test_tmp");
-        let _ = std::fs::create_dir_all(&test_base);
-        let root = tempfile::Builder::new()
-            .tempdir_in(&test_base)
-            .expect("temporary worktree root");
-        let outside = root.path().parent().expect("parent of the temporary root");
-        let canary = outside.join("path-jail-canary.txt");
-        assert!(!canary.exists(), "canary file must not pre-exist");
-
-        for rel in [
-            "../path-jail-canary.txt",
-            "/tmp/path-jail-canary.txt",
-            concat!("C:", "/x"),
-            "a\\b",
-            "CON",
-            "file:stream",
-        ] {
-            assert!(
-                plan_worktree_path(root.path(), rel).is_err(),
-                "accepted '{rel}'"
-            );
-        }
-
-        let entries: Vec<_> = std::fs::read_dir(root.path())
-            .expect("read worktree root")
-            .collect();
-        assert!(
-            entries.is_empty(),
-            "rejected paths created files in the worktree"
-        );
-        assert!(!canary.exists(), "rejected path escaped the worktree");
-    }
+#[cold]
+fn reject_missing_checkout_pathspec(path: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("error: pathspec '{path}' did not match any file(s) known to git"),
+    );
 }

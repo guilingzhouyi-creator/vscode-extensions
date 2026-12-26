@@ -18,9 +18,9 @@ import * as workerThreads from 'worker_threads';
 import type { ScanConfig, Issue, FileMetric } from '../types';
 import type { WorkerAnalyzerDesc } from '../analyzer-registry';
 import type { Logger } from '../logger';
-import type { SymbolDefinition, SymbolReference } from '../intelligence/symbolIndex';
-import type { LiteralOccurrence } from '../intelligence/literalIndex';
-import type { LoopSite } from '../intelligence/semanticComplexity';
+import type { SymbolDefinition, SymbolReference } from '../intelligence/symbol-index';
+import type { LiteralOccurrence } from '../intelligence/literal-index';
+import type { LoopSite } from '../intelligence/semantic-complexity';
 import type { ModuleGraphFileSummary } from '../dependency-graph';
 import { decodeResults } from '../result-codec';
 

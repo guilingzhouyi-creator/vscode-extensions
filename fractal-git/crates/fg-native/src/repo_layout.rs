@@ -1,8 +1,8 @@
 //! Module: fg-native — Repository Directory Layout
 //! File Path: crates/fg-native/src/repo_layout.rs
 //! Architecture Role: Owns the physical shape of a repository directory: which directories exist,
-//!   which guard file keeps Git out of them, and whether the directory is the store itself or a link
-//!   to it.
+//!   how `.taxis/` stays isolated from Git sentinels, and whether the directory is the store itself
+//!   or a link to it.
 //! Dependencies & Triggers: Driven by `taxis init` (creates) and `taxis doctor` (inspects); read by
 //!   every command that has to locate the container.
 //! Responsibilities: Create the development layout, classify an existing layout from the
@@ -12,24 +12,20 @@
 //!     junction reports `exists() == true` while every child path reports `false`, so an existence
 //!     check cannot distinguish "store deleted" from "repository deleted" — and those need different
 //!     repairs.
-//!   - The guard file is written before the container. If the process dies between the two steps,
-//!     the directory is already protected from `git add -A`; the reverse order leaves a window in
-//!     which a host repository can absorb the native store into its own index.
+//!   - Native TAXC v2 repositories exclude `.git` sentinels inside `.taxis/`; all metadata resides in
+//!     `repo.txc` and native object directories without writing Git compatibility markers.
 //!   - A declared mode that disagrees with the physical layout is reported, never silently accepted.
 //!     Rewriting a release repository in place because it happened to look like a directory is how a
 //!     shared store gets clobbered.
-//!   - Hiding the directory is best effort on Windows and a no-op elsewhere. A failure to hide is
-//!     reported to the caller but does not fail initialization: the guard file is what protects the
-//!     contents, and refusing to create a repository because an attribute could not be set would
-//!     block the very case the guard file exists for.
+//!   - Hiding `.taxis/` is best effort on Windows and a no-op elsewhere. A failure to hide is
+//!     reported to the caller but does not fail initialization: directory protection is enforced
+//!     through strict isolation and atomic container writes rather than cosmetic file attributes.
 
 use std::path::{Path, PathBuf};
 
 use fg_core::models::{BranchEnforcementTier, EnforcementTier};
 
-use crate::constants::{
-    CONTAINER_FILE_NAME, GUARD_FILE_CONTENT, GUARD_FILE_NAME, JOURNAL_DIR_NAME, OBJECTS_DIR_NAME,
-};
+use crate::constants::{CONTAINER_FILE_NAME, JOURNAL_DIR_NAME, OBJECTS_DIR_NAME};
 use crate::document::RepoDocument;
 use crate::error::{NativeError, NativeResult};
 use crate::policy_vault::PolicyVaultStore;
@@ -131,11 +127,6 @@ impl RepoLayout {
         self.mode
     }
 
-    /// Returns the path of the workspace's `.taxis` entry, which is a directory or a link.
-    pub fn workspace_entry(&self) -> PathBuf {
-        self.workspace_root.join(WORKSPACE_DIR_NAME)
-    }
-
     /// Returns the path of the repository container.
     pub fn container_path(&self) -> PathBuf {
         container_path(&self.repo_dir)
@@ -191,34 +182,23 @@ impl RepoLayout {
 
         std::fs::create_dir_all(self.repo_dir.join(OBJECTS_DIR_NAME))?;
         std::fs::create_dir_all(self.repo_dir.join(JOURNAL_DIR_NAME))?;
-        // The guard file is written before the container: a crash between the two leaves a directory
-        // Git already refuses to descend into, which is the safe half of the pair.
-        write_guard_file(&self.repo_dir)?;
 
         document.publish_new(&container_path)?;
 
-        let head_content = match &document.head {
-            crate::HeadState::Symbolic { target } => format!("ref: {target}\n"),
-            crate::HeadState::Detached { oid } => format!("{}\n", oid.to_hex()),
-        };
-        // HEAD and refs/heads are part of the published repository, not decoration: a caller that
-        // receives Ok must be able to read them back. Both writes therefore propagate their error
-        // instead of leaving a container that exists but cannot resolve a branch.
-        std::fs::write(self.repo_dir.join("HEAD"), head_content)?;
-        std::fs::create_dir_all(self.repo_dir.join("refs/heads"))?;
-
-        PolicyVaultStore::write_initial_for_container(
-            &self.repo_dir,
-            document.meta.repo_id,
-            commit_floor,
-            branch_floor,
-            locked_by_authority,
-        )
-        .map_err(|policy_err| {
-            NativeError::Io(std::io::Error::other(format!(
-                "initialize hidden policy vault: {policy_err}"
-            )))
-        })?;
+        if document.meta.repo_mode.is_strict() {
+            PolicyVaultStore::write_initial_for_container(
+                &self.repo_dir,
+                document.meta.repo_id,
+                commit_floor,
+                branch_floor,
+                locked_by_authority,
+            )
+            .map_err(|policy_err| {
+                NativeError::Io(std::io::Error::other(format!(
+                    "initialize hidden policy vault: {policy_err}"
+                )))
+            })?;
+        }
 
         let hidden = attempt_hide(&self.repo_dir);
 
@@ -233,9 +213,8 @@ impl RepoLayout {
 /// Attempts to hide the repository directory, reporting the outcome where the platform has the
 /// attribute.
 ///
-/// The result is advisory. A host that refuses the attribute still gets a working repository; the
-/// guard file is what keeps Git out, and failing initialization over a cosmetic attribute would
-/// block the very case the guard file protects.
+/// The result is advisory. A host that refuses the attribute still gets a working repository;
+/// failing initialization over a cosmetic filesystem attribute would block legitimate setups.
 #[cfg(windows)]
 pub fn attempt_hide(repo_dir: &Path) -> Option<bool> {
     Some(hide_directory(repo_dir).is_ok())
@@ -301,30 +280,6 @@ fn is_windows_reparse_point(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-/// Writes the guard file that stops Git from descending into the repository directory.
-///
-/// # Errors
-///
-/// Propagates the write failure. The file is rewritten unconditionally so a damaged guard is
-/// repaired by the same call that creates it, which keeps `taxis doctor` idempotent.
-pub fn write_guard_file(repo_dir: &Path) -> NativeResult<()> {
-    std::fs::write(repo_dir.join(GUARD_FILE_NAME), GUARD_FILE_CONTENT)?;
-    Ok(())
-}
-
-/// Reads the guard file's contents, or `None` when it is absent.
-///
-/// # Errors
-///
-/// Propagates a read failure other than absence.
-pub fn read_guard_file(repo_dir: &Path) -> NativeResult<Option<String>> {
-    match std::fs::read_to_string(repo_dir.join(GUARD_FILE_NAME)) {
-        Ok(contents) => Ok(Some(contents)),
-        Err(read_err) if read_err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(read_err) => Err(NativeError::Io(read_err)),
-    }
-}
-
 /// Marks `target` (directory or file) hidden on Windows.
 ///
 /// # Errors
@@ -377,8 +332,7 @@ pub fn hide_path(target: &Path) -> NativeResult<()> {
 ///
 /// # Errors
 ///
-/// Returns [`NativeError::Io`] when the attribute cannot be set. Callers treat this as advisory:
-/// the guard file is the protection that matters.
+/// Returns [`NativeError::Io`] when the attribute cannot be set. Callers treat this as advisory.
 #[cfg(windows)]
 pub fn hide_directory(directory: &Path) -> NativeResult<()> {
     hide_path(directory)
@@ -433,10 +387,10 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{
-        classify_workspace_entry, is_directory_hidden, read_guard_file, write_guard_file,
-        PhysicalLayout, RepoLayout, WORKSPACE_DIR_NAME,
+        classify_workspace_entry, is_directory_hidden, PhysicalLayout, RepoLayout,
+        WORKSPACE_DIR_NAME,
     };
-    use crate::constants::{GUARD_FILE_CONTENT, JOURNAL_DIR_NAME, OBJECTS_DIR_NAME};
+    use crate::constants::{JOURNAL_DIR_NAME, OBJECTS_DIR_NAME};
     use crate::document::RepoDocument;
     use crate::error::NativeError;
     use crate::sections::meta::LayoutMode;
@@ -515,31 +469,14 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_file_is_written_before_the_container_is_readable() {
-        let workspace = scratch_workspace("guard");
+    fn initialized_taxis_dir_contains_no_git_sentinel() {
+        let workspace = scratch_workspace("no-git-sentinel");
         let layout = RepoLayout::dev(&workspace);
         layout.initialize().expect("initialize");
 
-        let guard = read_guard_file(layout.repo_dir())
-            .expect("read guard")
-            .expect("guard present");
-        assert_eq!(guard, GUARD_FILE_CONTENT);
-
-        let _ = std::fs::remove_dir_all(&workspace);
-    }
-
-    #[test]
-    fn rewriting_the_guard_file_is_idempotent() {
-        let workspace = scratch_workspace("guard-idempotent");
-        let layout = RepoLayout::dev(&workspace);
-        layout.initialize().expect("initialize");
-
-        write_guard_file(layout.repo_dir()).expect("rewrite");
-        assert_eq!(
-            read_guard_file(layout.repo_dir())
-                .expect("read guard")
-                .as_deref(),
-            Some(GUARD_FILE_CONTENT)
+        assert!(
+            !layout.repo_dir().join(".git").exists(),
+            "native .taxis directory must contain zero .git sentinel file"
         );
 
         let _ = std::fs::remove_dir_all(&workspace);

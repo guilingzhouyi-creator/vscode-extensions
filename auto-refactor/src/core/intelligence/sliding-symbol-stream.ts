@@ -23,7 +23,7 @@
  *   file was evicted".
  */
 
-import type { SymbolDefinition, SymbolIndex, SymbolReference } from './symbolIndex';
+import type { SymbolDefinition, SymbolIndex, SymbolReference } from './symbol-index';
 
 /** Default active-file budget of one sliding stream. */
 export const DEFAULT_MAX_ACTIVE_FILES = 512;

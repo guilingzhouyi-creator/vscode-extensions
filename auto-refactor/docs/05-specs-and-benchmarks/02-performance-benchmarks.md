@@ -1,13 +1,13 @@
 # 02. 全维性能基准与原生算子加速台账
 
 > **所属层级**：L5 规范、三平面质量度量与性能基准 (`docs/05-specs-and-benchmarks/`)  
-> **对应代码真源**：[`native-bridge.ts`](../../src/core/native/native-bridge.ts)、[`validate-native-benchmark.js`](../../scripts/validate-native-benchmark.js)、[`bench-hot-paths.js`](../../scripts/bench-hot-paths.js)、[`bench-fastpath.js`](../../scripts/bench-fastpath.js)、[`crates/`](../../crates/)
+> **对应代码真源**：[`native-bridge.ts`](../../src/core/native/native-bridge.ts)、[`native-kernel-contract.test.ts`](../../tests/unit/core/native-kernel-contract.test.ts)、[`bench-hot-paths.ts`](../../scripts/bench-hot-paths.ts)、[`bench-fastpath.ts`](../../scripts/bench-fastpath.ts)、[`crates/`](../../crates/)
 
 ---
 
 ## 1. 架构总览与全量门禁基准
 
-`auto-refactor` 在承载 **32 个多语言分析器**、**377 条注册规则体系** 及全语言语义 IR 的同时，依托 Rust N-API 原生算子与双轨流水线达成全仓亚秒级分析响应。引擎配套 <!-- METRICS:BEGIN test-suite-count -->**197 套**<!-- METRICS:END test-suite-count -->自动化测试套件（含 186 套独立并行验证套件、10 套串行/守护进程套件与 vitest 单元套件），在全量自测中实现 100% 自动化通过。
+`auto-refactor` 在承载 **32 个多语言分析器**、**377 条注册规则体系** 及全语言语义 IR 的同时，依托 Rust N-API 原生算子与双轨流水线达成全仓亚秒级分析响应。引擎配套 <!-- METRICS:BEGIN test-suite-count -->**12 套**<!-- METRICS:END test-suite-count -->自动化测试套件（含 4 个独立编译套件、7 套串行/守护进程套件与 vitest 单元套件），在全量自测中实现 100% 自动化通过。
 
 ```mermaid
 flowchart TD
@@ -25,7 +25,7 @@ flowchart TD
 
 ## 2. 六大核心原生 Rust 算子与算法性能台账
 
-通过 [`scripts/validate-native-benchmark.js`](../../scripts/validate-native-benchmark.js) 与 [`scripts/bench-hot-paths.js`](../../scripts/bench-hot-paths.js) 实测，六大原生算子与核心算法指标如下：
+通过 [`tests/unit/core/native-kernel-contract.test.ts`](../../tests/unit/core/native-kernel-contract.test.ts) 与 [`scripts/bench-hot-paths.ts`](../../scripts/bench-hot-paths.ts) 实测，六大原生算子与核心算法指标如下：
 
 | 算子域 / 核心算子 | 对应 Rust Crate / API | 核心测试工况与算法特征 | 实测性能指标 | 对照纯 JS 加速比 |
 | :--- | :--- | :--- | :--- | :---: |
@@ -50,13 +50,13 @@ flowchart TD
 
 为了防止引擎演化过程中引入性能回退，仓库设置了三层自动化刚性护栏：
 
-1. **热路径消融实验与基线看守 ([`bench-hot-paths.js`](../../scripts/bench-hot-paths.js))**：
+1. **热路径消融实验与基线看守 ([`bench-hot-paths.ts`](../../scripts/bench-hot-paths.ts))**：
    - 运行 `npm run hotpath-ablate` 执行单算子消融实验，精确量化掩码、`ops-mask`、Sparse MoE 每一项特性的孤立增益；
    - 任何提交导致热路径吞吐下降超过 $5\%$ 容差带时直接在 CI 报错。
-2. **字节级双轨等价性硬门禁 ([`validate-native-parity.js`](../../scripts/validate-native-parity.js))**：
+2. **字节级双轨等价性硬门禁 ([`native-bridge-dual-track.test.ts`](../../tests/unit/core/native-bridge-dual-track.test.ts))**：
    - 强制校验 Rust 原生算子与纯 TypeScript 回退实现（[`PureJsNativeShim`](../../src/core/native/native-bridge.ts)）产出结果；
    - 差异化诊断、行号、列号、严重度及 AST 边界必须达到 **100% 逐字节一致**。
-3. **内存边界与 P99 延迟刚性约束 ([`validate-latency-metrics.js`](../../scripts/validate-latency-metrics.js))**：
+3. **内存边界与 P99 延迟刚性约束 ([`latency-metrics.test.ts`](../../tests/unit/governance/latency-metrics.test.ts))**：
    - 校验 [`CircularDiffBuffer`](../../src/core/praxis/defaults.ts) R4 二进制淘汰边界，确保 500 轮连续高压扫描下 **0 内存泄漏** 与 **零 GC 抖动**。
 
 ---

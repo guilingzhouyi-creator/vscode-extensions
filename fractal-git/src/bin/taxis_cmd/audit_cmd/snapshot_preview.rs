@@ -7,6 +7,7 @@
 //! Exit Semantics & Design Rationale: Zero writes to `.audit-logs/` or Git references.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fg_core::crypto::sm3_hash;
@@ -119,15 +120,47 @@ pub(super) fn handle_snapshot_dir_audit(ctx: &CliContext, snapshot_dir: &Path) {
     }
 }
 
-fn resolve_snapshot_secret(git_dir: &Path) -> AuthoritySecret {
-    if let Ok(secret) = resolve_authority_secret(git_dir) {
+static EPHEMERAL_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn derive_ephemeral_fallback_secret() -> [u8; 32] {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |dur| dur.as_nanos());
+    let pid = u64::from(std::process::id());
+    let seq = EPHEMERAL_FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stack_anchor = seq ^ pid;
+    let stack_addr = (&stack_anchor as *const u64) as usize as u64;
+
+    let mut entropy = [0u8; 40];
+    entropy[0..16].copy_from_slice(&nanos.to_le_bytes());
+    entropy[16..24].copy_from_slice(&pid.to_le_bytes());
+    entropy[24..32].copy_from_slice(&seq.to_le_bytes());
+    entropy[32..40].copy_from_slice(&stack_addr.to_le_bytes());
+    sm3_hash(&entropy)
+}
+
+fn resolve_snapshot_secret_with_sources(
+    authority: fg_core::error::FractalResult<AuthoritySecret>,
+    ephemeral: fg_core::error::FractalResult<AuthoritySecret>,
+) -> AuthoritySecret {
+    if let Ok(secret) = authority {
         return secret;
     }
-    if let Ok(secret) = resolve_or_ephemeral_secret(git_dir) {
+    if let Ok(secret) = ephemeral {
         return secret;
     }
-    let key = sm3_hash(b"taxis-snapshot-preview-ephemeral");
+    eprintln!(
+        "[taxis snapshot-preview] notice: using per-invocation ephemeral preview key (CSPRNG unavailable)"
+    );
+    let key = derive_ephemeral_fallback_secret();
     AuthoritySecret::from_bytes(&key).unwrap_or_else(|err| reject(CliTag::ERROR, err.to_string()))
+}
+
+pub(super) fn resolve_snapshot_secret(git_dir: &Path) -> AuthoritySecret {
+    resolve_snapshot_secret_with_sources(
+        resolve_authority_secret(git_dir),
+        resolve_or_ephemeral_secret(git_dir),
+    )
 }
 
 fn current_epoch_ms() -> u64 {
@@ -135,4 +168,57 @@ fn current_epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|dur| u64::try_from(dur.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        derive_ephemeral_fallback_secret, resolve_or_ephemeral_secret,
+        resolve_snapshot_secret_with_sources,
+    };
+    use fg_core::crypto::sm3_hash;
+    use fg_core::error::FractalError;
+
+    #[test]
+    fn ephemeral_fallback_secret_varies_across_calls_and_is_not_static() {
+        let legacy_static = sm3_hash(b"taxis-snapshot-preview-ephemeral");
+        let first = derive_ephemeral_fallback_secret();
+        let second = derive_ephemeral_fallback_secret();
+        assert_ne!(first, second);
+        assert_ne!(first, legacy_static);
+        assert_ne!(second, legacy_static);
+    }
+
+    #[test]
+    fn resolve_snapshot_secret_falls_back_cleanly_even_when_env_secret_is_absent() {
+        use fg_core::models::AuthoritySecret;
+
+        let scratch =
+            std::env::temp_dir().join(format!("taxis-snapshot-secret-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).expect("create scratch dir");
+        let missing_auth = || Err(FractalError::AuthProofInvalid("absent".to_owned()));
+        let secret_a = resolve_snapshot_secret_with_sources(
+            missing_auth(),
+            resolve_or_ephemeral_secret(&scratch),
+        );
+        let secret_b = resolve_snapshot_secret_with_sources(
+            missing_auth(),
+            Err(FractalError::AuthProofInvalid(
+                "csprng unavailable".to_owned(),
+            )),
+        );
+        let secret_c = resolve_snapshot_secret_with_sources(
+            missing_auth(),
+            Err(FractalError::AuthProofInvalid(
+                "csprng unavailable".to_owned(),
+            )),
+        );
+        let legacy = AuthoritySecret::from_bytes(&sm3_hash(b"taxis-snapshot-preview-ephemeral"))
+            .expect("legacy digest secret");
+        assert_ne!(secret_b, secret_c);
+        assert_ne!(secret_a, legacy);
+        assert_ne!(secret_b, legacy);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
 }

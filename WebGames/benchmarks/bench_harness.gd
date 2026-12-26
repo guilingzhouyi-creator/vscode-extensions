@@ -16,12 +16,12 @@ const WARMUP_CAP: int = 2000
 ## 返回 { name, iterations, elapsed_us, ops_per_sec }。
 static func measure(label: String, iterations: int, workload: Callable) -> Dictionary:
 	var warmup_iters: int = mini(iterations, WARMUP_CAP)
-	for i in range(warmup_iters):
+	for warmup_index in range(warmup_iters):
 		workload.call()
-	var t0: int = Time.get_ticks_usec()
-	for i in range(iterations):
+	var start_usec: int = Time.get_ticks_usec()
+	for iteration_index in range(iterations):
 		workload.call()
-	var elapsed_us: int = Time.get_ticks_usec() - t0
+	var elapsed_us: int = Time.get_ticks_usec() - start_usec
 	var ops_per_sec := float(iterations) / (float(elapsed_us) / 1_000_000.0)
 	return {
 		"name": label,

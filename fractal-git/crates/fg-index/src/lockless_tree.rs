@@ -13,6 +13,7 @@
 //!   - There is exactly one public type name, [`InMemoryIndexTree`]. A second alias for the same
 //!     type splits call sites and hides which name is authoritative.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use fg_core::error::{FractalError, FractalResult};
@@ -20,33 +21,37 @@ use fg_core::models::{FileMode, IndexStage, Oid};
 use fg_object::{GitTree, GitTreeEntry};
 
 use crate::conflict_stage::ConflictStageSlot;
+use crate::dense_index::{ConflictSparseSet, DenseIndexColumns, DenseIndexIter, IndexEntryRef};
 use crate::entry::StagingEntry;
 
-/// Normalizes a worktree path to `/`-separated form with no leading or trailing separator.
+/// Normalizes a worktree path to `/`-separated form with no leading or trailing separator,
+/// borrowing without heap allocation when the input is already normalized.
 ///
 /// # Errors
 ///
 /// Returns [`FractalError::IndexConflict`] naming `field` when the normalized path is empty.
-fn normalize_path(path: &str, field: &'static str) -> FractalResult<String> {
-    let normalized = path.trim_matches('/').replace('\\', "/");
-    if normalized.is_empty() {
+fn normalize_path<'a>(path: &'a str, field: &'static str) -> FractalResult<Cow<'a, str>> {
+    let trimmed = path.trim_matches('/');
+    if trimmed.is_empty() {
         return Err(FractalError::IndexConflict(format!(
             "Cannot stage empty {field} path"
         )));
     }
-    Ok(normalized)
+    if trimmed.contains('\\') {
+        Ok(Cow::Owned(trimmed.replace('\\', "/")))
+    } else {
+        Ok(Cow::Borrowed(trimmed))
+    }
 }
 
-/// Derives the display path of a sparse directory from its normalized index key.
-///
-/// The index key never carries a trailing separator, because a key is an address and `vendor/`
-/// and `vendor` must resolve to the same slot. The display path does carry it, because the
-/// trailing `/` is what marks the subtree as collapsed. Keeping the two forms in one place stops
-/// them from drifting apart at the three call sites that stage, remove, and resolve entries.
-fn sparse_display_path(index_key: &str) -> String {
-    let mut display_path = index_key.to_owned();
-    display_path.push('/');
-    display_path
+/// Normalizes a lookup path without allocating when it already uses `/` with no edge slashes.
+fn normalize_lookup(path: &str) -> Cow<'_, str> {
+    let trimmed = path.trim_matches('/');
+    if trimmed.contains('\\') {
+        Cow::Owned(trimmed.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(trimmed)
+    }
 }
 
 /// One directory frame in the prefix-stack tree builder.
@@ -64,19 +69,27 @@ impl DirectoryFrame {
     }
 }
 
-/// In-memory staging index keyed by path.
+/// In-memory staging index backed by dense SoA columns, German String views, and a sparse conflict set.
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryIndexTree {
-    entries: BTreeMap<String, StagingEntry>,
-    conflicts: BTreeMap<String, ConflictStageSlot>,
+    entries: DenseIndexColumns,
+    conflicts: ConflictSparseSet,
 }
 
 impl InMemoryIndexTree {
     /// Constructs an empty index.
     pub fn new() -> Self {
         Self {
-            entries: BTreeMap::new(),
-            conflicts: BTreeMap::new(),
+            entries: DenseIndexColumns::new(),
+            conflicts: ConflictSparseSet::new(),
+        }
+    }
+
+    /// Constructs an empty index pre-sized for `entry_capacity` entries and `arena_bytes` path storage.
+    pub fn with_capacity(entry_capacity: usize, arena_bytes: usize) -> Self {
+        Self {
+            entries: DenseIndexColumns::with_capacity(entry_capacity, arena_bytes),
+            conflicts: ConflictSparseSet::new(),
         }
     }
 
@@ -98,17 +111,33 @@ impl InMemoryIndexTree {
     /// Returns [`FractalError::IndexConflict`] when the path normalizes to nothing.
     pub fn stage_oid(&mut self, path: &str, mode: FileMode, oid: Oid) -> FractalResult<()> {
         let clean_path = normalize_path(path, "file")?;
-        self.conflicts.remove(&clean_path);
+        self.conflicts.remove(clean_path.as_ref());
         self.entries
-            .insert(clean_path.clone(), StagingEntry::new(clean_path, mode, oid));
-        Ok(())
+            .upsert_key(clean_path.as_ref(), mode, oid, false)
+    }
+
+    /// Stages a file from an owned path string into the resolved stage without re-allocating
+    /// during normalization when `path` is already canonical.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::IndexConflict`] when the path normalizes to nothing.
+    pub fn stage_owned_oid(&mut self, path: String, mode: FileMode, oid: Oid) -> FractalResult<()> {
+        if !path.is_empty()
+            && !path.starts_with('/')
+            && !path.ends_with('/')
+            && !path.contains('\\')
+        {
+            self.conflicts.remove(path.as_str());
+            return self.entries.upsert_key(path.as_str(), mode, oid, false);
+        }
+        self.stage_oid(&path, mode, oid)
     }
 
     /// Stages a collapsed sparse-checkout subtree pointing at a pre-computed tree object.
     ///
-    /// The entry's display path keeps a trailing `/`, which is what marks the entry as collapsed.
-    /// Stripping that slash would make the entry indistinguishable from an ordinary directory and
-    /// force the tree builder to expand it. The map key drops it, so the sparse entry and any
+    /// The entry's sparse marker is preserved so the tree builder emits a directory entry instead of
+    /// expanding the subtree. The lookup key drops any trailing `/`, so the sparse entry and any
     /// later `stage_oid("vendor", ...)` address the same slot instead of coexisting.
     ///
     /// # Errors
@@ -116,12 +145,9 @@ impl InMemoryIndexTree {
     /// Returns [`FractalError::IndexConflict`] when the path normalizes to nothing.
     pub fn stage_sparse_directory(&mut self, dir_path: &str, tree_oid: Oid) -> FractalResult<()> {
         let clean_path = normalize_path(dir_path, "sparse directory")?;
-        self.conflicts.remove(&clean_path);
-        self.entries.insert(
-            clean_path.clone(),
-            StagingEntry::new_sparse_directory(sparse_display_path(&clean_path), tree_oid),
-        );
-        Ok(())
+        self.conflicts.remove(clean_path.as_ref());
+        self.entries
+            .upsert_key(clean_path.as_ref(), FileMode::Directory, tree_oid, true)
     }
 
     /// Records a multi-stage conflict entry.
@@ -138,16 +164,11 @@ impl InMemoryIndexTree {
     ) -> FractalResult<()> {
         let clean_path = normalize_path(path, "conflict")?;
         if stage.is_resolved() {
-            return self.stage_oid(&clean_path, mode, oid);
+            return self.stage_oid(clean_path.as_ref(), mode, oid);
         }
 
-        let entry = StagingEntry::with_stage(clean_path.clone(), mode, oid, stage);
-        let slot = self
-            .conflicts
-            .entry(clean_path.clone())
-            .or_insert_with(|| ConflictStageSlot::new(clean_path));
-        slot.record_stage(&entry);
-        Ok(())
+        let entry = StagingEntry::with_stage(clean_path.as_ref(), mode, oid, stage);
+        self.conflicts.record_stage(clean_path.as_ref(), &entry)
     }
 
     /// Reports whether any conflict stage remains unresolved.
@@ -157,9 +178,9 @@ impl InMemoryIndexTree {
 
     /// Removes a staged path and any conflict slot for it, reporting whether either existed.
     pub fn remove_file(&mut self, path: &str) -> bool {
-        let clean_path = path.trim_matches('/').replace('\\', "/");
-        let removed_entry = self.entries.remove(&clean_path).is_some();
-        let removed_conflict = self.conflicts.remove(&clean_path).is_some();
+        let clean_path = normalize_lookup(path);
+        let removed_entry = self.entries.remove_key(clean_path.as_ref());
+        let removed_conflict = self.conflicts.remove(clean_path.as_ref());
         removed_entry || removed_conflict
     }
 
@@ -174,19 +195,31 @@ impl InMemoryIndexTree {
         self.entries.len()
     }
 
-    /// Returns all resolved staged entries.
-    ///
-    /// The map key is the path with any trailing separator stripped, so `stage_oid`, `remove_file`
-    /// and `resolve_conflict` all address the same slot for a sparse directory and for the
-    /// directory it collapses. The authoritative spelling of a path is [`StagingEntry::path`],
-    /// which is the only field the tree builder reads.
-    pub const fn entries(&self) -> &BTreeMap<String, StagingEntry> {
-        &self.entries
+    /// Returns a zero-allocation sorted iterator over all resolved staged entries.
+    pub fn iter_entries(&self) -> DenseIndexIter<'_> {
+        self.entries.iter()
     }
 
-    /// Returns all active conflict slots.
-    pub const fn conflicts(&self) -> &BTreeMap<String, ConflictStageSlot> {
-        &self.conflicts
+    /// Looks up one resolved staged entry by path with zero heap allocations.
+    pub fn get_entry(&self, path: &str) -> Option<IndexEntryRef<'_>> {
+        let clean_path = normalize_lookup(path);
+        self.entries.get_key(clean_path.as_ref())
+    }
+
+    /// Reports whether `path` currently exists in the resolved index.
+    pub fn contains_path(&self, path: &str) -> bool {
+        self.get_entry(path).is_some()
+    }
+
+    /// Returns an iterator over all active conflict slots in ascending key order.
+    pub fn iter_conflicts(&self) -> std::slice::Iter<'_, ConflictStageSlot> {
+        self.conflicts.iter()
+    }
+
+    /// Looks up an active conflict slot by path.
+    pub fn get_conflict(&self, path: &str) -> Option<&ConflictStageSlot> {
+        let clean_path = normalize_lookup(path);
+        self.conflicts.get(clean_path.as_ref())
     }
 
     /// Returns the number of unresolved conflicts.
@@ -196,9 +229,20 @@ impl InMemoryIndexTree {
 
     /// Resolves a conflict slot in favor of a specific entry.
     pub fn resolve_conflict(&mut self, path: &str, resolved_entry: StagingEntry) {
-        let clean_path = path.trim_matches('/').replace('\\', "/");
-        self.conflicts.remove(&clean_path);
-        self.entries.insert(clean_path, resolved_entry);
+        let clean_path = normalize_lookup(path);
+        self.conflicts.remove(clean_path.as_ref());
+        let is_sparse = resolved_entry.is_sparse_directory();
+        let _ = self.entries.upsert_key(
+            clean_path.as_ref(),
+            resolved_entry.mode,
+            resolved_entry.oid,
+            is_sparse,
+        );
+    }
+
+    /// Compacts internal delta buffers and dead path arena spans.
+    pub fn compact(&mut self) {
+        self.entries.compact();
     }
 
     /// Returns a scoped copy holding only entries under one of the given prefixes.
@@ -215,12 +259,17 @@ impl InMemoryIndexTree {
         }
 
         let mut filtered = Self::new();
-        for (path, entry) in &self.entries {
+        for entry in self.entries.iter() {
             let in_scope = scope_prefixes
                 .iter()
-                .any(|prefix| fg_core::path_matches_scope(path, prefix.as_ref()));
+                .any(|prefix| fg_core::path_matches_scope(entry.path_key, prefix.as_ref()));
             if in_scope {
-                filtered.entries.insert(path.clone(), entry.clone());
+                let _ = filtered.entries.upsert_key(
+                    entry.path_key,
+                    entry.mode,
+                    entry.oid,
+                    entry.is_sparse_dir,
+                );
             }
         }
         filtered
@@ -231,14 +280,18 @@ impl InMemoryIndexTree {
     /// Parent entries outside this index's paths are preserved, so a scoped index can be applied
     /// without materializing the whole repository.
     pub fn graft_onto_parent(&self, parent_entries: &BTreeMap<String, (FileMode, Oid)>) -> Self {
-        let mut combined = Self::new();
+        let total = parent_entries.len().saturating_add(self.entries.len());
+        let mut combined = Self::with_capacity(total, total.saturating_mul(32));
         for (path, (mode, oid)) in parent_entries {
-            combined
-                .entries
-                .insert(path.clone(), StagingEntry::new(path.clone(), *mode, *oid));
+            let _ = combined.entries.upsert_key(path, *mode, *oid, false);
         }
-        for (path, entry) in &self.entries {
-            combined.entries.insert(path.clone(), entry.clone());
+        for entry in self.entries.iter() {
+            let _ = combined.entries.upsert_key(
+                entry.path_key,
+                entry.mode,
+                entry.oid,
+                entry.is_sparse_dir,
+            );
         }
         combined
     }
@@ -305,13 +358,13 @@ impl InMemoryIndexTree {
     /// Appends one staged entry into the frame that currently represents its parent directory.
     fn append_entry_to_tree<F>(
         dir_stack: &mut Vec<DirectoryFrame>,
-        path: &str,
-        entry: &StagingEntry,
+        entry: IndexEntryRef<'_>,
         persist_tree: &mut F,
     ) -> FractalResult<()>
     where
         F: FnMut(&GitTree) -> FractalResult<()>,
     {
+        let path = entry.path_key;
         let (dir_path_opt, entry_name) = match path.rfind('/') {
             Some(slash_idx) => (Some(&path[..slash_idx]), &path[slash_idx + 1..]),
             None => (None, path),
@@ -362,8 +415,8 @@ impl InMemoryIndexTree {
 
         let mut dir_stack: Vec<DirectoryFrame> = vec![DirectoryFrame::new("")];
 
-        for (path, entry) in &self.entries {
-            Self::append_entry_to_tree(&mut dir_stack, path, entry, &mut persist_tree)?;
+        for entry in self.entries.iter() {
+            Self::append_entry_to_tree(&mut dir_stack, entry, &mut persist_tree)?;
         }
 
         Self::pop_and_persist_down_to(&mut dir_stack, 1, &mut persist_tree)?;
@@ -405,13 +458,13 @@ impl InMemoryIndexTree {
     /// Appends one staged entry into the frame stack using single-pass payload persistence.
     fn append_entry_to_payload_tree<F>(
         dir_stack: &mut Vec<DirectoryFrame>,
-        path: &str,
-        entry: &StagingEntry,
+        entry: IndexEntryRef<'_>,
         persist_payload: &mut F,
     ) -> FractalResult<()>
     where
         F: FnMut(&[u8]) -> FractalResult<Oid>,
     {
+        let path = entry.path_key;
         let (dir_path_opt, entry_name) = match path.rfind('/') {
             Some(slash_idx) => (Some(&path[..slash_idx]), &path[slash_idx + 1..]),
             None => (None, path),
@@ -464,13 +517,8 @@ impl InMemoryIndexTree {
         }
 
         let mut dir_stack: Vec<DirectoryFrame> = vec![DirectoryFrame::new("")];
-        for (path, entry) in &self.entries {
-            Self::append_entry_to_payload_tree(
-                &mut dir_stack,
-                path,
-                entry,
-                &mut persist_tree_payload,
-            )?;
+        for entry in self.entries.iter() {
+            Self::append_entry_to_payload_tree(&mut dir_stack, entry, &mut persist_tree_payload)?;
         }
 
         Self::pop_and_persist_payloads_down_to(&mut dir_stack, 1, &mut persist_tree_payload)?;
@@ -513,7 +561,7 @@ mod tests {
         index
             .stage_oid("/src\\main.rs/", FileMode::RegularFile, oid_from(1))
             .expect("stage");
-        assert!(index.entries().contains_key("src/main.rs"));
+        assert!(index.contains_path("src/main.rs"));
     }
 
     #[test]
@@ -534,7 +582,10 @@ mod tests {
             .stage_sparse_directory("vendor", oid_from(2))
             .expect("stage sparse");
 
-        let stored = index.entries().get("vendor").expect("stored");
+        let stored = index
+            .get_entry("vendor")
+            .expect("stored")
+            .to_staging_entry();
         assert_eq!(stored.path, "vendor/");
         assert!(stored.is_sparse_directory());
     }
@@ -610,7 +661,7 @@ mod tests {
 
         assert!(!index.has_conflicts());
         assert_eq!(
-            index.entries().get("a.txt").map(|entry| entry.oid),
+            index.get_entry("a.txt").map(|entry| entry.oid),
             Some(oid_from(9))
         );
     }
@@ -630,8 +681,8 @@ mod tests {
 
         let scoped = index.filter_by_scope(&["src".to_owned()]);
         assert_eq!(scoped.entry_count(), 1);
-        assert!(scoped.entries().contains_key("src/a.rs"));
-        assert!(!scoped.entries().contains_key("src-extra/evil.rs"));
+        assert!(scoped.contains_path("src/a.rs"));
+        assert!(!scoped.contains_path("src-extra/evil.rs"));
 
         let all = index.filter_by_scope(&["*".to_owned()]);
         assert_eq!(all.entry_count(), 3);
@@ -676,10 +727,10 @@ mod tests {
         let combined = index.graft_onto_parent(&parent);
         assert_eq!(combined.entry_count(), 2);
         assert_eq!(
-            combined.entries().get("src/a.rs").map(|entry| entry.oid),
+            combined.get_entry("src/a.rs").map(|entry| entry.oid),
             Some(oid_from(9))
         );
-        assert!(combined.entries().contains_key("docs/b.md"));
+        assert!(combined.contains_path("docs/b.md"));
     }
 
     #[test]
@@ -687,5 +738,21 @@ mod tests {
         let index = InMemoryIndexTree::new();
         let oid = index.write_tree_with_persister(|_| Ok(())).expect("build");
         assert_eq!(oid.to_hex(), "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    }
+
+    #[test]
+    fn stage_owned_and_inplace_update_and_remove() {
+        let mut index = InMemoryIndexTree::new();
+        index
+            .stage_owned_oid("src/main.rs".to_owned(), FileMode::RegularFile, oid_from(1))
+            .expect("stage owned");
+        index
+            .stage_oid("src/main.rs", FileMode::ExecutableFile, oid_from(2))
+            .expect("update inplace");
+        let entry = index.get_entry("src/main.rs").expect("present");
+        assert_eq!(entry.oid, oid_from(2));
+        assert_eq!(entry.mode, FileMode::ExecutableFile);
+        assert!(index.remove_file("src/main.rs"));
+        assert!(!index.remove_file("src/main.rs"));
     }
 }

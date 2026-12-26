@@ -5,10 +5,12 @@ edition = "2021"
 description = "Canonical Git loose object codecs (Blob, Tree, Commit) for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [dependencies]
 fg-core = { path = "../fg-core" }
-sha1 = "0.10"
-flate2 = { version = "1.0", default-features = false, features = ["zlib-rs"] }
-serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[lints]
+workspace = true

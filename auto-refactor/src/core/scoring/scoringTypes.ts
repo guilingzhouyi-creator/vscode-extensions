@@ -105,7 +105,7 @@ const SCALE_MODE_ABSOLUTE = 'absolute';
  * of its analyzers is enabled in the scan configuration, so the model never scores an axis that
  * was not actually measured (see `QualityScoreBreakdown.notEvaluated` / `coverage`).
  *
- * These lists mirror the deduction table in `scoring/dimensionDeductions.ts`, which is the single
+ * These lists mirror the deduction table in `scoring/dimension-deductions.ts`, which is the single
  * source of truth: every analyzer that can deduct a dimension must appear here, and
  * `validate-scoring-coverage` fails the build when the two drift apart. `techDebtRisk` is the one
  * documented exception — the severity fallback in that module lets *every* analyzer feed it, so
@@ -309,6 +309,12 @@ export interface QualityScoreBreakdown {
         standardDeviation: number;
         penaltyFactor: number;
     };
+    /** Minimum `codeSecurity` across evaluated files in project scope (anti-dilution witness). */
+    worstFileSecurityScore?: number;
+    /** Composite score adjusted by the Popoviciu spatial dispersion factor. */
+    dispersionAdjustedComposite?: number;
+    /** Conjugate Beta delta-method Bayesian 95% credible intervals across 10D and composite. */
+    uncertainty?: import('./quality-uncertainty').QualityUncertaintyBreakdown;
     /**
      * Optional quantitative financial capital debt and volatility-adjusted risk metrics.
      */

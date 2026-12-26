@@ -2,8 +2,10 @@
 # 模块归属: 基础设施层 (Infrastructure · Configuration Core)
 # 文件路径: res://backend/infrastructure/binary_config_writer.gd
 # 架构定位: Infrastructure Encoder / .kdat High-Purity Binary Stream Writer
-# 依赖与触发: 上游: WorldModArchiveOpsHelper, 测试与构建管线 | 下游: KDataHeaderDTO, BinaryConfigReader, ClientSecretVault, StreamPeerBuffer
-# 职责说明: 将 Variant/Dictionary 数据编译为 .kdat 二进制流（32 字节定长头 + 字符串驻留池 + 递归 TLV + DEFLATE + CRC32），与 Python kdat_payload_codec 保持字节级双向互通。
+# 依赖与触发: 上游: WorldModArchiveOpsHelper, 测试与构建管线 | 下游: KDataHeaderDTO, BinaryConfigReader,
+# ClientSecretVault, StreamPeerBuffer
+# 职责说明: 将 Variant/Dictionary 数据编译为 .kdat 二进制流（32 字节定长头 + 字符串驻留池 + 递归 TLV + DEFLATE + CRC32），与
+# Python kdat_payload_codec 保持字节级双向互通。
 # 退出语义与设计依据: 生产级二进制容器规约与双端契约一致性 (Inv-KDAT-MAGIC-PARITY-1)
 # ==============================================================================
 
@@ -71,7 +73,7 @@ static func encode_kdat_buffer(
 			compress_type = KDataHeaderDTO.COMPRESS_DEFLATE
 			flags |= KDataHeaderDTO.FLAG_COMPRESSED
 	if encrypt:
-		final_payload = ClientSecretVault.mask_stream(final_payload)
+		final_payload = ClientSecretVault.xor_stream(final_payload)
 		flags |= FLAG_ENCRYPTED
 
 	var header := KDataHeaderDTO.new()
@@ -115,6 +117,7 @@ static func encode_monolithic_bundle(tables_by_name: Dictionary, compress: bool 
 		false
 	)
 
+## 统计高频字符串并生成有序字符串驻留池
 static func _build_string_pool(root_value: Variant) -> Array[String]:
 	var freq_map: Dictionary = {}
 	_collect_string_frequencies(root_value, freq_map)
@@ -128,6 +131,7 @@ static func _build_string_pool(root_value: Variant) -> Array[String]:
 		candidates.resize(MAX_STRING_POOL_SIZE)
 	return candidates
 
+## 递归扫描数据结构累计字符串出现频次（字典键强制入池）
 static func _collect_string_frequencies(current_value: Variant, freq_map: Dictionary) -> void:
 	if current_value is String or current_value is StringName:
 		var text := String(current_value)
@@ -144,6 +148,7 @@ static func _collect_string_frequencies(current_value: Variant, freq_map: Dictio
 			freq_map[key_text] = maxi(int(freq_map.get(key_text, 0)) + 1, 2)
 			_collect_string_frequencies(table_value[key_variant], freq_map)
 
+## 写入字符串 TLV 项：命中驻留池则写 u16 引用索引，否则内联 UTF-8 字节
 static func _encode_string_token(stream: StreamPeerBuffer, text: String, pool_index: Dictionary) -> bool:
 	if pool_index.has(text):
 		stream.put_u8(TAG_STRING_REF)
@@ -159,6 +164,7 @@ static func _encode_string_token(stream: StreamPeerBuffer, text: String, pool_in
 		stream.put_data(utf8_bytes)
 	return true
 
+## 按 Variant 运行时类型分派并编码为对应 TLV 字节节点
 static func _encode_tlv_value(stream: StreamPeerBuffer, node_value: Variant, pool_index: Dictionary) -> bool:
 	match typeof(node_value):
 		TYPE_NIL:
@@ -191,6 +197,7 @@ static func _encode_tlv_value(stream: StreamPeerBuffer, node_value: Variant, poo
 		_:
 			return _encode_string_token(stream, str(node_value), pool_index)
 
+## 写入 PackedByteArray 二进制大对象 TLV 节点
 static func _encode_binary_blob(stream: StreamPeerBuffer, blob: PackedByteArray) -> bool:
 	var mime_bytes := "application/octet-stream".to_utf8_buffer()
 	stream.put_u8(TAG_BINARY_BLOB)
@@ -201,6 +208,7 @@ static func _encode_binary_blob(stream: StreamPeerBuffer, blob: PackedByteArray)
 		stream.put_data(blob)
 	return true
 
+## 写入 Array 容器及其子元素的递归 TLV 序列
 static func _encode_array_tlv(stream: StreamPeerBuffer, source_list: Array, pool_index: Dictionary) -> bool:
 	stream.put_u8(TAG_ARRAY)
 	stream.put_u32(source_list.size())
@@ -209,6 +217,7 @@ static func _encode_array_tlv(stream: StreamPeerBuffer, source_list: Array, pool
 			return false
 	return true
 
+## 按排序键顺序写入 Dictionary 容器及其键值 TLV 序列
 static func _encode_dict_tlv(stream: StreamPeerBuffer, source_table: Dictionary, pool_index: Dictionary) -> bool:
 	var sorted_keys: Array[String] = []
 	var key_lookup: Dictionary = {}

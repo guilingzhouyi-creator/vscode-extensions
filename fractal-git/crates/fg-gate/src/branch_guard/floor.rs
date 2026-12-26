@@ -63,52 +63,57 @@ impl BranchGovernanceFloor {
     /// Resolves branch governance tier and naming specification from `git_dir` fail-closed.
     #[must_use]
     pub fn resolve(git_dir: &Path) -> Self {
-        let (base_tier, mut spec, declared, vault_health, base_source) =
-            match PolicyVaultStore::load_state(git_dir) {
-                PolicyVaultState::Sealed(loaded) => (
-                    loaded.payload.branch_floor,
-                    loaded.payload.branch_spec,
-                    true,
-                    PolicyVaultHealth::Verified {
-                        revision: loaded.payload.revision,
-                        locked_by_authority: loaded.payload.locked_by_authority,
-                    },
-                    BranchFloorSource::Vault,
-                ),
-                PolicyVaultState::MissingAfterInit { expected_path, .. } => (
-                    BranchEnforcementTier::Strict,
-                    BranchPolicySpec::workspace_default(),
-                    false,
-                    PolicyVaultHealth::MissingAfterInit {
-                        reason: format!(
-                            "hidden policy vault '{}' was removed after repository initialization; \
+        Self::from_vault_state(git_dir, PolicyVaultStore::load_state(git_dir))
+    }
+
+    /// Resolves branch governance tier and naming specification from an already-loaded vault state.
+    #[must_use]
+    pub fn from_vault_state(git_dir: &Path, vault_state: PolicyVaultState) -> Self {
+        let (base_tier, mut spec, declared, vault_health, base_source) = match vault_state {
+            PolicyVaultState::Sealed(loaded) => (
+                loaded.payload.branch_floor,
+                loaded.payload.branch_spec,
+                true,
+                PolicyVaultHealth::Verified {
+                    revision: loaded.payload.revision,
+                    locked_by_authority: loaded.payload.locked_by_authority,
+                },
+                BranchFloorSource::Vault,
+            ),
+            PolicyVaultState::MissingAfterInit { expected_path, .. } => (
+                BranchEnforcementTier::Strict,
+                BranchPolicySpec::workspace_default(),
+                false,
+                PolicyVaultHealth::MissingAfterInit {
+                    reason: format!(
+                        "hidden policy vault '{}' was removed after repository initialization; \
                              run 'taxis policy init' to regenerate and configure repository policy",
-                            expected_path.display()
-                        ),
-                    },
-                    BranchFloorSource::Vault,
-                ),
-                PolicyVaultState::TamperedOrCorrupt { path, reason } => (
-                    BranchEnforcementTier::Strict,
-                    BranchPolicySpec::workspace_default(),
-                    false,
-                    PolicyVaultHealth::TamperedOrCorrupt {
-                        reason: format!(
-                            "hidden policy vault '{}' failed integrity verification ({reason}); \
+                        expected_path.display()
+                    ),
+                },
+                BranchFloorSource::Vault,
+            ),
+            PolicyVaultState::TamperedOrCorrupt { path, reason } => (
+                BranchEnforcementTier::Strict,
+                BranchPolicySpec::workspace_default(),
+                false,
+                PolicyVaultHealth::TamperedOrCorrupt {
+                    reason: format!(
+                        "hidden policy vault '{}' failed integrity verification ({reason}); \
                              run 'taxis policy init' with authority credentials to recover",
-                            path.display()
-                        ),
-                    },
-                    BranchFloorSource::Vault,
-                ),
-                PolicyVaultState::UninitializedExternal => (
-                    BranchEnforcementTier::Native,
-                    BranchPolicySpec::workspace_default(),
-                    false,
-                    PolicyVaultHealth::ExternalOrDefault,
-                    BranchFloorSource::UninitializedExternal,
-                ),
-            };
+                        path.display()
+                    ),
+                },
+                BranchFloorSource::Vault,
+            ),
+            PolicyVaultState::UninitializedExternal => (
+                BranchEnforcementTier::Native,
+                BranchPolicySpec::workspace_default(),
+                false,
+                PolicyVaultHealth::ExternalOrDefault,
+                BranchFloorSource::UninitializedExternal,
+            ),
+        };
 
         if spec.enforce_dynamic_leases {
             overlay_active_leases(git_dir, &mut spec);
@@ -126,6 +131,11 @@ impl BranchGovernanceFloor {
 }
 
 fn overlay_active_leases(git_dir: &Path, spec: &mut BranchPolicySpec) {
+    // Empty `recognized_cells` denotes an open cell policy (accepting any valid kebab-case cell);
+    // do not collapse it into a restrictive single-lease allowlist.
+    if spec.recognized_cells.is_empty() {
+        return;
+    }
     let common_dir = PolicyVaultStore::resolve_common_repo_dir(git_dir);
     let lease_file = common_dir
         .join(fg_topology::PROJECTS_DIR)

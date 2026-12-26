@@ -1,12 +1,12 @@
 {
     "$schema": "../../../auto-refactor/config.schema.json",
-    "_comment": "auto-refactor 工具配置（经 scripts/tooling/refactor-adapter.mjs --config 传入）。阈值单一来源声明在 analyzers.*.options——该引擎的合并语义是『分析器 options 覆盖全局 thresholds，options 缺省时回填内置默认值』，因此仅在权威生效位置声明一次（全局 thresholds 故意留空，避免双处声明口径漂移）。exclude 说明：src/i18n 为词条数据、dashboardTemplate 为纯展示模板，其字符串长度/魔法数字/行数阈值不具语义，已在扫描面排除（排除决策记录于 scripts/README.md 与审查报告）。",
+    "_comment": "auto-refactor 工具配置（经 scripts/tooling/refactor-adapter.mjs --config 传入）。阈值单一来源声明在 analyzers.*.options；exclude 排除 i18n 词条与 dashboard 展示模板。entryGlobs 包含被 dashboard-panel.ts 统一重导出的 6 个演示/交互控制组件，避免因面板模板排除而误报 unused-module。",
     "include": [
         "src/**/*.ts"
     ],
     "exclude": [
         "src/i18n/**",
-        "src/presentation/dashboardTemplate.ts",
+        "src/presentation/dashboard-template.ts",
         "src/presentation/dashboard-*.ts",
         "src/presentation/container-queries.ts"
     ],
@@ -47,7 +47,13 @@
                 "maxCyclesReported": 20,
                 "detectUnusedExports": true,
                 "entryGlobs": [
-                    "src/extension.ts"
+                    "src/extension.ts",
+                    "src/presentation/affine-viewport.ts",
+                    "src/presentation/procedural-audio-synth.ts",
+                    "src/presentation/roving-focus-controller.ts",
+                    "src/presentation/scroll-pinning.ts",
+                    "src/presentation/split-pane-resizer.ts",
+                    "src/presentation/thinking-accordion-lock.ts"
                 ],
                 "unusedSeverity": "warning"
             }
@@ -115,7 +121,7 @@
             "reason": "多周趋势窗口化聚合（O(weeks*7) 查表）为性能优化后的形态（v0.4.7 CHANGELOG），拆分会破坏窗口粗筛结构"
         },
         {
-            "matchFile": "src/persistence/JournalStorageProvider.ts",
+            "matchFile": "src/persistence/journal-storage-provider.ts",
             "matchAnalyzer": "governance",
             "matchRule": "GOV-PRF-001",
             "downgradeTo": "info",

@@ -2,8 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/equipment_loadout/equipment_fsm.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/equipment.json | 信号: EventBus 领域广播
-# 职责说明: 穿戴与背包物品互换、负重过载拦截与一键战备预设切换状态机 文案由 config/narratives/equipment.json 驱动。 容量唯一事实源为 WearableInventoryAggregate.equipped_slots（）： 本状态机对每次穿/脱/换承担 loadout.slots 与 inventory.equipped_slots 的镜像同步义务（仅容量相关槽位交集；HANDS/NECK/RING_* 容忍不同步）， 任一步失败按快照整体回滚，槽位分歧返回 EQUIP_STATE_DIVERGENCE。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/equipment.json | 信号: EventBus 领域广播
+# 职责说明: 穿戴与背包物品互换、负重过载拦截与战备预设切换状态机，文案由 config/narratives/equipment.json 驱动。容量唯一事实源为
+# WearableInventoryAggregate.equipped_slots：本状态机在穿/脱/换时同步 loadout.slots 与
+# inventory.equipped_slots（仅容量相关槽位交集；HANDS/NECK/RING_* 容忍不同步），任一步失败按快照整体回滚，槽位分歧返回
+# EQUIP_STATE_DIVERGENCE。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -38,7 +42,7 @@ static func equip_from_inventory(
 	inventory: WearableInventoryAggregate
 ) -> Dictionary:
 	if not loadout.slots.has(slot_name):
-		var error_message := GameConfig.get_string("narratives.equipment", "invalid_slot", "Invalid equipment slot: %s") % slot_name
+		var error_message := GameConfig.msg_fmt("equipment", "invalid_slot", {"slot_name": slot_name})
 		return { "success": false, "error_code": "INVALID_SLOT", "reason": error_message }
 	if target_item == null:
 		return { "success": false, "error_code": "INVALID_ITEM", "reason": "Item cannot be null." }
@@ -80,11 +84,11 @@ static func equip_from_inventory(
 	if previous_item != null:
 		if not inventory.can_add_item(previous_item):
 			_restore_both(inventory, inventory_snapshot, loadout, loadout_snapshot)
-			var error_message := GameConfig.get_string("narratives.equipment", "capacity_exceeded", "Inventory capacity or carry weight exceeded: %s") % previous_item.custom_name
+			var error_message := GameConfig.msg_fmt("equipment", "capacity_exceeded", {"item_name": previous_item.custom_name})
 			return { "success": false, "error_code": "INVENTORY_CAPACITY_EXCEEDED", "reason": error_message }
 		if not inventory.add_item(previous_item):
 			_restore_both(inventory, inventory_snapshot, loadout, loadout_snapshot)
-			var error_message := GameConfig.get_string("narratives.equipment", "capacity_exceeded", "Inventory capacity or carry weight exceeded: %s") % previous_item.custom_name
+			var error_message := GameConfig.msg_fmt("equipment", "capacity_exceeded", {"item_name": previous_item.custom_name})
 			return { "success": false, "error_code": "INVENTORY_CAPACITY_EXCEEDED", "reason": error_message }
 
 	# 5. loadout 侧提交与确认
@@ -116,7 +120,7 @@ static func unequip_to_inventory(
 		return { "success": false, "error_code": "MISSING_INVENTORY" }
 	var equipped_item: ItemEntity = loadout.get_equipped_item(slot_name)
 	if equipped_item == null:
-		var error_message := GameConfig.get_string("narratives.equipment", "no_item_in_slot", "No item equipped in slot: %s") % slot_name
+		var error_message := GameConfig.msg_fmt("equipment", "no_item_in_slot", {"slot_name": slot_name})
 		return { "success": false, "error_code": "NO_ITEM_IN_SLOT", "reason": error_message }
 
 	# 分歧预检（纯读）先行——命中即零快照受控失败；原步骤1分歧检查保留为防御
@@ -138,7 +142,7 @@ static func unequip_to_inventory(
 	# 2. 负重/容量防御性预检（防超容或负重溢出破坏不变量）
 	if not inventory.can_add_item(equipped_item):
 		_restore_both(inventory, inventory_snapshot, loadout, loadout_snapshot)
-		var error_message := GameConfig.get_string("narratives.equipment", "capacity_exceeded", "Inventory capacity or carry weight exceeded: %s") % equipped_item.custom_name
+		var error_message := GameConfig.msg_fmt("equipment", "capacity_exceeded", {"item_name": equipped_item.custom_name})
 		return { "success": false, "error_code": "INVENTORY_CAPACITY_EXCEEDED", "reason": error_message }
 
 	# 3. loadout 侧卸下提交后入背包

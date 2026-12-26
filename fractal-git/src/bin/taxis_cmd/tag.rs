@@ -57,6 +57,7 @@ pub fn handle_tag(ctx: &CliContext) {
         delete_tag(&view, tag_name, ctx);
         return;
     }
+    super::workflow_state::assert_native_container_or_reject(view.git_dir(), "tag");
 
     if tag_name == "HEAD" || validate_ref_name(&format!("refs/tags/{tag_name}")).is_err() {
         fail_fatal(format!("'{tag_name}' is not a valid tag name."));
@@ -86,11 +87,11 @@ pub fn handle_tag(ctx: &CliContext) {
 
 /// Parses CLI flags into structured tag options.
 fn parse_tag_options(args: &[String]) -> TagOptions {
-    let mut name = None;
-    let mut target = "HEAD".to_string();
+    let mut name: Option<&str> = None;
+    let mut target: &str = "HEAD";
     let mut annotated = false;
     let mut delete = false;
-    let mut message = None;
+    let mut message: Option<&str> = None;
 
     let mut cursor = 0;
     while cursor < args.len() {
@@ -98,23 +99,23 @@ fn parse_tag_options(args: &[String]) -> TagOptions {
         match arg.as_str() {
             "-a" if cursor + 1 < args.len() => {
                 annotated = true;
-                name = Some(args[cursor + 1].clone());
+                name = Some(args[cursor + 1].as_str());
                 cursor += 1;
             }
             "-d" | "--delete" if cursor + 1 < args.len() => {
                 delete = true;
-                name = Some(args[cursor + 1].clone());
+                name = Some(args[cursor + 1].as_str());
                 cursor += 1;
             }
             "-m" if cursor + 1 < args.len() => {
-                message = Some(args[cursor + 1].clone());
+                message = Some(args[cursor + 1].as_str());
                 cursor += 1;
             }
             other if !other.starts_with('-') => {
                 if name.is_none() {
-                    name = Some(other.to_string());
+                    name = Some(other);
                 } else if target == "HEAD" {
-                    target = other.to_string();
+                    target = other;
                 }
             }
             _ => {}
@@ -123,11 +124,11 @@ fn parse_tag_options(args: &[String]) -> TagOptions {
     }
 
     TagOptions {
-        name,
-        target,
+        name: name.map(str::to_owned),
+        target: target.to_owned(),
         annotated,
         delete,
-        message,
+        message: message.map(str::to_owned),
     }
 }
 
@@ -137,9 +138,10 @@ fn list_all_tags(view: &RepoView, ctx: &CliContext) {
     let all_refs = ref_store.list_all().unwrap_or_default();
     let mut tags = Vec::new();
 
-    for (name, oid) in all_refs {
-        if let Some(tag_sub) = name.strip_prefix("refs/tags/") {
-            tags.push((tag_sub.to_string(), oid));
+    for (mut name, oid) in all_refs {
+        if name.starts_with("refs/tags/") {
+            name.drain(.."refs/tags/".len());
+            tags.push((name, oid));
         }
     }
     tags.sort_by(|a, b| a.0.cmp(&b.0));
@@ -164,6 +166,7 @@ fn list_all_tags(view: &RepoView, ctx: &CliContext) {
 
 /// Deletes an existing tag reference, whether it is stored loose or only in `packed-refs`.
 fn delete_tag(view: &RepoView, tag_name: &str, ctx: &CliContext) {
+    super::workflow_state::assert_native_container_or_reject(view.git_dir(), "tag");
     let ref_store = DiskRefStore::new(view.git_dir());
     let tag_ref = format!("refs/tags/{tag_name}");
     let existing_oid = match ref_store.get_ref(&tag_ref) {
@@ -171,22 +174,13 @@ fn delete_tag(view: &RepoView, tag_name: &str, ctx: &CliContext) {
         _ => reject(CliTag::ERROR, format!("error: tag '{tag_name}' not found.")),
     };
 
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    let update = super::git_hooks::ReferenceUpdate {
-        previous: Some(existing_oid),
-        next: "0".repeat(40),
-        name: tag_ref.clone(),
-    };
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &[update], || match ref_store
-            .delete_ref(&tag_ref)
-        {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(format!("error: tag '{tag_name}' not found.")),
-            Err(delete_err) => Err(format!("delete tag '{tag_name}': {delete_err}")),
-        })
-    {
-        reject(CliTag::ERROR, err_msg);
+    match ref_store.delete_ref(&tag_ref) {
+        Ok(true) => {}
+        Ok(false) => reject(CliTag::ERROR, format!("error: tag '{tag_name}' not found.")),
+        Err(delete_err) => reject(
+            CliTag::ERROR,
+            format!("delete tag '{tag_name}': {delete_err}"),
+        ),
     }
 
     if ctx.json_mode {
@@ -208,27 +202,15 @@ fn delete_tag(view: &RepoView, tag_name: &str, ctx: &CliContext) {
 
 /// Creates a lightweight tag ref pointing directly to target_oid.
 fn create_lightweight_tag(
-    view: &RepoView,
+    _view: &RepoView,
     ref_store: &DiskRefStore,
     tag_name: &str,
     target_oid: Oid,
     ctx: &CliContext,
 ) {
     let tag_ref = format!("refs/tags/{tag_name}");
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    let update = super::git_hooks::ReferenceUpdate {
-        previous: None,
-        next: target_oid.to_hex(),
-        name: tag_ref.clone(),
-    };
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &[update], || {
-            ref_store
-                .update_ref(&tag_ref, &target_oid, None)
-                .map_err(|err| format!("write tag ref '{tag_ref}': {err}"))
-        })
-    {
-        reject(CliTag::ERROR, err_msg);
+    if let Err(err) = ref_store.update_ref(&tag_ref, &target_oid, None) {
+        reject(CliTag::ERROR, format!("write tag ref '{tag_ref}': {err}"));
     }
 
     if ctx.json_mode {
@@ -282,20 +264,8 @@ fn create_annotated_tag(
     };
 
     let tag_ref = format!("refs/tags/{tag_name}");
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    let update = super::git_hooks::ReferenceUpdate {
-        previous: None,
-        next: tag_oid.to_hex(),
-        name: tag_ref.clone(),
-    };
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &[update], || {
-            ref_store
-                .update_ref(&tag_ref, &tag_oid, None)
-                .map_err(|err| format!("write tag ref '{tag_ref}': {err}"))
-        })
-    {
-        reject(CliTag::ERROR, err_msg);
+    if let Err(err) = ref_store.update_ref(&tag_ref, &tag_oid, None) {
+        reject(CliTag::ERROR, format!("write tag ref '{tag_ref}': {err}"));
     }
 
     if ctx.json_mode {

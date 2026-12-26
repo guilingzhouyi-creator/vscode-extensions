@@ -255,6 +255,20 @@ AUDIT_TASKS: list[AuditTask] = [
         default_args=["--check-self"],
         scopes={"scripts", "docs"},
     ),
+    AuditTask(
+        task_id="protocol_wiring",
+        name="跨端协议契约目录与四向防漏接门禁",
+        script_name="audit_protocol_wiring.py",
+        default_args=["--strict"],
+        scopes={"gd", "config"},
+    ),
+    AuditTask(
+        task_id="doc_sync",
+        name="固定位置文档数字区块防漂移同步门禁",
+        script_name="audit_doc_sync.py",
+        default_args=["--check"],
+        scopes={"docs", "gd", "config", "test"},
+    ),
 ]
 
 __all__ = [

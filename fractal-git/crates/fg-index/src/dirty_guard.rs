@@ -10,11 +10,11 @@
 //!   - Non-conflicting mutations allowed: when a path is identical between current tree and target tree,
 //!     local dirty edits are carried across without blocking the operation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use fg_core::models::{FileMode, Oid};
 
-use crate::index_file::IndexEntry;
+use crate::entry::IndexEntry;
 
 /// Collision classification for dirty worktree protection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,45 +80,74 @@ impl DirtyWorktreeGuard {
         FDirty: Fn(&str, &'a IndexEntry) -> bool,
     {
         let mut collisions = Vec::new();
-        let mut checked_paths = BTreeSet::new();
+        let mut cur_iter = current_tree.iter().peekable();
+        let mut target_iter = target_tree.iter().peekable();
 
-        // 1. Inspect all paths in target_tree that differ from current_tree
-        for (path, (target_mode, target_oid)) in target_tree {
-            checked_paths.insert(path.as_str());
-            let current = current_tree.get(path);
-            let is_identical = match current {
-                Some((cur_mode, cur_oid)) => cur_mode == target_mode && cur_oid == target_oid,
-                None => false,
-            };
-
-            if is_identical {
-                // Unchanged path: local edits can safely survive
-                continue;
+        while cur_iter.peek().is_some() || target_iter.peek().is_some() {
+            match (cur_iter.peek(), target_iter.peek()) {
+                (
+                    Some(&(cur_path, &(cur_mode, cur_oid))),
+                    Some(&(tgt_path, &(tgt_mode, tgt_oid))),
+                ) => match cur_path.cmp(tgt_path) {
+                    std::cmp::Ordering::Less => {
+                        Self::inspect_deleted_path(
+                            cur_path,
+                            (cur_mode, cur_oid),
+                            index_entries.get(cur_path).copied(),
+                            &is_worktree_dirty,
+                            &mut collisions,
+                        );
+                        cur_iter.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        Self::inspect_incoming_path(
+                            tgt_path,
+                            None,
+                            index_entries.get(tgt_path).copied(),
+                            &worktree_file_exists,
+                            &is_worktree_dirty,
+                            &mut collisions,
+                        );
+                        target_iter.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if cur_mode != tgt_mode || cur_oid != tgt_oid {
+                            Self::inspect_incoming_path(
+                                tgt_path,
+                                Some((cur_mode, cur_oid)),
+                                index_entries.get(tgt_path).copied(),
+                                &worktree_file_exists,
+                                &is_worktree_dirty,
+                                &mut collisions,
+                            );
+                        }
+                        cur_iter.next();
+                        target_iter.next();
+                    }
+                },
+                (Some(&(cur_path, &(cur_mode, cur_oid))), None) => {
+                    Self::inspect_deleted_path(
+                        cur_path,
+                        (cur_mode, cur_oid),
+                        index_entries.get(cur_path).copied(),
+                        &is_worktree_dirty,
+                        &mut collisions,
+                    );
+                    cur_iter.next();
+                }
+                (None, Some(&(tgt_path, _))) => {
+                    Self::inspect_incoming_path(
+                        tgt_path,
+                        None,
+                        index_entries.get(tgt_path).copied(),
+                        &worktree_file_exists,
+                        &is_worktree_dirty,
+                        &mut collisions,
+                    );
+                    target_iter.next();
+                }
+                (None, None) => break,
             }
-
-            Self::inspect_incoming_path(
-                path,
-                current.map(|(m, o)| (*m, *o)),
-                index_entries.get(path).copied(),
-                &worktree_file_exists,
-                &is_worktree_dirty,
-                &mut collisions,
-            );
-        }
-
-        // 2. Inspect paths that exist in current_tree but are deleted in target_tree
-        for (path, (cur_mode, cur_oid)) in current_tree {
-            if checked_paths.contains(path.as_str()) {
-                continue;
-            }
-            // Path is removed in target_tree
-            Self::inspect_deleted_path(
-                path,
-                (*cur_mode, *cur_oid),
-                index_entries.get(path).copied(),
-                &is_worktree_dirty,
-                &mut collisions,
-            );
         }
 
         collisions
@@ -242,7 +271,7 @@ impl DirtyWorktreeGuard {
 #[cfg(test)]
 mod tests {
     use super::{DirtyCollisionKind, DirtyWorktreeGuard};
-    use crate::index_file::IndexEntry;
+    use crate::entry::IndexEntry;
     use fg_core::models::{FileMode, IndexStage, Oid};
     use std::collections::BTreeMap;
 
@@ -261,6 +290,10 @@ mod tests {
             size: 100,
             mtime_seconds: 1000,
             mtime_nanos: 0,
+            ctime_seconds: 0,
+            ctime_nanos: 0,
+            dev: 0,
+            ino: 0,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,

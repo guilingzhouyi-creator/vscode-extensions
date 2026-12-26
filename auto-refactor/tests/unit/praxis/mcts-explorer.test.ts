@@ -17,6 +17,7 @@ import * as os from 'os';
 import { createMctsExplorer, MctsExplorer } from '../../../src/core/praxis/mcts';
 import { createWorkspaceManager, WorkspaceManager } from '../../../src/core/praxis/vfs';
 import type { CandidateStrategy } from '../../../src/core/praxis/mcts/mcts-contracts';
+import { evaluateIncrementalSlice } from '../../../src/core/praxis/mcts/heuristic-evaluator';
 import type { PraxisCardContext } from '../../../src/core/praxis/contracts';
 import {
     DIAGNOSTIC_CATALOG,
@@ -69,11 +70,23 @@ describe('LayerVFS MCTS — Multi-Agent Exploration Tournament', () => {
             agentUid: 'agent-scheduler',
         };
 
+        const verificationCommand = {
+            command: process.execPath,
+            args: [
+                '-e',
+                'const { processOrder } = require("./src/order.js");' +
+                    'const assert = require("node:assert/strict");' +
+                    'assert.equal(processOrder({ items: [1] }), true);' +
+                    'assert.equal(processOrder({ items: [] }), false);',
+            ],
+        };
+
         // Strategy A: Guard clause early return (lowers complexity, zero defects)
         const strategyA: CandidateStrategy = {
             strategyId: 'strategy-guard-clause',
             label: 'Guard Clause Early Return',
             description: 'Flattens deep 3-level nesting into early return guard clauses',
+            verificationCommand,
             fileModifications: new Map([
                 [
                     'src/order.js',
@@ -123,10 +136,7 @@ describe('LayerVFS MCTS — Multi-Agent Exploration Tournament', () => {
                     'module.exports = { processOrder: () => { throw new Error("BROKEN"); } };\n',
                 ],
             ]),
-            verificationCommand: {
-                command: 'node',
-                args: ['-e', 'process.exit(1);'],
-            },
+            verificationCommand,
         };
 
         const verdict = await explorer.explore(cardContext, [strategyA, strategyB, strategyC]);
@@ -136,6 +146,13 @@ describe('LayerVFS MCTS — Multi-Agent Exploration Tournament', () => {
         expect(verdict.winningStrategy?.strategyId).toBe('strategy-guard-clause');
         expect(verdict.bestScore).toBeDefined();
         expect(verdict.bestScore!.compositeScore).toBeGreaterThan(70.0);
+        expect(verdict.bestScore).toMatchObject({
+            verificationStatus: 'passed', testsPassed: true, breakdown: { testWeight: 25 },
+        });
+        expect(verdict.leaderboard.find((entry) => entry.strategyId === strategyB.strategyId)?.score)
+            .toMatchObject({
+                verificationStatus: 'unmeasured', testsPassed: false, breakdown: { testWeight: 0 },
+            });
 
         // Leaderboard must be sorted in descending order
         expect(verdict.leaderboard.length).toBe(3);
@@ -146,13 +163,66 @@ describe('LayerVFS MCTS — Multi-Agent Exploration Tournament', () => {
 
         // Strategy C (broken tests) must have lowest score
         const scoreC = verdict.leaderboard.find((l) => l.strategyId === 'strategy-broken-tests');
-        expect(scoreC?.score.testsPassed).toBe(false);
+        expect(scoreC?.score).toMatchObject({
+            verificationStatus: 'failed', testsPassed: false, breakdown: { testWeight: -40 },
+        });
         expect(scoreC?.score.compositeScore).toBeLessThanOrEqual(25.0);
 
         // Winning deltas must reflect modified order.js
         expect(verdict.winningDeltas.length).toBe(1);
         expect(verdict.winningDeltas[0].path).toBe('src/order.js');
         expect(verdict.winningDeltas[0].status).toBe('modified');
+    });
+
+    it('does not inherit a parent test pass when a child skips verification', async () => {
+        const workspace = await manager.createWorkspace({
+            cardId: 'mcts-skip', cellId: 'test', agentUid: 'test',
+        });
+        const strategy: CandidateStrategy = {
+            strategyId: 'parent', label: 'Parent', fileModifications: new Map(),
+            verificationCommand: { command: process.execPath, args: ['-e', 'process.exit(0);'] },
+        };
+        const parentScore = await evaluateIncrementalSlice(strategy, workspace);
+        expect(parentScore.testsPassed).toBe(true);
+
+        await workspace.putFile('src/order.js', 'module.exports = {};');
+        const child: CandidateStrategy = {
+            ...strategy,
+            strategyId: 'child',
+            fileModifications: new Map([['src/order.js', 'module.exports = {};']]),
+            verificationCommand: { command: process.execPath, args: ['-e', 'process.exit(1);'] },
+        };
+        const score = await evaluateIncrementalSlice(child, workspace, {
+            parentScore,
+            skipVerification: true,
+        });
+        expect(score).toMatchObject({
+            verificationStatus: 'unmeasured', testsPassed: false, breakdown: { testWeight: 0 },
+        });
+    });
+
+    it.each([
+        ['spawn-error', { command: path.join(os.tmpdir(), 'ar-missing-verification-executable') }],
+        ['timed-out', {
+            command: process.execPath,
+            args: ['-e', 'setInterval(() => {}, 1000);'],
+            timeoutMs: 100,
+        }],
+    ] as const)('keeps a %s verification separate from a test failure', async (status, command) => {
+        const workspace = await manager.createWorkspace({
+            cardId: `mcts-${status}`, cellId: 'test', agentUid: 'test',
+        });
+        const strategy: CandidateStrategy = {
+            strategyId: 'unverified', label: 'Unverified', fileModifications: new Map(),
+        };
+        const staticScore = await evaluateIncrementalSlice(strategy, workspace);
+        const score = await evaluateIncrementalSlice({
+            ...strategy, verificationCommand: { ...command, args: 'args' in command ? [...command.args] : [] },
+        }, workspace);
+        expect(score).toMatchObject({
+            verificationStatus: status, testsPassed: false, breakdown: { testWeight: 0 },
+        });
+        expect(score.compositeScore).toBe(staticScore.compositeScore);
     });
 
     it('handles empty candidate list gracefully', async () => {

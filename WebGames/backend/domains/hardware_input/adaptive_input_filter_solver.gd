@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/hardware_input/adaptive_input_filter_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/hardware_input.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/hardware_input.json | 信号: EventBus 领域广播
 # 职责说明: 消除手柄硬件漂移、径向圆形死区非线性归一化与设备类型毫秒级热切换
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -28,8 +29,7 @@ static func filter_radial_deadzone(
 	if raw_magnitude >= outer:
 		return raw_stick_vector.normalized()
 
-	# L1（）：死区区间守卫（Inv-VD-1）——outer<=inner（倒置/相等配置/热重载）时
-	# 旧实现分母 ≤0 → 除零或负 magnitude（标量反向后摇杆反向）；下限 EPS 只防崩溃不改正常映射精度
+	# 死区区间下限守卫（Inv-VD-1）：outer <= inner 时设 0.01 安全跨度防除零与摇杆方向反转
 	var deadzone_span := maxf(0.01, outer - inner)
 	var normalized_magnitude: float = (raw_magnitude - inner) / deadzone_span
 	return raw_stick_vector.normalized() * normalized_magnitude

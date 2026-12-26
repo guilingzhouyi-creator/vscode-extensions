@@ -1024,7 +1024,7 @@ export interface HierarchicalHotspotEntry {
 export interface HierarchicalDomainSummary {
     readonly domainName: string;
     readonly compositeScore: number;
-    readonly pillars: Record<import('./scoring/eightPillarModel').PrimaryQualityPillar, number>;
+    readonly pillars: Record<import('./scoring/eight-pillar-model').PrimaryQualityPillar, number>;
     readonly moduleCount: number;
 }
 
@@ -1037,7 +1037,7 @@ export interface HierarchicalGovernanceSummary {
     /** Letter grade derived from hierarchicalCompositeScore */
     readonly grade: string;
     /** Eight strategic quality pillars synthesized from file/dimension indices */
-    readonly eightPillars: import('./scoring/eightPillarModel').EightPillarBreakdown;
+    readonly eightPillars: import('./scoring/eight-pillar-model').EightPillarBreakdown;
     /** Weighted ten-dimension quality vector aggregated by hierarchicalScorer */
     readonly tenDimensions: Record<import('./scoring/scoringTypes').QualityDimension, number>;
     /** Mean effective code density across scanned files */

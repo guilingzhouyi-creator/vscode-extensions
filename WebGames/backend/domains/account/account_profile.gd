@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/account/account_profile.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/account.json | 信号: EventBus 领域广播
-# 职责说明: 离线自洽账户、设备指纹绑定、多角色冒险插槽映射与天命传承点。 默认值/槽位上限由 config/domains/account.json 驱动；权限经 EntitlementService 密封鉴权（存档反序列化 fail-safe 校验）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/account.json | 信号: EventBus 领域广播
+# 职责说明: 离线自洽账户、设备指纹绑定、多角色冒险插槽映射与天命传承点。 默认值/槽位上限由 config/domains/account.json 驱动；权限经
+# EntitlementService 密封鉴权（存档反序列化 fail-safe 校验）。
 # 退出语义与设计依据: 业务域第一性原理 / 账号与槽位生命周期契约
 # ==============================================================================
 
@@ -127,6 +129,7 @@ func bind_world_slot(world_id: String, slot_id: String) -> bool:
 
 ## 序列化账户聚合为字典（含槽位摘要序列化与权限密封 entitlements_seal）
 func serialize() -> Dictionary:
+	# 1. 序列化各存档槽位摘要（兼容 DTO 与字典形态）
 	var serialized_slots := {}
 	for slot_key in save_slot_summaries:
 		var slot_entry: Variant = save_slot_summaries[slot_key]
@@ -134,6 +137,7 @@ func serialize() -> Dictionary:
 			serialized_slots[slot_key] = slot_entry.serialize()
 		elif slot_entry is Dictionary:
 			serialized_slots[slot_key] = slot_entry
+	# 2. 组装账户聚合持久态字典并附带权限完整性密封
 	return {
 		"account_id": account_id,
 		"username": username,

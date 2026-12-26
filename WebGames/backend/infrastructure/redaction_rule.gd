@@ -1,13 +1,15 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · Logging & Telemetry)
 # 文件路径: res://backend/infrastructure/redaction_rule.gd
-# 架构定位: Log Collector & Stream Processor
-# 依赖与触发: 上游: 全域业务模块与异常拦截器 | 下游: RingBuffer, FileAccess | 配置: config/infrastructure/log.json | 信号: FATAL/ERROR 级别告警信号
-# 职责说明: 依据 log.json redaction 段配置对结构化日志 context 执行构造期脱敏， 支持 mask、drop、hash 三种安全模式，杜绝凭证落盘（Inv-LS-2 安全红线）。
+# 架构定位: Log Context & Message Redaction Engine
+# 依赖与触发: 上游: LogCollector | 下游: GameConfig, CryptoIntegrityLib, StatisticsMathLib, LogConstants
+#           配置: config/infrastructure/log.json | 信号: 无
+# 职责说明: 依据 log.json redaction 段配置对结构化日志 context 执行构造期脱敏，
+#           支持 mask、drop、hash 与 salted_hash 安全模式，防止凭据落盘（Inv-LS-2）。
 # 退出语义与设计依据: 业务域第一性原理 / 统一结构化日志规范
 # ==============================================================================
 
-## RedactionRule：Log Collector & Stream Processor
+## RedactionRule：结构化日志上下文与消息脱敏规则引擎
 class_name RedactionRule extends RefCounted
 
 const MODE_MASK: String = LogConstants.REDACT_MODE_MASK
@@ -120,7 +122,7 @@ static func apply(context_map: Dictionary) -> Dictionary:
 		"redacted_keys": redacted_keys
 	}
 
-## 对 context 与消息正文执行构造期脱敏并直接装配至 StructuredLogRecord（Inv-LS-2 安全红线）
+## 对 context 与消息正文执行构造期脱敏并直接装配至 StructuredLogRecord（Inv-LS-2）
 static func apply_to_record(record: StructuredLogRecord, raw_context: Dictionary) -> void:
 	if record == null:
 		return
@@ -138,6 +140,7 @@ static func apply_to_record(record: StructuredLogRecord, raw_context: Dictionary
 			if not (LogConstants.KEY_MESSAGE in record.redacted_keys):
 				record.redacted_keys.append(LogConstants.KEY_MESSAGE)
 
+## 按字段键名顺序匹配首条命中的脱敏规则，未命中返回 null
 static func _find_matching_rule(field_key: String) -> RuleEntry:
 	for rule in _rules:
 		if rule.regex != null and rule.regex.search(field_key) != null:
@@ -158,7 +161,7 @@ static func _redact_dict(source: Dictionary, redacted_keys: Array[String]) -> Di
 				MODE_DROP:
 					pass
 				MODE_HASH:
-					target[entry_key] = CryptoIntegrityLib.sha256_hex(str(entry_value))
+					target[entry_key] = str(entry_value).sha256_text()
 				MODE_SALTED_HASH:
 					target[entry_key] = CryptoIntegrityLib.salted_hash_hex(str(entry_value), matched_rule.salt)
 				MODE_MASK:

@@ -367,10 +367,27 @@ fn build_crlf_repository(repo: &Path, global: &Path) {
     fs::write(repo.join("a.txt"), "one\r\n").expect("rewrite a.txt");
 }
 
-/// Compares git and taxis under one explicit global config.
+/// Compares git and taxis under one explicit global config using a native `.taxis` clone.
 fn assert_parity_isolated(repo: &Path, args: &[&str], global: &Path, topic: &str) {
     let git = run_isolated_git(repo, args, global);
-    let taxis = run_taxis_with_global(repo, args, global);
+    let taxis_repo = scratch_dir(&format!("taxis_crlf_{}", topic.replace(' ', "_")));
+    let _ = fs::remove_dir_all(&taxis_repo);
+    let cloned = run_taxis_with_global(
+        repo,
+        &[
+            "clone",
+            repo.to_str().expect("utf8 repo"),
+            taxis_repo.to_str().expect("utf8 taxis_repo"),
+        ],
+        global,
+    );
+    assert!(
+        cloned.status.success(),
+        "{topic}: taxis clone failed: {}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    fs::write(taxis_repo.join("a.txt"), "one\r\n").expect("rewrite taxis a.txt");
+    let taxis = run_taxis_with_global(&taxis_repo, args, global);
     assert_eq!(
         stdout_text(&taxis),
         stdout_text(&git),

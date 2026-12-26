@@ -65,6 +65,7 @@ async function executeSnapshotWorkspace(
 ): Promise<WorkspaceReviewExecution> {
     const started = Date.now();
     const result = await executeReview({ requestId: randomUUID() }, snapshot, { scanner });
+    scanner.getConfig().signal?.throwIfAborted();
     const snapshotSource = new Map<string, string>();
     for (const entry of snapshot.entries) {
         const input = snapshot.read(entry.path, entry.object);

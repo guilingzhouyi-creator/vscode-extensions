@@ -10,7 +10,7 @@
  * Responsibilities: runStreaming dispatches visit/finalize and isolates analyzer errors;
  *   FileMetricCollector derives line/nesting/function/top-level/export counts;
  *   runStreamingProjected mirrors the contract over NodeProjector; FAST_PATH_ANALYZERS,
- *   fastPathEnabled, policyFromAnalyzers, and tryCreateProjector build the lazy path; both entry
+ *   fastPathEnabled, getPolicyFromAnalyzers, and tryCreateProjector build the lazy path; both entry
  *   points prune out-of-window subtrees through sparse-ast-hopper when a line span is supplied.
  * Exit Semantics & Design Rationale: analyzer exceptions become one core:analyzer-error issue
  *   (error severity only under failOnAnalyzerError) instead of aborting the scan;
@@ -23,7 +23,7 @@
 
 import type { AnalyzerContext, Issue, FileMetric } from '../types';
 import type { NormalizedNode, LanguageAdapter, NodeProjector, ProjectionPolicy } from './multilang';
-import { NodeKind } from './multilang';
+import { NodeKind, OTHER_PLACEHOLDER } from './multilang';
 import {
     BUILTIN_ANALYZERS,
     ANALYZER_COMPLEXITY,
@@ -32,7 +32,7 @@ import {
     ANALYZER_LARGE_FILE,
     ANALYZER_SIMPLIFY,
 } from '../constants/rule-codes';
-import { computeEffectiveCodeDensity } from '../scoring/effectiveDensity';
+import { computeEffectiveCodeDensity } from '../scoring/effective-density';
 import type { SparseHopperStats } from './sparse-ast-hopper';
 import {
     createSparseHopperStats,
@@ -62,6 +62,14 @@ export interface StreamingEntry {
     analyzer: {
         name: string;
         visit?: StreamingVisitHook;
+        /** Optional NodeKind allow-list restricting `visit` dispatch for O(1) bucket routing. */
+        readonly visitKinds?: readonly NodeKind[];
+        /**
+         * When true, dispatch `visit` when `node.functionLike` is true (or `visitKinds` matches).
+         */
+        readonly visitFunctionLikeOnly?: boolean;
+        /** When true, skip `visit` on `OTHER_PLACEHOLDER` nodes. */
+        readonly skipOtherPlaceholder?: boolean;
         /**
          * Post-order hook: called after recursing into children (reverse order of visit).
          * Optional — analyzers that don't need post-order traversal skip it (zero overhead).
@@ -105,8 +113,21 @@ type ErrorReporter = (analyzerName: string, err: unknown, ctx: AnalyzerContext) 
 
 interface ActiveHook {
     fn: NodeHookFn;
+    target: StreamingEntry['analyzer'];
     ctx: AnalyzerContext;
     name: string;
+    visitKinds?: readonly NodeKind[];
+    wantsFunctionLike: boolean;
+    skipPlaceholder: boolean;
+}
+
+interface CompiledDispatchGroup {
+    readonly allEmpty: boolean;
+    readonly wildcard: readonly ActiveHook[];
+    readonly wildcardNonPlaceholder: readonly ActiveHook[];
+    readonly wildcardPlusFn: readonly ActiveHook[];
+    readonly forNonFnKind: Record<string, readonly ActiveHook[]>;
+    readonly forFnKind: Record<string, readonly ActiveHook[]>;
 }
 
 /** Mutable traversal scope reused per file pass to avoid per-node allocations. */
@@ -121,13 +142,109 @@ interface MutableTraversalScope {
 type TraversalScope = MutableTraversalScope;
 
 interface TraversalDispatchContext {
-    readonly active: ActiveHook[];
-    readonly exempt: ActiveHook[];
+    readonly active: CompiledDispatchGroup;
+    readonly exempt: CompiledDispatchGroup;
     readonly pushError: ErrorReporter;
 }
 
+const EMPTY_HOOKS: readonly ActiveHook[] = [];
+const ALL_NODE_KINDS: readonly NodeKind[] = Object.values(NodeKind);
+
+function buildActiveHook(entry: StreamingEntry, hookFn: NodeHookFn, isVisit: boolean): ActiveHook {
+    const analyzer = entry.analyzer;
+    return {
+        fn: hookFn,
+        target: analyzer,
+        ctx: entry.ctx,
+        name: analyzer.name,
+        visitKinds: isVisit ? analyzer.visitKinds : undefined,
+        wantsFunctionLike: isVisit && Boolean(analyzer.visitFunctionLikeOnly),
+        skipPlaceholder:
+            isVisit &&
+            Boolean(
+                analyzer.skipOtherPlaceholder ||
+                analyzer.visitFunctionLikeOnly ||
+                (analyzer.visitKinds && analyzer.visitKinds.length > 0),
+            ),
+    };
+}
+
+function hookMatchesBucket(hook: ActiveHook, kind: NodeKind, isFnLike: boolean): boolean {
+    const hasFilter = Boolean(
+        hook.wantsFunctionLike || (hook.visitKinds && hook.visitKinds.length > 0),
+    );
+    if (!hasFilter) return true;
+    if (isFnLike && hook.wantsFunctionLike) return true;
+    if (hook.visitKinds) {
+        for (let i = 0; i < hook.visitKinds.length; i++) {
+            if (hook.visitKinds[i] === kind) return true;
+        }
+    }
+    return false;
+}
+
+function compileDispatchGroup(hooks: readonly ActiveHook[]): CompiledDispatchGroup {
+    if (hooks.length === 0) {
+        return {
+            allEmpty: true,
+            wildcard: EMPTY_HOOKS,
+            wildcardNonPlaceholder: EMPTY_HOOKS,
+            wildcardPlusFn: EMPTY_HOOKS,
+            forNonFnKind: Object.create(null) as Record<string, readonly ActiveHook[]>,
+            forFnKind: Object.create(null) as Record<string, readonly ActiveHook[]>,
+        };
+    }
+    const wildcard: ActiveHook[] = [];
+    const wildcardNonPlaceholder: ActiveHook[] = [];
+    const wildcardPlusFn: ActiveHook[] = [];
+    for (let i = 0; i < hooks.length; i++) {
+        const h = hooks[i];
+        const hasFilter = Boolean(h.wantsFunctionLike || (h.visitKinds && h.visitKinds.length > 0));
+        if (!hasFilter) {
+            if (h.skipPlaceholder) {
+                wildcardNonPlaceholder.push(h);
+            } else {
+                wildcard.push(h);
+                wildcardNonPlaceholder.push(h);
+            }
+            wildcardPlusFn.push(h);
+        } else if (h.wantsFunctionLike) {
+            wildcardPlusFn.push(h);
+        }
+    }
+    const forNonFnKind = Object.create(null) as Record<string, readonly ActiveHook[]>;
+    const forFnKind = Object.create(null) as Record<string, readonly ActiveHook[]>;
+    for (let k = 0; k < ALL_NODE_KINDS.length; k++) {
+        const kind = ALL_NODE_KINDS[k];
+        const nonFn: ActiveHook[] = [];
+        const fn: ActiveHook[] = [];
+        for (let i = 0; i < hooks.length; i++) {
+            const h = hooks[i];
+            if (hookMatchesBucket(h, kind, false)) nonFn.push(h);
+            if (hookMatchesBucket(h, kind, true)) fn.push(h);
+        }
+        forNonFnKind[kind] = nonFn;
+        forFnKind[kind] = fn;
+    }
+    return {
+        allEmpty: false,
+        wildcard,
+        wildcardNonPlaceholder,
+        wildcardPlusFn,
+        forNonFnKind,
+        forFnKind,
+    };
+}
+
+function selectHooks(group: CompiledDispatchGroup, node: NormalizedNode): readonly ActiveHook[] {
+    if (node === OTHER_PLACEHOLDER) return group.wildcard;
+    if (node.kind === NodeKind.Other && !node.functionLike) return group.wildcardNonPlaceholder;
+    if (node.functionLike) return group.forFnKind[node.kind] ?? group.wildcardPlusFn;
+    return group.forNonFnKind[node.kind] ?? group.wildcardNonPlaceholder;
+}
+
 function dispatchHooks(
-    active: ActiveHook[],
+    active: readonly ActiveHook[],
     node: NormalizedNode,
     scope: TraversalScope,
     pushError: ErrorReporter,
@@ -135,7 +252,8 @@ function dispatchHooks(
     for (let i = 0; i < active.length; i++) {
         const hook = active[i];
         try {
-            hook.fn(
+            hook.fn.call(
+                hook.target,
                 node,
                 hook.ctx,
                 scope.parent,
@@ -156,11 +274,17 @@ function dispatchNodeHooks(
     scope: TraversalScope,
     shouldDispatch: boolean,
 ): void {
-    if (shouldDispatch && dispatchCtx.active.length > 0) {
-        dispatchHooks(dispatchCtx.active, node, scope, dispatchCtx.pushError);
+    if (shouldDispatch && !dispatchCtx.active.allEmpty) {
+        const hooks = selectHooks(dispatchCtx.active, node);
+        if (hooks.length > 0) {
+            dispatchHooks(hooks, node, scope, dispatchCtx.pushError);
+        }
     }
-    if (dispatchCtx.exempt.length > 0) {
-        dispatchHooks(dispatchCtx.exempt, node, scope, dispatchCtx.pushError);
+    if (!dispatchCtx.exempt.allEmpty) {
+        const exemptHooks = selectHooks(dispatchCtx.exempt, node);
+        if (exemptHooks.length > 0) {
+            dispatchHooks(exemptHooks, node, scope, dispatchCtx.pushError);
+        }
     }
 }
 
@@ -174,61 +298,59 @@ function advanceScope(scope: MutableTraversalScope, node: NormalizedNode): void 
 }
 
 /**
- * Partition streaming entries into active and exempt visit hooks.
+ * Partition and compile streaming visit hooks into O(1) NodeKind buckets.
  *
  * @param entries - Analyzer plus context entries participating in this pass.
- * @returns Partitioned active and exempt visit hooks.
+ * @returns Compiled active and exempt visit hook groups.
  */
 function collectVisitHooks(entries: readonly StreamingEntry[]): {
-    active: ActiveHook[];
-    exempt: ActiveHook[];
+    active: CompiledDispatchGroup;
+    exempt: CompiledDispatchGroup;
 } {
     const active: ActiveHook[] = [];
     const exempt: ActiveHook[] = [];
     for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
         if (!isCallable(entry.analyzer.visit)) continue;
-        const hook: ActiveHook = {
-            fn: entry.analyzer.visit.bind(entry.analyzer),
-            ctx: entry.ctx,
-            name: entry.analyzer.name,
-        };
+        const hook = buildActiveHook(entry, entry.analyzer.visit, true);
         if (entry.exemptFromPruning || entry.analyzer.exemptFromPruning) {
             exempt.push(hook);
         } else {
             active.push(hook);
         }
     }
-    return { active, exempt };
+    return {
+        active: compileDispatchGroup(active),
+        exempt: compileDispatchGroup(exempt),
+    };
 }
 
 /**
- * Partition streaming entries into active and exempt leave hooks in reverse array order.
+ * Partition and compile streaming leave hooks in reverse array order.
  *
  * @param entries - Analyzer plus context entries participating in this pass.
- * @returns Partitioned active and exempt leave hooks.
+ * @returns Compiled active and exempt leave hook groups.
  */
 function collectLeaveHooks(entries: readonly StreamingEntry[]): {
-    active: ActiveHook[];
-    exempt: ActiveHook[];
+    active: CompiledDispatchGroup;
+    exempt: CompiledDispatchGroup;
 } {
     const active: ActiveHook[] = [];
     const exempt: ActiveHook[] = [];
     for (let i = entries.length - 1; i >= 0; i--) {
         const entry = entries[i];
         if (!isCallable(entry.analyzer.leave)) continue;
-        const hook: ActiveHook = {
-            fn: entry.analyzer.leave.bind(entry.analyzer),
-            ctx: entry.ctx,
-            name: entry.analyzer.name,
-        };
+        const hook = buildActiveHook(entry, entry.analyzer.leave, false);
         if (entry.exemptFromPruning || entry.analyzer.exemptFromPruning) {
             exempt.push(hook);
         } else {
             active.push(hook);
         }
     }
-    return { active, exempt };
+    return {
+        active: compileDispatchGroup(active),
+        exempt: compileDispatchGroup(exempt),
+    };
 }
 
 /**
@@ -337,8 +459,8 @@ export function runStreaming(
         pushError,
     };
     const hasWindow = window !== undefined;
-    const hasExemptVisits = exemptVisits.length > 0;
-    const hasLeaves = activeLeaves.length > 0 || exemptLeaves.length > 0;
+    const hasExemptVisits = !exemptVisits.allEmpty;
+    const hasLeaves = !activeLeaves.allEmpty || !exemptLeaves.allEmpty;
     const scope: MutableTraversalScope = {
         depth: 0,
         className: null,
@@ -505,8 +627,7 @@ function resolveChildCaller(node: NormalizedNode, fallbackCaller: string | null)
  *   `project` and `forEachChild` for raw-driven descent.
  * @param entries - Analyzer plus merged-context pairs participating in this pass, dispatched
  *   in array order.
- * @param onNode - Optional scan-wide node observer (cross-file symbol index); called once per
- *   projected node, in traversal order.
+ * @param onNode - Optional index observer receiving each visited node and its enclosing names.
  * @param lineBounds - Optional 1-based [first, last] audited span enabling subtree pruning.
  * @param hopperStats - Optional counters receiving visited/pruned node totals for this pass.
  * @returns Issues emitted by each analyzer's `finalize`, plus at most one analyzer-error issue
@@ -516,7 +637,7 @@ function resolveChildCaller(node: NormalizedNode, fallbackCaller: string | null)
 export function runStreamingProjected(
     projector: NodeProjector,
     entries: StreamingEntry[],
-    onNode?: (node: NormalizedNode, caller: string | null) => void,
+    onNode?: (node: NormalizedNode, caller: string | null, symbol: string | null) => void,
     lineBounds?: readonly [number, number],
     hopperStats?: SparseHopperStats,
 ): Issue[] {
@@ -549,8 +670,8 @@ export function runStreamingProjected(
     // REAL SourceFile projection as `parent` (L/M top-level detection) and as ctx.root.
     const rootProj = projector.project(rootRaw, undefined, undefined);
     const hasWindow = window !== undefined;
-    const hasExemptVisits = exemptVisits.length > 0;
-    const hasLeaves = activeLeaves.length > 0 || exemptLeaves.length > 0;
+    const hasExemptVisits = !exemptVisits.allEmpty;
+    const hasLeaves = !activeLeaves.allEmpty || !exemptLeaves.allEmpty;
     const scope: MutableTraversalScope = {
         depth: 0,
         className: null,
@@ -564,6 +685,7 @@ export function runStreamingProjected(
         parentRaw: unknown | undefined,
         grandparentRaw: unknown | undefined,
         caller: string | null,
+        symbol: string | null,
     ): void => {
         const node = projector.project(raw, parentRaw, grandparentRaw);
         const prunable = hasWindow && isSubtreePrunable(node, window);
@@ -578,7 +700,7 @@ export function runStreamingProjected(
         }
 
         if (onNode && (shouldDispatch || hasExemptVisits)) {
-            onNode(node, caller);
+            onNode(node, caller, symbol);
         }
 
         dispatchNodeHooks(visitDispatch, node, scope, shouldDispatch);
@@ -590,9 +712,10 @@ export function runStreamingProjected(
         const prevGrandparent = scope.grandparent;
         advanceScope(scope, node);
         const childCaller = resolveChildCaller(node, caller);
+        const childSymbol = symbol ?? (node.name || null);
 
         for (const childRaw of projector.forEachChild(raw)) {
-            visitRaw(childRaw, raw, parentRaw, childCaller);
+            visitRaw(childRaw, raw, parentRaw, childCaller, childSymbol);
         }
 
         scope.depth = prevDepth;
@@ -607,7 +730,7 @@ export function runStreamingProjected(
     };
 
     for (const childRaw of projector.forEachChild(rootRaw)) {
-        visitRaw(childRaw, rootRaw, undefined, null);
+        visitRaw(childRaw, rootRaw, undefined, null, null);
     }
 
     finalizeStreamingEntries(entries, issues, pushError);
@@ -640,26 +763,21 @@ export function fastPathEnabled(): boolean {
  * always runs, so topLevel/exported are unconditionally projected by the adapters.
  * @param names - Enabled streaming analyzer names; membership decides which optional
  *   projection flags are requested.
+ * @param needSymbols - Request declaration names/positions and call names for symbol indexing
+ *   (defaults to true for backward compatibility).
  * @returns A ProjectionPolicy whose flags are the union of the requirements of the named
  *   analyzers: complexity needs complexity/name/position data, constants needs literals and
  *   positions, and large-file needs names only.
  */
-export function getPolicyFromAnalyzers(names: string[]): ProjectionPolicy {
+export function getPolicyFromAnalyzers(names: string[], needSymbols = true): ProjectionPolicy {
     const set = new Set(names);
     const needComplexity =
         set.has(ANALYZER_COMPLEXITY) || set.has(ANALYZER_SIMPLIFY) || set.has(ANALYZER_GOVERNANCE);
     const needLiterals = set.has(ANALYZER_CONSTANTS);
     const needNames = needComplexity || set.has(ANALYZER_LARGE_FILE);
     const needPositions = needComplexity || needLiterals;
-    // `needSymbols` is scan-wide: the cross-file symbol index consumes declaration names/
-    // positions and call names on every scan, independently of which analyzers are enabled.
-    // Call expressions are preserved across the lazy fast path so projection feeds the
-    // repository-intelligence symbol index and call-graph edges with high fidelity.
-    return { needComplexity, needLiterals, needNames, needPositions, needSymbols: true };
+    return { needComplexity, needLiterals, needNames, needPositions, needSymbols };
 }
-
-/** Backward-compatible alias for getPolicyFromAnalyzers. */
-export const policyFromAnalyzers = getPolicyFromAnalyzers;
 
 /**
  * Routing gate: build the lazy-projection source for one file, or null when the fast path
@@ -669,7 +787,7 @@ export const policyFromAnalyzers = getPolicyFromAnalyzers;
  *   the materialized path.
  * @param content - Full UTF-16 source text to parse lazily.
  * @param filePath - File path passed to the adapter for parser/diagnostic context.
- * @param rest - Tuple carrying streaming analyzer names and legacy analyzer count.
+ * @param rest - Tuple carrying streaming analyzer names, legacy count, and optional needSymbols.
  * @returns A projector bound to the content, or null when the gate rejects the file or
  *   `adapter.project` throws; null means the caller must parse and run the materialized path.
  */
@@ -677,15 +795,16 @@ export function tryCreateProjector(
     adapter: LanguageAdapter,
     content: string,
     filePath: string,
-    ...rest: [streamingNames: string[], legacyCount: number]
+    ...rest: [streamingNames: string[], legacyCount: number, needSymbols?: boolean]
 ): NodeProjector | null {
-    const [streamingNames, legacyCount] = rest;
+    const [streamingNames, legacyCount, needSymbols = true] = rest;
     if (legacyCount > 0) return null;
     if (streamingNames.some((analyzerName) => !FAST_PATH_ANALYZERS.has(analyzerName))) return null;
     if (!fastPathEnabled()) return null;
     if (!isCallable(adapter.project)) return null;
     try {
-        return adapter.project(content, filePath, getPolicyFromAnalyzers(streamingNames));
+        const policy = getPolicyFromAnalyzers(streamingNames, needSymbols);
+        return adapter.project(content, filePath, policy);
     } catch {
         return null;
     }

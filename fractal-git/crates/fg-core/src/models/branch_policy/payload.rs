@@ -1,16 +1,19 @@
-//! Module: fg-core — Sealed Binary Policy Payload Codec
+//! Module: fg-core — Sealed Binary Policy Payload Codec (TXPF Schema v4)
 //! File Path: crates/fg-core/src/models/branch_policy/payload.rs
 //! Architecture Role: Defines `SealedPolicyPayload` and its compact binary codec
-//!   stored inside the encrypted `.taxis-policy.txp` container.
-//! Dependencies & Triggers: Consumes `super::types`, `super::wire`, and
-//!   `fg_core::constants::branch::POLICY_MAX_PAYLOAD_LEN`.
-//! Responsibilities: Serialize and parse `SealedPolicyPayload` with strict schema
-//!   version and trailing-byte checks.
-//! Exit Semantics & Design Rationale: Rejects truncated frames, unknown schema
-//!   versions, and trailing garbage before policy consumption.
+//!   stored inside the encrypted `.taxis-policy.txp` container (strict Schema v4).
+//! Dependencies & Triggers: Consumes `super::types`, `super::wire_*`, `HygienePolicy`,
+//!   `FileTaxonomyPolicy`, `FractalLimitOverrides`, `CustomHookRegistry`, and `LogRetentionPolicy`.
+//! Exit Semantics & Design Rationale: Rejects unsupported schema versions, truncated frames,
+//!   and trailing garbage fail-closed after forward evolution.
 
 use crate::constants::branch::POLICY_MAX_PAYLOAD_LEN;
 use crate::error::{FractalError, FractalResult};
+use crate::models::custom_hook::CustomHookRegistry;
+use crate::models::file_taxonomy::FileTaxonomyPolicy;
+use crate::models::fractal_limits::FractalLimitOverrides;
+use crate::models::hygiene_profile::HygienePolicy;
+use crate::models::log_retention::LogRetentionPolicy;
 use crate::models::policy::EnforcementTier;
 
 use super::types::{BranchEnforcementTier, BranchPolicySpec};
@@ -19,6 +22,9 @@ use super::wire_decode::{
     read_str_list, read_u16, read_u64, read_u8, POLICY_REPO_ID_LEN,
 };
 use super::wire_encode::{commit_tier_to_u8, write_len_str, write_pair_list, write_str_list};
+
+/// Current binary wire schema version for [`SealedPolicyPayload`].
+pub const POLICY_PAYLOAD_SCHEMA_VERSION: u16 = 4;
 
 /// Authenticated payload persisted inside the encrypted `.taxis-policy.txp` binary vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +43,16 @@ pub struct SealedPolicyPayload {
     pub updated_at_secs: i64,
     /// Full branch standardization grammar enforced under configured tiers.
     pub branch_spec: BranchPolicySpec,
+    /// Project-configurable hygiene strictness profile and capability mask.
+    pub hygiene_policy: HygienePolicy,
+    /// Per-extension dual-track audit & projection rules stored purely in binary form.
+    pub file_taxonomy: FileTaxonomyPolicy,
+    /// Tiered projection and commit batch overrides stored purely in binary form.
+    pub limit_overrides: FractalLimitOverrides,
+    /// Authenticated registry of kernel-constrained custom lifecycle hooks.
+    pub custom_hooks: CustomHookRegistry,
+    /// Automated structured log disk-GC and ±3-day anomaly pinning retention policy.
+    pub log_retention: LogRetentionPolicy,
 }
 
 impl SealedPolicyPayload {
@@ -49,6 +65,17 @@ impl SealedPolicyPayload {
         locked_by_authority: bool,
         updated_at_secs: i64,
     ) -> Self {
+        let hygiene_policy = match commit_floor {
+            EnforcementTier::Native => {
+                HygienePolicy::from_profile(crate::models::hygiene_profile::HygieneProfile::Minimal)
+            }
+            EnforcementTier::Conventional => HygienePolicy::from_profile(
+                crate::models::hygiene_profile::HygieneProfile::Standard,
+            ),
+            EnforcementTier::Strict => {
+                HygienePolicy::from_profile(crate::models::hygiene_profile::HygieneProfile::Strict)
+            }
+        };
         Self {
             repo_id,
             revision: 1,
@@ -57,17 +84,22 @@ impl SealedPolicyPayload {
             locked_by_authority,
             updated_at_secs,
             branch_spec: BranchPolicySpec::workspace_default(),
+            hygiene_policy,
+            file_taxonomy: FileTaxonomyPolicy::default(),
+            limit_overrides: FractalLimitOverrides::default(),
+            custom_hooks: CustomHookRegistry::default(),
+            log_retention: LogRetentionPolicy::default(),
         }
     }
 
-    /// Encodes the payload into compact binary form with zero JSON formatting.
+    /// Encodes the payload into compact binary form (`schema_version = 4`) with zero JSON formatting.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::PolicyViolation`] when list counts or serialized length exceed ceilings.
     pub fn encode_binary(&self) -> FractalResult<Vec<u8>> {
-        let mut out = Vec::with_capacity(512);
-        out.extend_from_slice(&1u16.to_le_bytes());
+        let mut out = Vec::with_capacity(768);
+        out.extend_from_slice(&POLICY_PAYLOAD_SCHEMA_VERSION.to_le_bytes());
         out.extend_from_slice(&self.repo_id);
         out.extend_from_slice(&self.revision.to_le_bytes());
         out.push(commit_tier_to_u8(self.commit_floor));
@@ -76,7 +108,6 @@ impl SealedPolicyPayload {
         out.extend_from_slice(&self.updated_at_secs.to_le_bytes());
 
         write_len_str(&mut out, &self.branch_spec.card_canonical_leaf)?;
-        out.push(u8::from(self.branch_spec.allow_legacy_card_read));
         out.push(u8::from(self.branch_spec.require_kebab_case));
         out.extend_from_slice(&self.branch_spec.max_segment_len.to_le_bytes());
         out.push(u8::from(self.branch_spec.enforce_dynamic_leases));
@@ -85,6 +116,12 @@ impl SealedPolicyPayload {
         write_pair_list(&mut out, &self.branch_spec.cell_aliases)?;
         write_str_list(&mut out, &self.branch_spec.facade_types)?;
         write_str_list(&mut out, &self.branch_spec.forbidden_prefixes)?;
+
+        self.hygiene_policy.encode_binary(&mut out)?;
+        self.file_taxonomy.encode_binary(&mut out)?;
+        self.limit_overrides.encode_binary(&mut out)?;
+        self.custom_hooks.encode_binary(&mut out)?;
+        self.log_retention.encode_binary(&mut out)?;
 
         if out.len() > POLICY_MAX_PAYLOAD_LEN {
             return Err(FractalError::PolicyViolation(format!(
@@ -96,17 +133,18 @@ impl SealedPolicyPayload {
         Ok(out)
     }
 
-    /// Decodes a compact binary policy payload with full bounds verification.
+    /// Decodes a compact binary policy payload (`schema_version = 4`) with full bounds verification.
     ///
     /// # Errors
     ///
-    /// Returns [`FractalError::PolicyViolation`] when truncated, corrupted, or trailing bytes exist.
+    /// Returns [`FractalError::PolicyViolation`] when truncated, corrupted, unsupported version,
+    /// or trailing bytes exist.
     pub fn decode_binary(payload: &[u8]) -> FractalResult<Self> {
         let mut cursor = 0usize;
         let schema_ver = read_u16(payload, &mut cursor, "schema_version")?;
-        if schema_ver != 1 {
+        if schema_ver != POLICY_PAYLOAD_SCHEMA_VERSION {
             return Err(FractalError::PolicyViolation(format!(
-                "unsupported sealed policy payload schema version {schema_ver}"
+                "unsupported sealed policy payload schema version {schema_ver} (expected {POLICY_PAYLOAD_SCHEMA_VERSION})"
             )));
         }
         let repo_id = read_fixed_16(payload, &mut cursor, "repo_id")?;
@@ -118,7 +156,6 @@ impl SealedPolicyPayload {
         let updated_at_secs = read_i64(payload, &mut cursor, "updated_at_secs")?;
 
         let card_canonical_leaf = read_len_str(payload, &mut cursor, "card_canonical_leaf")?;
-        let allow_legacy_card_read = read_bool(payload, &mut cursor, "allow_legacy_card_read")?;
         let require_kebab_case = read_bool(payload, &mut cursor, "require_kebab_case")?;
         let max_segment_len = read_u16(payload, &mut cursor, "max_segment_len")?;
         let enforce_dynamic_leases = read_bool(payload, &mut cursor, "enforce_dynamic_leases")?;
@@ -127,6 +164,12 @@ impl SealedPolicyPayload {
         let cell_aliases = read_pair_list(payload, &mut cursor, "cell_aliases")?;
         let facade_types = read_str_list(payload, &mut cursor, "facade_types")?;
         let forbidden_prefixes = read_str_list(payload, &mut cursor, "forbidden_prefixes")?;
+
+        let hygiene_policy = HygienePolicy::decode_binary(payload, &mut cursor)?;
+        let file_taxonomy = FileTaxonomyPolicy::decode_binary(payload, &mut cursor)?;
+        let limit_overrides = FractalLimitOverrides::decode_binary(payload, &mut cursor)?;
+        let custom_hooks = CustomHookRegistry::decode_binary(payload, &mut cursor)?;
+        let log_retention = LogRetentionPolicy::decode_binary(payload, &mut cursor)?;
 
         if cursor != payload.len() {
             return Err(FractalError::PolicyViolation(format!(
@@ -144,7 +187,6 @@ impl SealedPolicyPayload {
             updated_at_secs,
             branch_spec: BranchPolicySpec {
                 card_canonical_leaf,
-                allow_legacy_card_read,
                 require_kebab_case,
                 max_segment_len,
                 enforce_dynamic_leases,
@@ -153,6 +195,11 @@ impl SealedPolicyPayload {
                 facade_types,
                 forbidden_prefixes,
             },
+            hygiene_policy,
+            file_taxonomy,
+            limit_overrides,
+            custom_hooks,
+            log_retention,
         })
     }
 }

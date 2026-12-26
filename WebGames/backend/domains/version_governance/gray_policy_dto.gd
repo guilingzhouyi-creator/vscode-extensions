@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/version_governance/gray_policy_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/version_governance.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/version_governance.json | 信号: EventBus 领域广播
 # 职责说明: 承载服务端下发或配置表定义的灰度分群拓扑，支持用户 ID、渠道、地域、发布环等多维正交判定
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -21,7 +22,7 @@ var target_regions: Array[String] = [] # 允许的地域标识 (如 ["CN_EAST", 
 var target_device_tiers: Array[String] = [] # 允许的设备等级 (如 ["LOW", "MID", "HIGH"])
 var explicit_user_whitelist: Array[String] = [] # 强行白名单用户 ID (100% 命中)
 var explicit_user_blacklist: Array[String] = [] # 强行黑名单用户 ID (100% 拒绝)
-var is_active: bool = true # 策略启用状态 (支持秒级关闭)
+var is_active: bool = true # 策略启用状态（支持即时停用）
 var rollback_version: String = "" # 熔断时的应急回退基线版本
 
 ## 检查是否命中强制白名单

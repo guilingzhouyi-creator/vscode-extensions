@@ -9,20 +9,33 @@
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileExecutionObserver } from '../../../src/core/review/analyzer-execution';
-import { TypeScriptAdapter } from '../../../src/core/ast/typescript-adapter';
+import { OxcAdapter } from '../../../src/core/ast/oxc-adapter';
 import type { LanguageAdapter } from '../../../src/core/ast/multilang';
 import type { Scanner as ScannerType } from '../../../src/core/analyzer';
 import type { Analyzer } from '../../../src/core/types';
 import type { ResolvedAnalyzer } from '../../../src/core/analyzer-registry';
-import { getDefaultConfig } from '../../../src/core/config/config';
+import type { getDefaultConfig as GetDefaultConfigFn } from '../../../src/core/config/config';
+import type { adapterFor as AdapterForFn, hasAdapterFor as HasAdapterForFn } from '../../../src/core/ast/adapters';
+import type { runFileAnalyzers as RunFileAnalyzersFn } from '../../../src/core/scanner/analyzer-runner';
 
-const { Scanner } = createRequire(import.meta.url)('../../../dist/core/analyzer.js') as {
+const requireCjs = createRequire(import.meta.url);
+const { Scanner } = requireCjs('../../../dist/core/analyzer.js') as {
     Scanner: typeof ScannerType;
 };
+const { getDefaultConfig } = requireCjs('../../../dist/core/config/config.js') as {
+    getDefaultConfig: typeof GetDefaultConfigFn;
+};
+const { adapterFor, hasAdapterFor } = requireCjs('../../../dist/core/ast/adapters.js') as {
+    adapterFor: typeof AdapterForFn;
+    hasAdapterFor: typeof HasAdapterForFn;
+};
+const { runFileAnalyzers } = requireCjs('../../../dist/core/scanner/analyzer-runner.js') as {
+    runFileAnalyzers: typeof RunFileAnalyzersFn;
+};
 const content = 'export function value(input: number) { return input + 1; }';
-function scanner(analyzer: Analyzer, parser: 'typescript' | 'oxc' = 'typescript') {
+function scanner(analyzer: Analyzer, parser: 'typescript' | 'oxc' = 'oxc') {
     const engine = new Scanner({
-        ...getDefaultConfig(), root: process.cwd(), parser, cacheEnabled: false,
+        ...getDefaultConfig(process.cwd()), root: process.cwd(), parser, cacheEnabled: false,
         archetype: 'library', logLevel: 'error', bypassPreflight: true,
     });
     const planItem: ResolvedAnalyzer = {
@@ -119,7 +132,6 @@ describe('actual per-file analyzer execution', () => {
     });
 
     it.each([
-        { parser: 'typescript', fast: '0' }, { parser: 'typescript', fast: '1' },
         { parser: 'oxc', fast: '0' }, { parser: 'oxc', fast: '1' },
     ] as const)('keeps $parser parse recovery partial with fast path $fast', async ({ parser, fast }) => {
         vi.stubEnv('AR_FASTPATH', fast);
@@ -141,7 +153,7 @@ describe('actual per-file analyzer execution', () => {
     });
 
     it.each(['lexical', undefined] as const)('keeps precision %s incomplete despite no diagnostics', (precision) => {
-        const native = new TypeScriptAdapter();
+        const native = new OxcAdapter();
         const parsed = native.parse(content, 'a.ts');
         const adapter = Object.assign(Object.create(native) as LanguageAdapter, { precision });
         const result = new FileExecutionObserver('a.ts', []).finish(adapter, parsed, true);
@@ -167,5 +179,57 @@ describe('actual per-file analyzer execution', () => {
         });
         expect(result.execution!.parser.status).toBe('unsupported');
         expect(result.execution!.analyzers[0].status).toBe('partial');
+    });
+
+    it('defaults parser resolution to oxc and routes legacy typescript parser calls to oxc', () => {
+        const cfg = getDefaultConfig(process.cwd());
+        expect(cfg.parser).toBe('oxc');
+        expect(adapterFor('sample.ts').id).toBe('oxc');
+        expect(hasAdapterFor('sample.ts')).toBe(true);
+        expect(adapterFor('sample.ts', 'typescript').id).toBe('oxc');
+        expect(hasAdapterFor('sample.ts', 'typescript')).toBe(true);
+    });
+
+    it('executes unified streaming and batch phases with null cross-file stores', async () => {
+        const cfg = {
+            ...getDefaultConfig(process.cwd()),
+            root: process.cwd(),
+            cacheEnabled: false,
+            bypassPreflight: true,
+        };
+        const streamingAnalyze = vi.fn(() => []);
+        const batchAnalyze = vi.fn(() => []);
+        const plan: ResolvedAnalyzer[] = [
+            {
+                name: 'complexity',
+                instance: { name: 'complexity', analyze: () => [], finalize: streamingAnalyze },
+                factory: () => ({ name: 'complexity', analyze: () => [], finalize: streamingAnalyze }),
+                options: {},
+                modulePath: 'test-streaming',
+            },
+            {
+                name: 'custom-batch',
+                instance: { name: 'custom-batch', requiresSourceFile: false, analyze: batchAnalyze },
+                factory: () => ({ name: 'custom-batch', requiresSourceFile: false, analyze: batchAnalyze }),
+                options: {},
+                modulePath: 'test-batch',
+            },
+        ];
+        const result = await runFileAnalyzers(
+            {
+                config: cfg,
+                plan,
+                logger: { warn: vi.fn(), error: vi.fn() },
+                graph: null,
+                symbolIndex: null,
+                literalIndex: null,
+            },
+            'a.ts',
+            content,
+        );
+        expect(streamingAnalyze).toHaveBeenCalledTimes(1);
+        expect(batchAnalyze).toHaveBeenCalledTimes(1);
+        expect(batchAnalyze.mock.calls[0]?.[0]).toBeUndefined();
+        expect(result.metric?.lines).toBe(1);
     });
 });

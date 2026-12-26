@@ -4,8 +4,8 @@ import {
     TrajectoryRecipeExtractor,
     loadTrajectoryPluginsFromPresets,
     parsePresetTrajectoryPlugin,
-} from '../../../src/core/trajectory/recipeExtractor';
-import type { RefactoringRecipe } from '../../../src/core/trajectory/recipeTypes';
+} from '../../../src/core/trajectory/recipe-extractor';
+import type { RefactoringRecipe } from '../../../src/core/trajectory/recipe-types';
 import { numberMeasurement } from '../../../src/core/review/review-contracts';
 
 function makeProbeRecipe(tags: string[], targetLanguage?: string): RefactoringRecipe {

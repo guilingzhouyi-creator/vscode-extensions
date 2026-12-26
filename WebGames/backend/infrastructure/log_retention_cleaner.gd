@@ -1,13 +1,15 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · Logging & Telemetry)
 # 文件路径: res://backend/infrastructure/log_retention_cleaner.gd
-# 架构定位: Log Collector & Stream Processor
-# 依赖与触发: 上游: 全域业务模块与异常拦截器 | 下游: RingBuffer, FileAccess | 配置: config/infrastructure/log.json | 信号: FATAL/ERROR 级别告警信号
-# 职责说明: 依据 log.json retention 段配置安全扫描并清理超出 max_days 的历史轮转归档文件， 主日志文件永久受保护，带清理间隔节流与磁盘有界收敛保证（有界收敛惯例）。
+# 架构定位: Log Archive Retention Sweeper
+# 依赖与触发: 上游: GameBootstrap, LogFileExporter | 下游: GameConfig, LogConstants, DirAccess
+#           配置: config/infrastructure/log.json | 信号: 无
+# 职责说明: 依据 log.json retention 段配置安全扫描并清理超出 max_days 的过期轮转归档文件，
+#           主日志文件永久受保护，带清理间隔节流与磁盘有界收敛保证（有界收敛惯例）。
 # 退出语义与设计依据: 统一结构化日志留存规范 / 性能基准有界收敛契约
 # ==============================================================================
 
-## LogRetentionCleaner：Log Collector & Stream Processor
+## LogRetentionCleaner：过期日志轮转归档清理器
 class_name LogRetentionCleaner extends RefCounted
 
 # ==============================================================================
@@ -20,6 +22,7 @@ static var _last_sweep: int = 0
 static func reset_state() -> void:
 	_last_sweep = 0
 
+## 读取留存策略并结合节流间隔计算过期截止秒数，禁用或未到间隔则返回 -1
 static func _resolve_cutoff_seconds(now: int, should_force_cleanup: bool) -> int:
 	var retention_config: Dictionary = GameConfig.get_dict(LogConstants.CFG_LOG_TABLE, LogConstants.CFG_PATH_RETENTION, {})
 	if not bool(retention_config.get("enabled", true)):
@@ -33,6 +36,7 @@ static func _resolve_cutoff_seconds(now: int, should_force_cleanup: bool) -> int
 	_last_sweep = now
 	return max_days * LogConstants.SECONDS_PER_DAY
 
+## 判断文件名是否为超出留存期限的轮转归档文件（主日志文件恒返回 false）
 static func _is_expired_archive_file(file_name: String, main_file: String, prefix: String, now: int, cutoff_seconds: int) -> bool:
 	if file_name == main_file or not LogConstants.is_rotated_archive_filename(file_name, prefix):
 		return false

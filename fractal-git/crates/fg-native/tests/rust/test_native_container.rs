@@ -9,15 +9,17 @@
 //!   tests inside the crate could mask through access to private helpers. Every section is
 //!   populated with non-trivial content — an empty section would pass even if its codec were a stub.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fg_core::models::{FileMode, IndexStage, Oid};
 use fg_native::{
-    ContainerBuilder, ContainerView, HeadState, IndexEntry, IndxSection, LayoutMode, MetaSection,
-    OpLogEntry, OpLogParts, OpLogSection, PromSection, PromotionRecord, PromotionStatus, RefRecord,
-    RefsSection, SectionTag, StatCache, WktrSection, WorktreeMode, WorktreeRecord, WorktreeTier,
-    CHALLENGE_NONCE_LEN,
+    ConfSection, ContainerBuilder, ContainerView, HeadState, IndexEntry, IndxSection, LayoutMode,
+    MetaSection, OpLogEntry, OpLogParts, OpLogSection, PromSection, PromotionRecord,
+    PromotionStatus, RefRecord, RefsSection, SectionTag, StatCache, WktrSection, WorktreeMode,
+    WorktreeRecord, WorktreeTier, CHALLENGE_NONCE_LEN,
 };
 
 /// Monotonic counter keeping scratch file names unique across parallel test threads.
@@ -44,12 +46,13 @@ fn oid_from(seed: u8) -> Oid {
     Oid::from_bytes(raw)
 }
 
-/// The seven mandatory sections, each fully populated.
+/// The eight mandatory sections, each fully populated.
 struct Fixture {
     meta: MetaSection,
     head: HeadState,
     refs: RefsSection,
     indx: IndxSection,
+    conf: ConfSection,
     oplog: OpLogSection,
     prom: PromSection,
     wktr: WktrSection,
@@ -57,7 +60,7 @@ struct Fixture {
 
 /// Adds every section the container format mandates.
 fn add_all_mandatory_sections(builder: &mut ContainerBuilder, fixture: &Fixture) {
-    let sections: [(SectionTag, Vec<u8>); 7] = [
+    let sections: [(SectionTag, Vec<u8>); 8] = [
         (
             SectionTag::Meta,
             fixture.meta.encode().expect("encode meta"),
@@ -73,6 +76,10 @@ fn add_all_mandatory_sections(builder: &mut ContainerBuilder, fixture: &Fixture)
         (
             SectionTag::Indx,
             fixture.indx.encode().expect("encode indx"),
+        ),
+        (
+            SectionTag::Conf,
+            fixture.conf.encode().expect("encode conf"),
         ),
         (
             SectionTag::OpLog,
@@ -145,6 +152,7 @@ fn assemble() -> (Fixture, Vec<u8>) {
     let root_op = OpLogEntry::new(OpLogParts {
         parent_ids: Vec::new(),
         head_oid: Some(oid_from(0x11)),
+        head_target: Some("refs/heads/main".to_owned()),
         branches: vec![("refs/heads/main".to_owned(), oid_from(0x11))],
         staged_promotions: Vec::new(),
         timestamp_ms: 1_726_000_000_000,
@@ -156,6 +164,7 @@ fn assemble() -> (Fixture, Vec<u8>) {
     let tip_op = OpLogEntry::new(OpLogParts {
         parent_ids: vec![root_op.op_id],
         head_oid: Some(oid_from(0x77)),
+        head_target: Some("refs/heads/main".to_owned()),
         branches: vec![("refs/heads/main".to_owned(), oid_from(0x77))],
         staged_promotions: vec!["promo-1".to_owned()],
         timestamp_ms: 1_726_000_060_000,
@@ -219,14 +228,29 @@ fn assemble() -> (Fixture, Vec<u8>) {
         scopes: vec!["docs/".to_owned()],
         is_full: false,
         tier: WorktreeTier::Warm,
+        fractal_ref: None,
+        projection_tier: None,
+        exclude_patterns: Vec::new(),
+        writable_file_count: 0,
+        materialized_file_count: 0,
+        materialized_bytes: 0,
+        locked: false,
+        lock_reason: None,
     })
     .expect("upsert virtual agent");
+
+    let mut conf = ConfSection::new();
+    conf.set("conflict", None, "mode", "agent-algebraic")
+        .expect("set conflict mode");
+    conf.set("user", None, "name", "Taxis Architect")
+        .expect("set user name");
 
     let fixture = Fixture {
         meta,
         head,
         refs,
         indx,
+        conf,
         oplog,
         prom,
         wktr,
@@ -370,11 +394,12 @@ fn tampering_with_an_operation_record_is_caught_by_identity_recomputation() {
     assert_ne!(tampered, original_payload, "tamper must change the bytes");
 
     let mut builder = ContainerBuilder::new();
-    let sections: [(SectionTag, Vec<u8>); 7] = [
+    let sections: [(SectionTag, Vec<u8>); 8] = [
         (SectionTag::Meta, fixture.meta.encode().expect("meta")),
         (SectionTag::Head, fixture.head.encode().expect("head")),
         (SectionTag::Refs, fixture.refs.encode().expect("refs")),
         (SectionTag::Indx, fixture.indx.encode().expect("indx")),
+        (SectionTag::Conf, fixture.conf.encode().expect("conf")),
         (SectionTag::OpLog, tampered),
         (SectionTag::Prom, fixture.prom.encode().expect("prom")),
         (SectionTag::Wktr, fixture.wktr.encode().expect("wktr")),

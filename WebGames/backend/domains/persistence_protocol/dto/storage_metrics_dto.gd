@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/persistence_protocol/dto/storage_metrics_dto.gd
 # 架构定位: Value Object DTO / Dual-Domain Storage Telemetry Metrics Model
-# 依赖与触发: 上游: PrimaryStorageEngine, AuxiliaryWorkerPool, FrameBudgetDispatcher | 下游: TelemetryEngine, AuditDashboard
+# 依赖与触发: 上游: PrimaryStorageEngine, AuxiliaryWorkerPool, FrameBudgetDispatcher | 下游:
+# TelemetryEngine, AuditDashboard
 # 职责说明: 双域储存观测指标传输对象：承载九维核心运行时监控度量，
 #           用于量化分析启动耗时、IO 等待、流控吞吐与内存压力。
 # 退出语义与设计依据: 双域储存架构观测指标看板规范

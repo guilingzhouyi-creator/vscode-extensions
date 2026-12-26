@@ -15,8 +15,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { AgentAttributionTracker } from '../../src/core/trajectory/agentAttribution';
-import { PatchArbiter } from '../../src/core/trajectory/patchArbiter';
+import { AgentAttributionTracker } from '../../src/core/trajectory/agent-attribution';
+import { PatchArbiter } from '../../src/core/trajectory/patch-arbiter';
 import { aggregateWeeklySummaries } from '../../src/core/trajectory/trajectory-compactor';
 import type { FileRevision } from '../../src/core/trajectory/types';
 import type { WeeklyTrajectorySummary } from '../../src/core/trajectory/eloc-types';

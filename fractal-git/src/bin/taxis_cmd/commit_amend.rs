@@ -27,8 +27,28 @@ pub(crate) struct AmendState {
     pub(crate) detached_head: bool,
 }
 
-/// Loads the existing commit record targeted by `--amend`.
-pub(crate) fn load_amend_state(ctx: &CliContext, target_ref: &FractalRef) -> AmendState {
+/// Inputs required to materialize an `--amend` commit reusing pre-opened repository state.
+pub(crate) struct AmendMaterializeSpec<'a> {
+    pub(crate) odb: &'a LooseOdb,
+    pub(crate) state: &'a AmendState,
+    pub(crate) git_dir: &'a Path,
+    pub(crate) declared_files: &'a [&'a str],
+    pub(crate) staged_files: &'a [String],
+    pub(crate) work_root: &'a Path,
+    pub(crate) repo_view: Option<&'a super::repo_view::RepoView>,
+    pub(crate) cached_index: Option<&'a super::native_index::StagingIndex>,
+    pub(crate) message: &'a str,
+    pub(crate) author_override: &'a GitSignature,
+    pub(crate) committer: &'a GitSignature,
+    pub(crate) reset_author: bool,
+}
+
+/// Loads the existing commit record targeted by `--amend`, reusing `repo_view` when already opened.
+pub(crate) fn load_amend_state(
+    ctx: &CliContext,
+    target_ref: &FractalRef,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> AmendState {
     let ref_store = DiskRefStore::new(&ctx.git_dir);
     let target_name = target_ref.to_git_ref();
     let (amended_oid, detached_head) = match ref_store.get_ref(&target_name) {
@@ -38,7 +58,14 @@ pub(crate) fn load_amend_state(ctx: &CliContext, target_ref: &FractalRef) -> Ame
             _ => fail_fatal("You have nothing to amend."),
         },
     };
-    let view = super::repo_view::RepoView::open_or_exit(ctx);
+    let owned_view;
+    let view = match repo_view {
+        Some(existing) => existing,
+        None => {
+            owned_view = super::repo_view::RepoView::open_or_exit(ctx);
+            &owned_view
+        }
+    };
     let commit_obj = match view.object(&amended_oid) {
         Ok(obj) => obj,
         Err(err) => fail_fatal(format!("load commit '{amended_oid}': {err}")),
@@ -57,22 +84,28 @@ pub(crate) fn load_amend_state(ctx: &CliContext, target_ref: &FractalRef) -> Ame
 /// Builds a replacement commit preserving `state.record.parents` when amending.
 pub(crate) fn materialize_amend_commit(
     ctx: &CliContext,
-    odb: &LooseOdb,
-    state: &AmendState,
-    index_inputs: (&Path, &[&str], &[String], &Path),
-    identity_and_msg: (&str, &GitSignature, &GitSignature, bool),
+    spec: &AmendMaterializeSpec<'_>,
 ) -> fractal_git::MaterializedCommit {
-    let (index_file, declared_files, staged_files, work_root) = index_inputs;
-    let (message, author_override, committer, reset_author) = identity_and_msg;
+    let odb = spec.odb;
+    let state = spec.state;
     let mut index_tree = fg_index::InMemoryIndexTree::new();
     let mut blob_oids = Vec::new();
     let mut modes = Vec::new();
 
-    if declared_files.is_empty() && index_file.is_file() {
-        let loaded = match fg_index::GitIndex::load(index_file) {
-            Ok(idx) => idx,
-            Err(err) => fail_io("load git index for amend", err),
-        };
+    let owned_index;
+    let loaded_index = if spec.declared_files.is_empty() {
+        if let Some(existing) = spec.cached_index {
+            Some(existing)
+        } else {
+            owned_index = super::native_index::StagingIndex::load(spec.git_dir)
+                .unwrap_or_else(|err| fail_io("load staging index for amend", err));
+            owned_index.as_ref()
+        }
+    } else {
+        None
+    };
+
+    if let Some(loaded) = loaded_index.filter(|idx| !idx.entries().is_empty()) {
         for entry in loaded
             .entries()
             .iter()
@@ -85,8 +118,15 @@ pub(crate) fn materialize_amend_commit(
             modes.push(entry.mode);
         }
     } else {
-        let view = super::repo_view::RepoView::open_or_exit(ctx);
-        if let Ok(base_files) = super::tree_view::flatten_commit_tree(&view, &state.amended_oid) {
+        let owned_view;
+        let view = match spec.repo_view {
+            Some(existing) => existing,
+            None => {
+                owned_view = super::repo_view::RepoView::open_or_exit(ctx);
+                &owned_view
+            }
+        };
+        if let Ok(base_files) = super::tree_view::flatten_commit_tree(view, &state.amended_oid) {
             for (path, te) in base_files {
                 if let Err(err) = index_tree.stage_oid(&path, te.mode, te.oid) {
                     fail_io("stage base entry for amend", err);
@@ -95,8 +135,8 @@ pub(crate) fn materialize_amend_commit(
         }
         stage_worktree_files_for_amend(
             odb,
-            work_root,
-            staged_files,
+            spec.work_root,
+            spec.staged_files,
             (&mut index_tree, &mut blob_oids, &mut modes),
         );
     }
@@ -105,8 +145,8 @@ pub(crate) fn materialize_amend_commit(
         Ok(oid) => oid,
         Err(err) => fail_io("persist amended tree", err),
     };
-    let effective_author = if reset_author || ctx.args.iter().any(|a| a == "--human") {
-        author_override.clone()
+    let effective_author = if spec.reset_author || ctx.args.iter().any(|a| a == "--human") {
+        spec.author_override.clone()
     } else {
         GitSignature::new(
             state.record.author_name.clone(),
@@ -118,8 +158,8 @@ pub(crate) fn materialize_amend_commit(
         tree_oid,
         state.record.parents.clone(),
         effective_author,
-        committer.clone(),
-        message,
+        spec.committer.clone(),
+        spec.message,
         None,
     );
     let commit_oid = match fg_storage::commit_materializer::persist_commit_object(&commit, odb) {

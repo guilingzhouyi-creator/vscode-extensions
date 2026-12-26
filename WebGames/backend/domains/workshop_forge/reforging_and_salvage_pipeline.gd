@@ -2,22 +2,33 @@
 # 模块归属: 业务领域层 (Domains · 经济、交易与物流集群 (Economy & Trade))
 # 文件路径: res://backend/domains/workshop_forge/reforging_and_salvage_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy | 配置: config/domains/workshop.json | 信号: EventBus 领域广播
-# 职责说明: 词条洗练随机重掷与装备分解返还强化材料与金币 词条池/返还率由 config/domains/workshop.json 驱动，文案由 narratives/workshop.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy | 配置:
+# config/domains/workshop.json | 信号: EventBus 领域广播
+# 职责说明: 词条洗练随机重掷与装备分解返还强化材料与金币 词条池/返还率由 config/domains/workshop.json 驱动，文案由
+# narratives/workshop.json 驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
 ## ReforgingAndSalvagePipeline：Business Pipeline / Transaction Safe Orchestrator
 class_name ReforgingAndSalvagePipeline extends RefCounted
 
+const DEFAULT_REFORGE_AFFIX_COUNT: int = 2
+const DEFAULT_LOCK_CRYSTAL_COST: int = 1
+const DEFAULT_STAT_MIN: float = 2.0
+const DEFAULT_STAT_MAX: float = 8.0
+const DEFAULT_SLASH_MIN: float = 0.05
+const DEFAULT_SLASH_MAX: float = 0.20
+const DEFAULT_MANA_MIN: float = 0.05
+const DEFAULT_MANA_MAX: float = 0.15
+
 ## 洗练词缀池（domains.workshop reforge/pool 配置驱动）
 static func _pool() -> Array:
-	return GameConfig.get_array("domains.workshop", "reforge/pool", [
-		{"bonus_str": [2.0, 8.0]},
-		{"bonus_int": [2.0, 8.0]},
-		{"bonus_agi": [2.0, 8.0]},
-		{"slash_boost": [0.05, 0.20]},
-		{"mana_efficiency": [0.05, 0.15]}
+	return GameConfig.get_array(GameConfigTables.DOMAINS_WORKSHOP, "reforge/pool", [
+		{"bonus_str": [DEFAULT_STAT_MIN, DEFAULT_STAT_MAX]},
+		{"bonus_int": [DEFAULT_STAT_MIN, DEFAULT_STAT_MAX]},
+		{"bonus_agi": [DEFAULT_STAT_MIN, DEFAULT_STAT_MAX]},
+		{"slash_boost": [DEFAULT_SLASH_MIN, DEFAULT_SLASH_MAX]},
+		{"mana_efficiency": [DEFAULT_MANA_MIN, DEFAULT_MANA_MAX]}
 	])
 
 ## rng 为空时回退共享实例；传入实例即可复现洗练结果。
@@ -35,7 +46,7 @@ static func reforge_affixes(
 	var existing_affixes: Array = equipment_item.affix_sockets.get("dynamic_affixes", [])
 	if lock_count < 0 or lock_count > existing_affixes.size():
 		return {"success": false, "error_code": "INVALID_LOCK_COUNT"}
-	var affix_count := GameConfig.get_int("domains.workshop", "reforge/affix_count", 2)
+	var affix_count := GameConfig.get_int(GameConfigTables.DOMAINS_WORKSHOP, "reforge/affix_count", DEFAULT_REFORGE_AFFIX_COUNT)
 	var roll_slots := affix_count - lock_count
 	if roll_slots <= 0:
 		# 锁定数覆盖全部词缀槽 → 无任何可重掷槽位，属调用方参数错误，拒绝且不扣费
@@ -44,7 +55,7 @@ static func reforge_affixes(
 		# 保护符/守护石消耗完整扣费：按配置每锁一条收取魔单晶，同一事务内扣除
 		if wallet == null:
 			return {"success": false, "error_code": "MISSING_CONTEXT"}
-		var lock_cost_per := GameConfig.get_int("domains.workshop", "reforge/lock_cost_mana_monocrystals", 1)
+		var lock_cost_per := GameConfig.get_int(GameConfigTables.DOMAINS_WORKSHOP, "reforge/lock_cost_mana_monocrystals", DEFAULT_LOCK_CRYSTAL_COST)
 		var total_lock_cost := lock_cost_per * lock_count
 		if wallet.mana_monocrystals < total_lock_cost:
 			return {"success": false, "error_code": "INSUFFICIENT_RESOURCES"}
@@ -69,6 +80,7 @@ static func reforge_affixes(
 	)
 	return {"success": true, "affixes": new_affixes, "locked_count": lock_count}
 
+## 按词条配置范围随机采样或直接赋值生成单条重铸词条属性
 static func _craft_affix_from_entry(entry: Dictionary, reforge_rng: DeterministicRNG) -> Dictionary:
 	var crafted := {}
 	for attribute_key in entry:
@@ -86,6 +98,7 @@ static func salvage_equipment(
 	inventory: WearableInventoryAggregate,
 	library: AccountItemLibrary = null
 ) -> Dictionary:
+	# 1. 校验上下文与锁定状态，记录库存快照后移除待分解装备
 	if equipment_item == null or wallet == null or inventory == null:
 		return {"success": false, "error_code": "MISSING_CONTEXT"}
 	if equipment_item.container_state == "LOCKED":
@@ -101,13 +114,14 @@ static func salvage_equipment(
 			"transaction_id": equipment_item.item_id
 		})
 
+	# 2. 计算返还铜币与魔晶并入账；入账失败时按快照恢复库存
 	var refund_rate := clampf(GameConfig.get_float("domains.workshop", "salvage/refund_rate", 0.5), 0.0, 1.0)
 	var gold_rate := GameConfig.get_int("domains.currency", "rates/gold", 10000)
 	var refund_copper := int(equipment_item.market_base_price * gold_rate * refund_rate)
 	var enhance_level: int = int(equipment_item.combat_metrics.get("enhance_level", 0))
 	var divisor := maxf(1.0, GameConfig.get_float("domains.workshop", "salvage/crystal_divisor", 3.0))
 	var refunded_crystals := int(floor(float(enhance_level) / divisor))
-	var wallet_result := wallet.apply_delta({"copper": refund_copper, "mana_monocrystals": refunded_crystals})
+	var wallet_result := wallet.apply_transaction({"copper": refund_copper, "mana_monocrystals": refunded_crystals})
 	if not wallet_result.get("success", false):
 		inventory.restore(inventory_snapshot)
 		return {"success": false, "error_code": "SALVAGE_NOT_ATOMIC"}

@@ -14,7 +14,7 @@ pub const POLICY_REPO_ID_LEN: usize = 16;
 
 const MAX_POLICY_LIST_ITEMS: usize = 256;
 
-pub(super) fn commit_tier_from_u8(value: u8) -> FractalResult<EnforcementTier> {
+pub(crate) fn commit_tier_from_u8(value: u8) -> FractalResult<EnforcementTier> {
     match value {
         0 => Ok(EnforcementTier::Native),
         1 => Ok(EnforcementTier::Conventional),
@@ -44,7 +44,7 @@ fn take_slice<'a>(
     Ok(slice)
 }
 
-pub(super) fn read_u8(
+pub(crate) fn read_u8(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -52,7 +52,7 @@ pub(super) fn read_u8(
     Ok(take_slice(payload, cursor, 1, field)?[0])
 }
 
-pub(super) fn read_bool(
+pub(crate) fn read_bool(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -66,7 +66,7 @@ pub(super) fn read_bool(
     }
 }
 
-pub(super) fn read_u16(
+pub(crate) fn read_u16(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -75,7 +75,16 @@ pub(super) fn read_u16(
     Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
-pub(super) fn read_u64(
+pub(crate) fn read_u32(
+    payload: &[u8],
+    cursor: &mut usize,
+    field: &'static str,
+) -> FractalResult<u32> {
+    let bytes = take_slice(payload, cursor, 4, field)?;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+pub(crate) fn read_u64(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -86,7 +95,7 @@ pub(super) fn read_u64(
     Ok(u64::from_le_bytes(word))
 }
 
-pub(super) fn read_i64(
+pub(crate) fn read_i64(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -97,7 +106,7 @@ pub(super) fn read_i64(
     Ok(i64::from_le_bytes(word))
 }
 
-pub(super) fn read_fixed_16(
+pub(crate) fn read_fixed_16(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -108,7 +117,7 @@ pub(super) fn read_fixed_16(
     Ok(fixed)
 }
 
-pub(super) fn read_len_str(
+pub(crate) fn read_len_str(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -118,7 +127,7 @@ pub(super) fn read_len_str(
     let decoded = std::str::from_utf8(raw).map_err(|utf_err| {
         FractalError::PolicyViolation(format!("non-UTF8 policy string in '{field}': {utf_err}"))
     })?;
-    if decoded.as_bytes().contains(&0) {
+    if crate::simd::contains_zero_byte_simd(decoded.as_bytes()) {
         return Err(FractalError::PolicyViolation(format!(
             "NUL byte inside policy string '{field}'"
         )));
@@ -126,7 +135,7 @@ pub(super) fn read_len_str(
     Ok(decoded.to_owned())
 }
 
-pub(super) fn read_str_list(
+pub(crate) fn read_str_list(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,
@@ -144,7 +153,7 @@ pub(super) fn read_str_list(
     Ok(entries)
 }
 
-pub(super) fn read_pair_list(
+pub(crate) fn read_pair_list(
     payload: &[u8],
     cursor: &mut usize,
     field: &'static str,

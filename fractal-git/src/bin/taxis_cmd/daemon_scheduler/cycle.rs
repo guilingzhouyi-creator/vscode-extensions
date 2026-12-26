@@ -6,22 +6,27 @@
 //! Responsibilities: Keep hot session lock intervals minimal while supporting explicit `--ref`.
 //! Exit Semantics & Design Rationale: Groups cycle inputs in [`CycleDispatchArgs`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use fg_algorithms::scoring::ProjectArchetype;
 use fg_core::error::{FractalError, FractalResult};
+use fg_core::models::Oid;
 use fg_core::traits::RefStore;
+use fg_storage::OdbRouter;
 use fg_topology::refs::DiskRefStore;
 use fractal_git::LooseOdb;
 
 use crate::taxis_cmd::daemon::daemon_runtime::DaemonHotSession;
 
 use super::materialize::{materialize_cloned_snapshot, MaterializeArgs};
+use super::ref_queries::resolve_audit_target_ref;
 use super::snapshot_clone::{
-    clone_snapshot_under_lock, load_commit_tree_entries, read_ordered_blobs, resolve_repo_name,
+    build_snapshot_outside_lock, load_commit_tree_entries, read_ordered_blobs, resolve_repo_name,
     ClonedSnapshotData,
 };
+use super::wal_telemetry::touch_matching_tree_baseline;
 use super::SchedulerTelemetry;
 
 pub(super) struct CycleDispatchArgs<'a> {
@@ -37,7 +42,21 @@ pub(super) fn dispatch_scheduled_cycle(
     args: &CycleDispatchArgs<'_>,
 ) -> FractalResult<Option<String>> {
     if let Some(ref_name) = args.source_ref {
-        if let Some(cloned) = load_committed_ref_snapshot(args.git_dir, ref_name)? {
+        let odb = LooseOdb::new(args.git_dir);
+        if let Some(tree) = load_committed_audit_tree(&odb, args.git_dir, ref_name)? {
+            if !args.force {
+                let audit_ref = resolve_audit_target_ref(Some(ref_name)).to_git_ref();
+                if touch_matching_tree_baseline(args.telemetry, &audit_ref, tree.tree_oid) {
+                    return Ok(None);
+                }
+            }
+            let router = args
+                .session
+                .lock()
+                .ok()
+                .and_then(|guard| guard.snapshot_for_audit().ok())
+                .and_then(|snap| snap.odb_router);
+            let cloned = tree.read_blobs(&odb, args.git_dir, router.as_deref());
             return materialize_cloned_snapshot(MaterializeArgs {
                 git_dir: args.git_dir,
                 telemetry: args.telemetry,
@@ -74,13 +93,13 @@ pub fn execute_background_audit_cycle(
 }
 
 fn run_session_audit_cycle(args: &CycleDispatchArgs<'_>) -> FractalResult<Option<String>> {
-    let cloned = {
-        let mut guard = args.session.lock().map_err(|_| {
+    let snap = {
+        let guard = args.session.lock().map_err(|_| {
             FractalError::PolicyViolation(String::from("daemon session mutex poisoned"))
         })?;
-        guard.refresh_from_disk_if_stale();
-        clone_snapshot_under_lock(args.git_dir, &guard)?
+        guard.snapshot_for_audit()?
     };
+    let cloned = build_snapshot_outside_lock(args.git_dir, snap)?;
     materialize_cloned_snapshot(MaterializeArgs {
         git_dir: args.git_dir,
         telemetry: args.telemetry,
@@ -120,39 +139,62 @@ pub(super) fn load_committed_ref_snapshot(
     source_ref: &str,
 ) -> FractalResult<Option<ClonedSnapshotData>> {
     let odb = LooseOdb::new(git_dir);
+    Ok(load_committed_audit_tree(&odb, git_dir, source_ref)?
+        .map(|tree| tree.read_blobs(&odb, git_dir, None)))
+}
+
+struct CommittedAuditTree {
+    head_ref: String,
+    commit_oid: Oid,
+    tree_oid: Oid,
+    ordered: BTreeMap<String, Oid>,
+}
+
+impl CommittedAuditTree {
+    fn read_blobs(
+        self,
+        odb: &LooseOdb,
+        git_dir: &Path,
+        router_opt: Option<&OdbRouter>,
+    ) -> ClonedSnapshotData {
+        let (files, manifest_paths) = read_ordered_blobs(odb, router_opt, &self.ordered);
+        ClonedSnapshotData {
+            repository_id: resolve_repo_name(git_dir),
+            head_ref: Some(self.head_ref),
+            head_commit_oid: Some(self.commit_oid),
+            tree_oid: self.tree_oid,
+            parent_oids: vec![self.commit_oid],
+            ordered: self.ordered,
+            files,
+            manifest_paths,
+        }
+    }
+}
+
+fn load_committed_audit_tree(
+    odb: &LooseOdb,
+    git_dir: &Path,
+    source_ref: &str,
+) -> FractalResult<Option<CommittedAuditTree>> {
+    let ref_store = DiskRefStore::new(git_dir);
     let resolved_head_ref = if source_ref == "HEAD" {
-        std::fs::read_to_string(git_dir.join("HEAD"))
-            .ok()
-            .map(|raw| {
-                raw.trim()
-                    .strip_prefix("ref:")
-                    .map_or(raw.trim(), str::trim)
-                    .to_owned()
-            })
+        ref_store.read_symbolic_ref("HEAD").ok().flatten()
     } else {
         None
     };
     let commit_oid = if let Some(ref head_target) = resolved_head_ref {
-        DiskRefStore::new(git_dir)
-            .get_ref(head_target)
-            .ok()
-            .flatten()
+        ref_store.get_ref(head_target).ok().flatten()
     } else {
-        DiskRefStore::new(git_dir).get_ref(source_ref)?
+        ref_store.get_ref(source_ref)?
     };
     let Some(commit_id) = commit_oid else {
         return Ok(None);
     };
-    let (ordered, tree_oid) = load_commit_tree_entries(&odb, &commit_id)?;
-    let (files, manifest_paths) = read_ordered_blobs(&odb, &ordered);
-    Ok(Some(ClonedSnapshotData {
-        repository_id: resolve_repo_name(git_dir),
-        head_ref: resolved_head_ref.or_else(|| Some(source_ref.to_owned())),
-        head_commit_oid: Some(commit_id),
+    let (ordered, tree_oid) = load_commit_tree_entries(odb, &commit_id)?;
+    Ok(Some(CommittedAuditTree {
+        head_ref: resolved_head_ref.unwrap_or_else(|| source_ref.to_owned()),
+        commit_oid: commit_id,
         tree_oid,
-        parent_oids: vec![commit_id],
         ordered,
-        files,
-        manifest_paths,
     }))
 }

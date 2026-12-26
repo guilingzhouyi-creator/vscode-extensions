@@ -54,7 +54,7 @@ import {
     type FileQualityScore,
     type FusionWeights,
 } from '../scoring';
-import { extractDomainName } from '../architecture/roleInference';
+import { extractDomainName } from '../architecture/role-inference';
 import { defaultAdaptiveSupervisor } from '../praxis/feedback-adaptive-supervisor';
 import { classifyElasticDebtTier } from '../intelligence/elastic-debt-budget';
 import {

@@ -2,13 +2,26 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/lifecycle_physiology/character_physiology_sheet.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/lifecycle.json | 信号: EventBus 领域广播
-# 职责说明: 统一六维属性模型（三层结构）+ 三大综合生理指标 + 寿命年轮 + 体质/资质。 - L1 等级层：attribute_levels（统一 1~6 级）+ attribute_progress（区间内连续值）； - L2 中间系数结构层（阅历修饰层）：experience_reshape，心核洗点重置，预留阅历联动； - L3 底层实际值域：dynamic_adjustments（随机动态加点永久实际值偏移，洗点不逆转）； - 实际值统一经 AttributeConversionEngine 换算（等级/系数/规则全配置驱动）。 生理初值由 config/lifecycle.json 的 physiology_defaults 段驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/lifecycle.json | 信号: EventBus 领域广播
+# 职责说明: 统一六维属性模型（三层结构）+ 三大综合生理指标 + 寿命年轮 + 体质/资质。 - L1 等级层：attribute_levels（统一 1~6 级）+
+# attribute_progress（区间内连续值）； - L2 中间系数结构层（阅历修饰层）：experience_reshape，心核洗点重置，预留阅历联动； - L3 底层实际值域：
+# dynamic_adjustments（随机动态加点永久实际值偏移，洗点不逆转）； - 实际值统一经 AttributeConversionEngine 换算（等级/系数/规则全配置驱动）。
+# 生理初值由 config/lifecycle.json 的 physiology_defaults 段驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
 ## CharacterPhysiologySheet：Domain Logic Component
 class_name CharacterPhysiologySheet extends RefCounted
+
+const DOMAIN_LIFECYCLE_CONFIG: String = "domains.lifecycle"
+const DEFAULT_HEART_CORE_INTEGRITY: float = 1.0
+const DEFAULT_SOMATIC_FUNCTION: float = 100.0
+const DEFAULT_MENTAL_STRESS_FACTOR: float = 0.0
+const DEFAULT_INITIAL_AGE_YEARS: float = 20.0
+const DEFAULT_LIFESPAN_SCALE: float = 1.0
+const PROGRESS_MIN: float = 0.0
+const PROGRESS_MAX: float = 1.0
 
 enum PhysicalConstitution {
 	EXOTIC_BODY, # 异体 (坚韧抗毒)
@@ -43,15 +56,15 @@ var base_coefficients: Dictionary = {}
 var dynamic_adjustments: Dictionary = {}
 
 # 三大综合生理指标
-var heart_core_integrity: float = GameConfig.get_float("domains.lifecycle", "physiology_defaults/heart_core_integrity", 1.0) # 0.0 ~ 1.0 (心核活力)
-var somatic_function: float = GameConfig.get_float("domains.lifecycle", "physiology_defaults/somatic_function", 100.0)   # 0.0 ~ 100.0 (肉身机能 SF)
-var mental_stress_factor: float = GameConfig.get_float("domains.lifecycle", "physiology_defaults/mental_stress_factor", 0.0) # 0.0 ~ 100.0 (狂暴/精神压力 MSF)
+var heart_core_integrity: float = GameConfig.get_float(DOMAIN_LIFECYCLE_CONFIG, "physiology_defaults/heart_core_integrity", DEFAULT_HEART_CORE_INTEGRITY) # 0.0 ~ 1.0 (心核活力)
+var somatic_function: float = GameConfig.get_float(DOMAIN_LIFECYCLE_CONFIG, "physiology_defaults/somatic_function", DEFAULT_SOMATIC_FUNCTION)   # 0.0 ~ 100.0 (肉身机能 SF)
+var mental_stress_factor: float = GameConfig.get_float(DOMAIN_LIFECYCLE_CONFIG, "physiology_defaults/mental_stress_factor", DEFAULT_MENTAL_STRESS_FACTOR) # 0.0 ~ 100.0 (狂暴/精神压力 MSF)
 
 # 寿命与年轮
-var raw_chronological_age: float = GameConfig.get_float("domains.lifecycle", "physiology_defaults/raw_chronological_age", 20.0)
-var lifespan_scale: float = GameConfig.get_float("domains.lifecycle", "physiology_defaults/lifespan_scale", 1.0) # 人类=1.0 (寿命100), 精灵=5.0 (寿命500), 龙族=10.0 (寿命1000)
-var constitution_type: int = GameConfig.get_int("domains.lifecycle", "physiology_defaults/constitution_type", 1)
-var mana_aptitude: int = GameConfig.get_int("domains.lifecycle", "physiology_defaults/mana_aptitude", 1)
+var raw_chronological_age: float = GameConfig.get_float(DOMAIN_LIFECYCLE_CONFIG, "physiology_defaults/raw_chronological_age", DEFAULT_INITIAL_AGE_YEARS)
+var lifespan_scale: float = GameConfig.get_float(DOMAIN_LIFECYCLE_CONFIG, "physiology_defaults/lifespan_scale", DEFAULT_LIFESPAN_SCALE) # 人类=1.0 (寿命100), 精灵=5.0 (寿命500), 龙族=10.0 (寿命1000)
+var constitution_type: int = GameConfig.get_int(DOMAIN_LIFECYCLE_CONFIG, "physiology_defaults/constitution_type", 1)
+var mana_aptitude: int = GameConfig.get_int(DOMAIN_LIFECYCLE_CONFIG, "physiology_defaults/mana_aptitude", 1)
 
 # ==============================================================================
 # 统一属性访问器（等级域 + 实际值域，唯一合法入口）
@@ -69,11 +82,11 @@ func set_level(attribute_name: String, level: int) -> bool:
 
 ## 获取指定属性在当前等级内的连续进度值
 func get_progress(attribute_name: String) -> float:
-	return float(attribute_progress.get(attribute_name, 0.0))
+	return float(attribute_progress.get(attribute_name, PROGRESS_MIN))
 
 ## 更新指定属性在当前等级内的连续进度值
 func set_progress(attribute_name: String, progress: float) -> void:
-	attribute_progress[attribute_name] = clamp(progress, 0.0, 1.0)
+	attribute_progress[attribute_name] = clamp(progress, PROGRESS_MIN, PROGRESS_MAX)
 
 ## 先天基础系数（身世种族 × 天赋修正，缺省回退配置种族系数）
 func get_base_coefficient(attribute_name: String) -> float:

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/world_mod_affinity_manager.gd
 # 架构定位: Domain Service / World Mod Binding Manager
-# 依赖与触发: 上游: WorldGatewayFSM | 下游: WorldArchiveRepository, WorldInstance | 配置: config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: WorldGatewayFSM | 下游: WorldArchiveRepository, WorldInstance | 配置:
+# config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
 # 职责说明: 管理单机世界专属的 MOD 锁文件，执行初次绑定固化、一致性校验与安全降级防坏档守卫
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -155,6 +156,7 @@ func diagnose_world_mods(world_id: String, installed_packs: Array) -> Dictionary
 	}
 
 
+## 校验单条锁定模组的缺失状态、内容摘要及版本漂移
 func _collect_lock_entry_drift(
 	locked_pack: Variant,
 	installed_index: Dictionary,
@@ -270,6 +272,7 @@ func verify_and_bind_world_mods(world_id: String, installed_packs: Array, should
 	}
 
 
+## 判断待锁定包数组是否缺少版本或 SHA-256 摘要需要补全
 func _should_enrich_lock_entries(active_packs: Array) -> bool:
 	for pack_entry in active_packs:
 		if pack_entry is String:
@@ -282,6 +285,7 @@ func _should_enrich_lock_entries(active_packs: Array) -> bool:
 	return false
 
 
+## 按 pack_id 建立原始已安装包对象或字典的查找映射
 func _build_raw_installed_map(installed_packs: Array) -> Dictionary:
 	var raw_installed_map: Dictionary = {}
 	for installed_pack in installed_packs:
@@ -291,6 +295,7 @@ func _build_raw_installed_map(installed_packs: Array) -> Dictionary:
 	return raw_installed_map
 
 
+## 收集已安装包声明摘要与实算摘要不一致的条目
 func _collect_installed_integrity_drifts(installed_packs: Array) -> Array[Dictionary]:
 	var integrity_drifts: Array[Dictionary] = []
 	for installed_pack in installed_packs:
@@ -304,6 +309,7 @@ func _collect_installed_integrity_drifts(installed_packs: Array) -> Array[Dictio
 	return integrity_drifts
 
 
+## 判断缺失包列表是否包含官方基础包或全量转换关键包
 func _has_critical_missing_pack(missing_packs: Array[String], locked_packs: Array) -> bool:
 	var locked_profile_map: Dictionary = {}
 	for locked_entry in locked_packs:

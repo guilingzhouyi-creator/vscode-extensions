@@ -24,10 +24,10 @@ import type {
     AgentActionType,
 } from '../core/types';
 import { SEVERITY_WARNING, SEVERITY_ERROR, SEVERITY_INFO } from '../core/types';
-import { inferDirectorySemantic } from '../core/profiler/projectProfiler';
+import { inferDirectorySemantic } from '../core/profiler/project-profiler';
 import { ArchitectureMessages } from '../core/messages/architecture';
-import { FORBIDDEN_HEADLESS_IMPORTS } from '../core/intelligence/semanticArchitecture';
-import { auditDispatchComplexity } from '../core/rules/evolution/dispatchComplexityRule';
+import { FORBIDDEN_HEADLESS_IMPORTS } from '../core/intelligence/semantic-architecture';
+import { auditDispatchComplexity } from '../core/rules/evolution/dispatch-complexity-rule';
 import { auditTemplateComplexity } from '../core/rules/evolution/template-complexity-rule';
 import { auditConfigDrivenArchitecture } from '../core/architecture/config-driven-architecture';
 import { auditFacadeGovernance } from '../core/architecture/facade-governance-evaluator';

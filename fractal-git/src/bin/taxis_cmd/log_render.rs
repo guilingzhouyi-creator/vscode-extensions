@@ -28,7 +28,7 @@ pub(crate) fn render_log_entries(view: &RepoView, shown: &[CommitRecord], reques
     for (index, record) in shown.iter().enumerate() {
         let (glyph, cont) = match &mut graph_renderer {
             Some(gr) => gr.next_prefix(record),
-            None => (String::new(), String::new()),
+            None => (String::default(), String::default()),
         };
         render_single_log_commit(record, request, width, index, &glyph, &cont);
         if request.diff_mode.is_some() {

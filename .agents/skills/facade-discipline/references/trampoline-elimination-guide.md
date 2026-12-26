@@ -15,7 +15,7 @@ Standard procedure for eliminating pass-through trampolines and proving behavior
 
 1. **Find all callers**: `git grep -n "from ['\"].*old-trampoline['\"]"` (including dynamic imports and tests).
 2. **Redirect atomically**: Point every consumer import directly to the canonical module so builds remain green continuously.
-3. **Delete & verify**: Remove the trampoline file and run `node auto-refactor/scripts/validate-facade-governance.js` to confirm `0 trampolines found`.
+3. **Delete & verify**: Remove the trampoline file and run `npm --prefix auto-refactor run validate-facade-governance` to confirm the facade governance contracts pass.
 
 ---
 

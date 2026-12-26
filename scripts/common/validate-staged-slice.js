@@ -21,6 +21,7 @@ const {
   readStagedBuffersBatch,
   getStagedFiles: queryStagedFiles,
 } = require("./git-env");
+const { readJsonSafe } = require("./lib/fs-json-utils");
 const analyzers = require("./lib/staged-slice-analyzers");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -54,15 +55,6 @@ const CONFIG_OVERRIDE_FIELDS = [
   ["lowBlastRadiusMaxComplexity", "number"],
   ["lowBlastRadiusMaxDepth", "number"],
 ];
-
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Searches upwards for project configuration files with complexity overrides.

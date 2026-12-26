@@ -2,8 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/item_namespace_registry/item_uid_generator.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
-# 职责说明: 物品实例级全局唯一标识生成与校验（权威/可追溯/幂等）： UID = <域前缀> + <单调计数 8 位> + <校验尾 2 位>； - 前缀按发放来源隔离（GM_/CDK_/GAC_/MAIL_/SRV_），配置白名单登记； - 单调计数持久化（uid/persistent_counter 开关），重启不重复； - 校验尾 = sha256(prefix+count) 前 2 位（确定性可复现，禁全局随机）； 全部由 config/domains/item_namespace_registry.json 的 uid 段驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/item_namespace_registry.json | 信号: EventBus 领域广播
+# 职责说明: 物品实例级全局唯一标识生成与校验（权威/可追溯/幂等）： UID = <域前缀> + <单调计数 8 位> + <校验尾 2 位>； -
+# 前缀按发放来源隔离（GM_/CDK_/GAC_/MAIL_/SRV_），配置白名单登记； - 单调计数持久化（uid/persistent_counter 开关），重启不重复； - 校验尾
+# = sha256(prefix+count) 前 2 位（确定性可复现，禁全局随机）； 全部由 config/domains/item_namespace_registry.json 的
+# uid 段驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -69,15 +73,19 @@ static func current_counter() -> int:
 # 二、内部实现（配置读取 / 校验尾）
 # ==============================================================================
 
+## 校验发放来源前缀是否在 uid/prefixes 白名单中登记
 static func _is_registered_prefix(prefix: String) -> bool:
 	var prefixes: Array = GameConfig.get_array("domains.item_namespace_registry", "uid/prefixes", ["GM_", "CDK_", "GAC_", "MAIL_", "SRV_"])
 	return prefixes.has(prefix)
 
+## 读取单调计数器初始基准值（uid/start_count 配置，默认 0）
 static func _initial_counter() -> int:
 	return GameConfig.get_int("domains.item_namespace_registry", "uid/start_count", 0)
 
+## 读取序列号零填充宽度（uid/count_width 配置，钳制于 4..12）
 static func _count_width() -> int:
 	return clampi(GameConfig.get_int("domains.item_namespace_registry", "uid/count_width", 8), 4, 12)
 
+## 计算 UID 确定性校验尾（sha256(prefix + count) 前 2 位十六进制）
 static func _checksum(prefix: String, count: int) -> String:
 	return (prefix + str(count)).sha256_text().substr(0, 2)

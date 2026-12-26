@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/prologue_dag_step_helper.gd
 # 架构定位: Domain Support Helper / Prologue DAG State & Step Packet Assembly
-# 依赖与触发: 上游: PrologueExecutionKernel, CharacterCreationProtocolHandler | 下游: PrologueDagRegistry, ProloguePlaceholderResolver | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: PrologueExecutionKernel, CharacterCreationProtocolHandler | 下游:
+# PrologueDagRegistry, ProloguePlaceholderResolver | 配置:
+# config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 提供序章上下文初始化、DAG 会话恢复、节点有效性校验、终态自动结算、状态包拼装与交接物品收集。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -115,7 +117,7 @@ static func is_dag_choice_valid(active_node: NarrativeDAGNode, choice_id: String
     return false
 
 
-## 构造步进后事件包，兼容常规节点延续与终态文本回退
+## 构造步进后事件包，支持常规节点延续与终态文本回退
 static func build_post_step_packet(
     prologue_context: CharacterPrologueContext,
     dag_session: NarrativeDagExecutionEngine,

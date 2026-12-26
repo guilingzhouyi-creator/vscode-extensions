@@ -25,7 +25,9 @@ import { verifyPreReviewZone } from './gate-bridge';
 import {
     computeGitBlobOid,
     materializeCommitPure,
+    materializeCommitViaTaxisBridge,
     reclaimWorkspacePure,
+    resolveRepositoryLocation,
     writeLooseObjectToDisk,
 } from './native-binding';
 import {
@@ -87,6 +89,9 @@ export class FractalGitEngine {
                 `Fractal Git materialization rejected by Auto gate ` +
                 `(score: ${gateVerdict.score}): ${reasons}`,
             );
+        }
+        if (resolveRepositoryLocation(this.gitDir).layout === 'taxis-native') {
+            return materializeCommitViaTaxisBridge(this.gitDir, req);
         }
         return materializeCommitPure(this.gitDir, req);
     }

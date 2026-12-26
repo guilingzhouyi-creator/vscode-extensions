@@ -2,8 +2,10 @@
 # 模块归属: 基础设施层 (Infrastructure · Pure Cryptography & Integrity Library)
 # 文件路径: res://backend/infrastructure/pure/crypto_integrity_lib.gd
 # 架构定位: Pure Cryptographic & Tamper-Evident Calculation Library
-# 依赖与触发: 上游: LogFileExporter, LogQueryService, RedactionRule, SaveManager, GMArbitrationAuditService, EntitlementService | 下游: Godot Crypto, AESContext, HashingContext, GameConfig, OS | 配置: 按调用方传入配置表 | 信号: 无
-# 职责说明: 全域纯计算密码学与防篡改哈希链域库：集中提供加盐摘要、HMAC-SHA256、常量时间比对、PKCS7 填充、AES-256-CBC 加解密及 Encrypt-then-MAC 日志审计信封算子。
+# 依赖与触发: 上游: LogFileExporter, LogQueryService, RedactionRule, SaveManager, Audit/Entitlement
+#           下游: Godot Crypto, AESContext, HashingContext, GameConfig, OS | 配置: 传入参数 | 信号: 无
+# 职责说明: 全域纯计算密码学与防篡改哈希链域库：集中提供加盐摘要、HMAC-SHA256、常量时间比对、
+#           PKCS7 填充、AES-256-CBC 加解密及 Encrypt-then-MAC 日志审计信封算子。
 # 退出语义与设计依据: 核心数据加密脱敏契约 / 纯计算域库化集中治理规范
 # ==============================================================================
 
@@ -13,10 +15,6 @@ class_name CryptoIntegrityLib extends RefCounted
 # ==============================================================================
 # 一、哈希摘要、加盐与密钥派生算子 (Pure Functions)
 # ==============================================================================
-
-## 计算字符串 SHA-256 十六进制小写摘要
-static func sha256_hex(content: String) -> String:
-	return content.sha256_text()
 
 ## 加盐域隔离摘要：防止低熵 ID（如短账号、序号）遭受彩虹表反查
 static func salted_hash_hex(input_text: String, salt: String = "", domain_tag: String = LogConstants.DEFAULT_SALT_DOMAIN) -> String:
@@ -170,12 +168,14 @@ static func seal_log_record_envelope(
 ) -> Dictionary:
 	if record_json.is_empty() or key_32.size() != LogConstants.AES_KEY_SIZE:
 		return {}
+	# 派生独立的 AES 加密子密钥与 HMAC 认证子密钥，并生成随机 IV 执行 CBC 加密
 	var encryption_key := derive_subkey_32(key_32, LogConstants.ENC_SUBKEY_AES_CONTEXT)
 	var mac_key := derive_subkey_32(key_32, LogConstants.ENC_SUBKEY_HMAC_CONTEXT)
 	var initialization_vector := Crypto.new().generate_random_bytes(LogConstants.AES_BLOCK_SIZE)
 	var ciphertext_base64 := aes_cbc_encrypt_b64(record_json.to_utf8_buffer(), encryption_key, initialization_vector)
 	if ciphertext_base64.is_empty():
 		return {}
+	# 串联前驱哈希计算链摘要，再对协议头+密文+链摘要整体签发 Encrypt-then-MAC 标签
 	var initialization_vector_hex := initialization_vector.hex_encode()
 	var chain_hash := compute_chain_digest(previous_chain_hash, sequence, ciphertext_base64)
 	var mac_payload := "%d:%s:%d:%s:%s:%s" % [LogConstants.ENC_VERSION_V1, LogConstants.ENC_ALGO_AES_256_CBC, sequence, initialization_vector_hex, ciphertext_base64, chain_hash]
@@ -209,6 +209,7 @@ static func open_log_record_envelope(
 	var chain_hash := str(envelope.get(LogConstants.ENC_KEY_CHAIN_HASH, ""))
 	var mac_hex := str(envelope.get(LogConstants.ENC_KEY_MAC, ""))
 
+	# 1. 先验 HMAC-SHA256 签名（常量时间比对），未通过则拒绝进入解密路径
 	if should_verify_mac:
 		var mac_key := derive_subkey_32(key_32, LogConstants.ENC_SUBKEY_HMAC_CONTEXT)
 		var mac_payload := "%d:%s:%d:%s:%s:%s" % [version, algorithm_name, sequence_number, initialization_vector_hex, ciphertext_base64, chain_hash]
@@ -216,12 +217,14 @@ static func open_log_record_envelope(
 		if not constant_time_equals(expected_mac, mac_hex):
 			return {"ok": false, "data": {}, "chain_hash": chain_hash, "error_code": LogConstants.LOG_ERR_MAC_MISMATCH}
 
+	# 2. 派生 AES 子密钥并执行 CBC 解密与 PKCS7 去填充
 	var encryption_key := derive_subkey_32(key_32, LogConstants.ENC_SUBKEY_AES_CONTEXT)
 	var initialization_vector_bytes := initialization_vector_hex.hex_decode()
 	var plain_bytes := aes_cbc_decrypt_b64(ciphertext_base64, encryption_key, initialization_vector_bytes)
 	if plain_bytes.is_empty():
 		return {"ok": false, "data": {}, "chain_hash": chain_hash, "error_code": "DECRYPT_FAILED"}
 
+	# 3. 解析 JSON 正文并核验信封序号与载荷序号一致性
 	var parsed: Variant = JSON.parse_string(plain_bytes.get_string_from_utf8())
 	if not (parsed is Dictionary):
 		return {"ok": false, "data": {}, "chain_hash": chain_hash, "error_code": "JSON_PARSE_FAILED"}

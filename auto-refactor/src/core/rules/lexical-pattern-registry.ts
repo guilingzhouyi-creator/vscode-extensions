@@ -83,33 +83,3 @@ export function isPredominantlyLiteralLine(trimmed: string): boolean {
 export function isCommentLine(trimmed: string): boolean {
     return COMMENT_LINE_RE.test(trimmed);
 }
-
-/**
- * Test whether a line contains control-flow keywords.
- *
- * @param trimmed - Trimmed line text.
- * @returns True if line contains control-flow tokens.
- */
-export function isControlFlowCandidate(trimmed: string): boolean {
-    return CONTROL_FLOW_RE.test(trimmed);
-}
-
-/**
- * Test whether a line contains async or concurrency primitives.
- *
- * @param trimmed - Trimmed line text.
- * @returns True if line references concurrency constructs.
- */
-export function isAsyncConcurrencyToken(trimmed: string): boolean {
-    return ASYNC_CONCURRENCY_RE.test(trimmed);
-}
-
-/**
- * Test whether a line invokes system I/O or network routines.
- *
- * @param trimmed - Trimmed line text.
- * @returns True if line matches system I/O patterns.
- */
-export function isSystemIoApi(trimmed: string): boolean {
-    return SYSTEM_IO_RE.test(trimmed);
-}

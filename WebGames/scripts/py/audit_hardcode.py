@@ -142,7 +142,9 @@ def _scan_code_line(
     code = strip_comment(ln)
     if not code:
         return
-    _check_digits(code, i, counts, examples)
+    # const 命名常量定义本身即为去魔法数字收口结果，不再计入裸数字候选
+    if not code.lstrip().startswith("const "):
+        _check_digits(code, i, counts, examples)
     if '"' in code:
         for sm in ALL_STRING_RE.finditer(code):
             inner = sm.group(1)

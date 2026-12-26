@@ -66,6 +66,7 @@ func _detect_cycle() -> bool:
 				return true
 	return false
 
+## 深度优先遍历校验依赖图中是否存在有向环路
 func _dfs_cycle(node: String, color: Dictionary) -> bool:
 	color[node] = COLOR_VISITING # 访问中
 	var downstream: Array = _downstream_edges.get(node, [])
@@ -95,6 +96,7 @@ func get_invalidation_subgraph(changed_node: String) -> Array[String]:
 
 	return subgraph_nodes
 
+## 将当前节点的未访问下游依赖追加到 BFS 队列与失效子图列表
 func _expand_downstream_nodes(current_node: String, visited: Dictionary, queue: Array[String], subgraph_nodes: Array[String]) -> void:
 	var downstream: Array = _downstream_edges.get(current_node, [])
 	for dependency_entry in downstream:

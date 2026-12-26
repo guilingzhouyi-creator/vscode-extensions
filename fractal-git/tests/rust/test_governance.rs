@@ -225,12 +225,24 @@ fn test_human_control_boundary() {
     // Agent actor pushing to its own Cell Main is allowed
     assert!(PreReceiveGuard::assert_actor_authorized(&cell_main, &agent_actor, &policy).is_ok());
 
-    // Agent actor pushing to non-trunk feature branch is allowed
+    // Agent actor pushing to unguarded refs/heads/* feature branch is blocked under 5-tier taxonomy;
+    // human actor with valid token is allowed, and agent pushing to its own subagent worktree is allowed.
     let feature_branch = FractalRef::SystemTrunk {
         branch: "feature/auth-v2".into(),
     };
     assert!(
-        PreReceiveGuard::assert_actor_authorized(&feature_branch, &agent_actor, &policy).is_ok()
+        PreReceiveGuard::assert_actor_authorized(&feature_branch, &agent_actor, &policy).is_err()
+    );
+    assert!(
+        PreReceiveGuard::assert_actor_authorized(&feature_branch, &human_actor, &policy).is_ok()
+    );
+    let subagent_worktree = FractalRef::SubAgentWorktree {
+        cell_id: "cell-core".into(),
+        card_id: "card-01".into(),
+        subagent_id: "agent-007".into(),
+    };
+    assert!(
+        PreReceiveGuard::assert_actor_authorized(&subagent_worktree, &agent_actor, &policy).is_ok()
     );
 }
 #[test]
@@ -333,7 +345,7 @@ fn test_anti_inflation_commit_telemetry() {
 
 #[test]
 fn test_strict_commit_contract_hardening() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
 
     // 1. Missing scope rejection (require_scope: true)
     let no_scope = r#"feat: add new cas feature
@@ -501,9 +513,10 @@ fn test_auto_audit_hook_receipt_and_canary_probe_closure() {
         .expect("clean slice with real assertions must produce an AutoAuditReceipt");
     assert!(receipt.verify_digest());
     assert!(receipt.record.verify_signature(&secret));
-    assert_eq!(receipt.canary_report.killed_mutants, Some(1));
-    assert_eq!(receipt.canary_report.kill_rate, Some(1.0));
-    assert!(receipt.credit.posterior_mean > 0.80);
+    assert_eq!(receipt.canary_report.killed_mutants, None);
+    assert_eq!(receipt.canary_report.kill_rate, None);
+    assert_eq!(receipt.record.ikce.mut_kill, None);
+    assert_eq!(receipt.credit.total_trials, 0);
 
     let strict_hook = fractal_git::AutoAuditHook::new(fractal_git::HookTier::SubToCard)
         .with_require_external_runner(true);
@@ -516,4 +529,109 @@ fn test_auto_audit_hook_receipt_and_canary_probe_closure() {
         )
         .expect_err("explicit external runner requirement must reject unmeasured tests");
     assert!(unmeasured_err.to_string().contains("Review unavailable"));
+}
+
+fn collect_rust_sources_sorted(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => panic!("read_dir {} failed: {err}", dir.display()),
+    };
+    let mut children = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => panic!("dir entry error in {}: {err}", dir.display()),
+        };
+        children.push(entry.path());
+    }
+    children.sort();
+    for path in children {
+        if path.is_dir() {
+            collect_rust_sources_sorted(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn is_tkcv_skipped_test_file(rel_path: &str) -> bool {
+    if fg_gate::audit_engine::rule_registry::is_test_or_fixture_path(rel_path) {
+        return true;
+    }
+    let file_name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    file_name.ends_with("_tests.rs") || file_name == "unit_tests.rs" || file_name == "tests.rs"
+}
+
+fn verify_tree_tkcv_clean(
+    repo_root: &std::path::Path,
+    roots: &[std::path::PathBuf],
+    verifier: &fg_gate::verifier::KernelAstVerifier,
+) -> Vec<String> {
+    let mut files = Vec::new();
+    for root in roots {
+        if root.exists() {
+            collect_rust_sources_sorted(root, &mut files);
+        }
+    }
+    let mut violations = Vec::new();
+    for abs_path in files {
+        let rel = abs_path
+            .strip_prefix(repo_root)
+            .unwrap_or(&abs_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_tkcv_skipped_test_file(&rel) {
+            continue;
+        }
+        let content = std::fs::read_to_string(&abs_path)
+            .unwrap_or_else(|err| panic!("read {rel} failed: {err}"));
+        for v in verifier.verify_source_slice(&rel, &content) {
+            if v.severity == fg_gate::verifier::ViolationSeverity::Block {
+                violations.push(format!(
+                    "{}:{}: [{}] {}",
+                    v.file, v.line, v.rule_id, v.message
+                ));
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn test_kernel_crates_pass_tkcv_without_blocking_violations() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = repo_root.join("crates");
+    let mut kernel_src_roots = Vec::new();
+    let entries = std::fs::read_dir(&crates_dir).expect("read crates dir");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with("fg-") {
+            kernel_src_roots.push(entry.path().join("src"));
+        }
+    }
+    kernel_src_roots.sort();
+    let verifier =
+        fg_gate::verifier::KernelAstVerifier::new(fg_gate::verifier::VerifierConfig::default());
+    let violations = verify_tree_tkcv_clean(repo_root, &kernel_src_roots, &verifier);
+    assert!(
+        violations.is_empty(),
+        "Kernel crates must have zero blocking TKCV violations ({} found):\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn test_outer_src_passes_tkcv_without_blocking_violations() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let verifier =
+        fg_gate::verifier::KernelAstVerifier::new(fg_gate::verifier::VerifierConfig::default());
+    let violations = verify_tree_tkcv_clean(repo_root, &[repo_root.join("src")], &verifier);
+    assert!(
+        violations.is_empty(),
+        "Outer src/ files must have zero blocking TKCV violations ({} found):\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
 }

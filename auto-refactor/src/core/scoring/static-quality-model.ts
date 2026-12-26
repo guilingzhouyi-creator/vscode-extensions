@@ -19,9 +19,9 @@
 
 import type { Issue } from '../types';
 import type { QualityDimension } from './scoringTypes';
-import type { PrimaryQualityPillar } from './eightPillarModel';
-import type { IssueReach } from './riskWeightModel';
-import { mapRuleToPrimaryPillar, REACH_FACTORS } from './riskWeightModel';
+import type { PrimaryQualityPillar } from './eight-pillar-model';
+import type { IssueReach } from './risk-weight-model';
+import { mapRuleToPrimaryPillar, REACH_FACTORS } from './risk-weight-model';
 import { THEORETICAL_SCORE_CEILING } from './scorer-formulas';
 export { THEORETICAL_SCORE_CEILING as DEFAULT_STATIC_SCORE_CEILING } from './scorer-formulas';
 /** Minimum theoretical floor bound for static quality scoring (-100.0). */
@@ -98,6 +98,20 @@ export const STATIC_AXIS_NAMES: Readonly<Record<StaticQualityAxis, string>> = {
     E: AXIS_NAME_EXTENSIBILITY,
 };
 
+/** Aggregation mode for computing scalar `Q_s` from the 8-axis vector. */
+export type StaticQualityAggregationMode = 'arithmetic' | 'geometric';
+
+/** Options controlling unmeasured-dimension exclusion during vector synthesis. */
+export interface StaticQualitySynthesisOptions {
+    readonly notEvaluated?: readonly QualityDimension[];
+}
+
+/** Options controlling `computeStaticQualityScore` aggregation and missing-axis handling. */
+export interface StaticQualityScoreOptions {
+    readonly mode?: StaticQualityAggregationMode;
+    readonly excludeUnmeasured?: boolean;
+}
+
 /**
  * Eight-dimensional static quality vector Q_s = (A, M, P, D, T, R, S, E).
  * Each dimension is scaled between 0.0 and 100.0.
@@ -119,6 +133,8 @@ export interface StaticQualityVector {
     S: number;
     /** E: Extensibility */
     E: number;
+    /** Present only when one or more axes had zero evaluated backing dimensions. */
+    unmeasuredAxes?: readonly StaticQualityAxis[];
 }
 
 /**
@@ -288,49 +304,100 @@ export function computeStaticIssueRisk(
     };
 }
 
+function averageMeasuredAxes(
+    indices: Record<QualityDimension, number>,
+    dims: readonly QualityDimension[],
+    unmeasured: ReadonlySet<QualityDimension>,
+    fallback: number,
+): { readonly score: number; readonly measured: boolean } {
+    let sum = 0;
+    let count = 0;
+    for (const dim of dims) {
+        if (unmeasured.has(dim)) continue;
+        sum += indices[dim];
+        count++;
+    }
+    if (count === 0) {
+        return { score: fallback, measured: false };
+    }
+    return { score: sum / count, measured: true };
+}
+
 /**
  * Synthesizes the 8-dimensional Static Quality Vector Q_s = (A, M, P, D, T, R, S, E)
  * from the fine-grained 10-dimension index map.
  *
  * @param indices - Fine-grained 10-dimension quality indices [0.0, 100.0].
  * @param overrides - Optional direct overrides for specific axes.
+ * @param options - Optional unmeasured dimension filter (`notEvaluated`) to avoid 100-pt boost.
  * @returns Normalized 8-dimensional StaticQualityVector.
  */
 export function synthesizeStaticQualityVector(
     indices: Record<QualityDimension, number>,
     overrides: Partial<Record<StaticQualityAxis, number>> = {},
+    options?: StaticQualitySynthesisOptions,
 ): StaticQualityVector {
     const sanitizeScore = (raw: number): number =>
         Math.min(THEORETICAL_SCORE_CEILING, Math.max(DEFAULT_STATIC_SCORE_FLOOR, raw));
+    const unmeasured = new Set<QualityDimension>(options?.notEvaluated ?? []);
+    const unmeasuredAxes: StaticQualityAxis[] = [];
 
-    const architectureScore = sanitizeScore(overrides.A ?? indices.architectureConsistency);
-    const maintainabilityScore = sanitizeScore(overrides.M ?? indices.maintainability);
-    const performanceScore = sanitizeScore(overrides.P ?? indices.performanceEfficiency);
+    const resolveAxis = (
+        axis: StaticQualityAxis,
+        dims: readonly QualityDimension[],
+        fallback: number,
+    ): number => {
+        if (overrides[axis] !== undefined) {
+            return sanitizeScore(overrides[axis]!);
+        }
+        const { score, measured } = averageMeasuredAxes(indices, dims, unmeasured, fallback);
+        if (!measured) {
+            unmeasuredAxes.push(axis);
+        }
+        return sanitizeScore(score);
+    };
+
+    const architectureScore = resolveAxis(
+        'A',
+        ['architectureConsistency'],
+        indices.architectureConsistency,
+    );
+    const maintainabilityScore = resolveAxis('M', ['maintainability'], indices.maintainability);
+    const performanceScore = resolveAxis(
+        'P',
+        ['performanceEfficiency'],
+        indices.performanceEfficiency,
+    );
 
     // D: Data Architecture derives from axes describing data quality and purity
-    const dataArchitectureScore = sanitizeScore(
-        overrides.D ?? (indices.duplication + indices.semanticPurity) / DATA_AXIS_DIVISOR,
+    const dataArchitectureScore = resolveAxis(
+        'D',
+        ['duplication', 'semanticPurity'],
+        (indices.duplication + indices.semanticPurity) / DATA_AXIS_DIVISOR,
     );
 
     // T: Test Quality maps to modernity
-    const testQualityScore = sanitizeScore(overrides.T ?? indices.modernity);
+    const testQualityScore = resolveAxis('T', ['modernity'], indices.modernity);
 
     // R: Reliability synthesizes semantic purity and tech-debt risk
-    const reliabilityScore = sanitizeScore(
-        overrides.R ?? (indices.semanticPurity + indices.techDebtRisk) / DATA_AXIS_DIVISOR,
+    const reliabilityScore = resolveAxis(
+        'R',
+        ['semanticPurity', 'techDebtRisk'],
+        (indices.semanticPurity + indices.techDebtRisk) / DATA_AXIS_DIVISOR,
     );
 
     // S: Security Quality maps to codeSecurity
-    const securityScore = sanitizeScore(overrides.S ?? indices.codeSecurity);
+    const securityScore = resolveAxis('S', ['codeSecurity'], indices.codeSecurity);
 
     // E: Extensibility synthesizes standardization, comment quality, and duplication
-    const extensibilityScore = sanitizeScore(
-        overrides.E ??
-            (indices.standardization + indices.commentQuality + indices.duplication) /
-                EXTENSIBILITY_AXIS_DIVISOR,
+    const extensibilityScore = resolveAxis(
+        'E',
+        ['standardization', 'commentQuality', 'duplication'],
+        (indices.standardization + indices.commentQuality + indices.duplication) /
+            EXTENSIBILITY_AXIS_DIVISOR,
     );
 
-    return {
+    const vector: StaticQualityVector = {
         A: Math.round(architectureScore * SCORE_ROUND_FACTOR) / SCORE_ROUND_FACTOR,
         M: Math.round(maintainabilityScore * SCORE_ROUND_FACTOR) / SCORE_ROUND_FACTOR,
         P: Math.round(performanceScore * SCORE_ROUND_FACTOR) / SCORE_ROUND_FACTOR,
@@ -340,6 +407,10 @@ export function synthesizeStaticQualityVector(
         S: Math.round(securityScore * SCORE_ROUND_FACTOR) / SCORE_ROUND_FACTOR,
         E: Math.round(extensibilityScore * SCORE_ROUND_FACTOR) / SCORE_ROUND_FACTOR,
     };
+    if (unmeasuredAxes.length > 0) {
+        vector.unmeasuredAxes = unmeasuredAxes;
+    }
+    return vector;
 }
 
 /**
@@ -347,23 +418,48 @@ export function synthesizeStaticQualityVector(
  *
  * @param vector - 8-dimensional StaticQualityVector.
  * @param weights - Optional customized axis weights.
+ * @param options - Optional aggregation mode (`arithmetic` | `geometric`) and unmeasured filter.
  * @returns Weighted static score [0.0, 100.0].
  */
 export function computeStaticQualityScore(
     vector: StaticQualityVector,
     weights: Partial<Record<StaticQualityAxis, number>> = {},
+    options?: StaticQualityScoreOptions,
 ): number {
     const mergedWeights = { ...DEFAULT_STATIC_WEIGHTS, ...weights };
-    let weightSum = 0;
-    let weightedScore = 0;
+    const excludeUnmeasured = options?.excludeUnmeasured !== false;
+    const skipSet = excludeUnmeasured
+        ? new Set<StaticQualityAxis>(vector.unmeasuredAxes ?? [])
+        : new Set<StaticQualityAxis>();
+    const activeAxes = ALL_STATIC_QUALITY_AXES.filter((axis) => !skipSet.has(axis));
+    const axesToScore = activeAxes.length > 0 ? activeAxes : ALL_STATIC_QUALITY_AXES;
 
-    for (const axis of ALL_STATIC_QUALITY_AXES) {
-        const axisWeight = mergedWeights[axis] ?? 0;
-        weightSum += axisWeight;
-        weightedScore += vector[axis] * axisWeight;
+    let weightSum = 0;
+    for (const axis of axesToScore) {
+        weightSum += mergedWeights[axis] ?? 0;
+    }
+    if (weightSum <= 0) {
+        return 0;
     }
 
-    const rawScore = weightSum <= 0 ? 0 : weightedScore / weightSum;
+    let rawScore: number;
+    if (options?.mode === 'geometric') {
+        let logSum = 0;
+        for (const axis of axesToScore) {
+            const axisWeight = mergedWeights[axis] ?? 0;
+            if (axisWeight <= 0) continue;
+            const safeVal = Math.max(DEFAULT_STATIC_SCORE_FLOOR || 0.01, vector[axis]);
+            logSum += axisWeight * Math.log(safeVal);
+        }
+        rawScore = Math.exp(logSum / weightSum);
+    } else {
+        let weightedScore = 0;
+        for (const axis of axesToScore) {
+            weightedScore += vector[axis] * (mergedWeights[axis] ?? 0);
+        }
+        rawScore = weightedScore / weightSum;
+    }
+
     return Math.min(
         THEORETICAL_SCORE_CEILING,
         Math.round(rawScore * SCORE_ROUND_FACTOR) / SCORE_ROUND_FACTOR,

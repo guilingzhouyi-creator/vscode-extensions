@@ -48,6 +48,10 @@ export function run(cmd: string[], { cwd, timeoutMs = 120000, env = {} }: RunOpt
             if (settled) return;
             settled = true;
             if (timer) clearTimeout(timer);
+            child.stdout?.removeAllListeners('data');
+            child.stderr?.removeAllListeners('data');
+            child.removeAllListeners('error');
+            child.removeAllListeners('close');
             resolve({ code, stdout, stderr, timedOut, durationMs: Date.now() - started, error });
         };
 
@@ -69,9 +73,15 @@ export function run(cmd: string[], { cwd, timeoutMs = 120000, env = {} }: RunOpt
 function timedKill(child: ReturnType<typeof spawn>): void {
     try {
         if (process.platform === 'win32' && child.pid) {
-            spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
-        } else {
-            child.kill('SIGTERM');
+            const killer = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
+            killer.on('error', () => undefined);
+            return;
         }
-    } catch { /* 尽力而为：强杀失败不影响超时结论 */ }
+        child.kill('SIGTERM');
+    } catch (err: unknown) {
+        const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        if (code !== 'ESRCH' && code !== 'EPERM') {
+            process.stderr.write(`[proc] timedKill warning: ${err instanceof Error ? err.message : String(err)}\n`);
+        }
+    }
 }

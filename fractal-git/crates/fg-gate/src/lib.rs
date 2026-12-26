@@ -8,6 +8,7 @@
 //! Exit Semantics & Design Rationale: Fail-closed verification preventing policy-violating commits.
 //!
 //! Domain Governance Rules: FGT-GAT-001 (protocol gate facade), FGT-COR-001.
+#![forbid(unsafe_code)]
 
 pub mod audit_engine;
 pub mod authority;
@@ -18,45 +19,52 @@ pub mod commit_guard;
 pub mod conflict_guard;
 pub mod credit;
 pub mod diff_bounds;
-pub mod git_hook;
 pub mod hook;
+pub mod hook_dispatch;
+mod hook_dispatch_eval;
 pub mod policy_floor;
 pub mod pre_receive;
+pub mod projection_quota;
 pub mod quota_governor;
 pub mod verifier;
+pub mod worktree_scope_hook;
 
 pub use authority::{
-    resolve_authority_secret, AuthorityClaims, AuthoritySecret, AUTHORITY_REMEDIATION,
-    AUTHORITY_SECRET_ENV,
+    read_core_authority_secret, resolve_authority_secret, AuthorityClaims, AuthoritySecret,
+    AUTHORITY_REMEDIATION, AUTHORITY_SECRET_ENV,
 };
 pub use auto_audit_hook::AutoAuditHook;
 pub use branch_guard::{
     BranchBypassContext, BranchFloorSource, BranchGateOutcome, BranchGovernanceFloor, BranchGuard,
 };
-pub use canary::{
-    CanaryConfig, CanaryReport, KernelCanaryEngine, MutationKind, ShadowCanaryEngine,
-};
+pub use canary::{CanaryConfig, CanaryReport, KernelCanaryEngine, MutationKind};
 pub use commit_guard::CommitMessageGuard;
 pub use conflict_guard::ConflictGuard;
 pub use credit::{AgentCreditController, AgentCreditScore, QuarantineRequestParams};
 pub use diff_bounds::{
-    CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, SingleFile5dBounds,
-};
-pub use git_hook::{
-    hook_argument_path, read_core_authority_secret, GitHookOutcome, GitHookRunner, GitHookStatus,
-    HookConfig,
+    CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, EvaluatedArtifactEntry,
+    SingleFile5dBounds, TierBatchInput,
 };
 pub use hook::{
-    CommitGovernanceHook, DiffBoundsGovernanceHook, ElevationPromotionGateHook, FractalHook,
-    HookContext, HookPipeline, HookTier, HookVerdict, HygieneConflictHook,
+    CommitGovernanceHook, DiffBoundsGovernanceHook, DiffBoundsHookInput,
+    ElevationPromotionGateHook, FractalHook, HookContext, HookPipeline, HookTier, HookVerdict,
+    HygieneConflictHook,
+};
+pub use hook_dispatch::{
+    evaluate_declarative_hook, CustomHookExecutor, HookDispatchReport, HookRunRecord,
+    MatchedHookFile,
 };
 pub use policy_floor::{preset_for_tier, PolicyFloor, PolicyVaultHealth};
 pub use pre_receive::{ActorIdentity, AgentPushContext, PreReceiveGuard};
 
+pub use projection_quota::{
+    ProjectionMaterializationMode, ProjectionQuotaRequest, ProjectionQuotaVerdict,
+};
 pub use quota_governor::{
     QuotaGovernor, DEFAULT_MAX_CONCURRENT_WORKTREES, DEFAULT_MAX_WORKSPACE_DISK_BYTES,
 };
 pub use verifier::{KernelAstVerifier, VerifierConfig, VerifierViolation, ViolationSeverity};
+pub use worktree_scope_hook::{WorktreeScopeHook, WorktreeScopeInput};
 
 #[cfg(test)]
 pub(crate) mod test_support {

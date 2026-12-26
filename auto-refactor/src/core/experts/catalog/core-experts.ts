@@ -22,7 +22,7 @@ import {
     ANALYZER_SHELL_LINT,
     ANALYZER_PRODUCTION_HYGIENE,
     ANALYZER_SHELL_SAFETY,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 import {
     CATEGORY_LITERAL_ONLY,
     CATEGORY_CONTROL_FLOW,
@@ -72,7 +72,14 @@ const ALL_ARCHETYPES = Object.freeze([
     ARCH_SYSTEMS,
 ]);
 
-function calcBaseScore(weight: number, steadyCostUs: number): number {
+/**
+ * Compute the base routing score for an MoE expert profile from its weight and steady-state cost.
+ *
+ * @param weight - Priority weight for capacity-gated Top-k routing.
+ * @param steadyCostUs - Steady-state execution cost in microseconds.
+ * @returns Rounded integer base routing score.
+ */
+export function calcBaseScore(weight: number, steadyCostUs: number): number {
     return Math.round((weight * 1000) / Math.max(1, steadyCostUs));
 }
 

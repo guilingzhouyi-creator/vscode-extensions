@@ -145,7 +145,9 @@ function buildScopedAllowlist(repoRoot) {
     ['ASY-FLW-001', { files: new Set(['auto-refactor/src/core/cfg/def-use-chain.ts']), rationale: 'Documented flow analysis finding ID in comment' }],
     ['SAF-NIL-001', { files: new Set(['auto-refactor/src/core/cfg/def-use-chain.ts']), rationale: 'Documented null safety finding ID in comment' }],
     ['ARCH-DSP-001', { files: new Set(['auto-refactor/src/core/rules/topic-catalog.ts']), rationale: 'Predecessor topic reference in historical anomaly registry' }],
-    ['GOV-AGENT-COLLISION', { files: new Set(['auto-refactor/src/core/trajectory/agentCollisionDetector.ts']), rationale: 'Diagnostic tag for multi-agent collision' }],
+    ['GOV-AGENT-COLLISION', { files: new Set(['auto-refactor/src/core/trajectory/agent-collision-detector.ts']), rationale: 'Diagnostic tag for multi-agent collision' }],
+    ['TXWC-INDX-FP-V2', { files: new Set(['fractal-git/crates/fg-index/src/worktree_cache.rs', 'fractal-git/crates/fg-index/src/worktree_cache_tests.rs']), rationale: 'TXWC v2 SM3 domain-separation fingerprint tag' }],
+    ['TXWC-GLOBAL-EXCL-V2', { files: new Set(['fractal-git/src/bin/taxis_cmd/status_sidecar_untr.rs']), rationale: 'TXWC v2 SM3 domain-separation global exclude tag' }],
   ]);
 
   const targets = loadLegacyAliasTargets(path.join(repoRoot, ALIASES_RELATIVE_PATH));

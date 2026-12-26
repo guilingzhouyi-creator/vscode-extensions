@@ -16,6 +16,8 @@
 import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as net from 'node:net';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { GIT_FILE_MODE } from './constants';
@@ -50,6 +52,142 @@ const RE_OBJECT_ID = /^[0-9a-fA-F]{40}$/;
 
 /** Numeric Git timezone offset such as `+0000` or `-0700`. */
 const RE_TZ_OFFSET = /^[+-][0-9]{4}$/;
+
+/** TAXC container magic bytes and structural bounds matching `fg-native::constants`. */
+const TAXC_MAGIC = 'TAXC';
+const TAXC_FORMAT_VERSION = 2;
+const TAXC_HEADER_LEN = 24;
+const TAXC_SECTION_ENTRY_LEN = 28;
+const TAXC_TRAILER_LEN = 8;
+const TAXC_MAX_SECTIONS = 64;
+
+/** Repository storage layout discovered from a root or metadata directory path. */
+export type RepositoryLayoutKind = 'taxis-native' | 'git-legacy';
+
+/** Resolved repository paths distinguishing native `.taxis/repo.txc` from legacy `.git`. */
+export interface RepositoryLocation {
+    readonly repoDir: string;
+    readonly runtimeDir: string;
+    readonly layout: RepositoryLayoutKind;
+    readonly containerPath?: string;
+}
+
+/** Decoded `HEAD` and `REFS` snapshot extracted read-only from `.taxis/repo.txc`. */
+export interface TaxcHeadAndRefs {
+    readonly headSymbolic?: string;
+    readonly headOid?: string;
+    readonly refs: ReadonlyMap<string, string>;
+}
+
+function statKindMatches(targetPath: string, kind: 'file' | 'dir'): boolean {
+    try {
+        const st = fs.statSync(targetPath);
+        return kind === 'file' ? st.isFile() : st.isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+function resolveRuntimeDirForRepo(repoDir: string): string {
+    return path.basename(repoDir) === '.git' ? path.join(path.dirname(repoDir), '.taxis') : repoDir;
+}
+
+/**
+ * Resolves a worktree root, `.taxis` directory, or `.git` directory into canonical storage paths.
+ */
+export function resolveRepositoryLocation(repoOrGitDir: string): RepositoryLocation {
+    if (!repoOrGitDir?.trim()) throw new Error('Repository directory path must be non-empty');
+    const directTxc = path.join(repoOrGitDir, 'repo.txc');
+    if (statKindMatches(directTxc, 'file')) {
+        return { repoDir: repoOrGitDir, runtimeDir: repoOrGitDir, layout: 'taxis-native', containerPath: directTxc };
+    }
+    const nestedTaxis = path.join(repoOrGitDir, '.taxis');
+    const nestedTxc = path.join(nestedTaxis, 'repo.txc');
+    if (statKindMatches(nestedTxc, 'file')) {
+        return { repoDir: nestedTaxis, runtimeDir: nestedTaxis, layout: 'taxis-native', containerPath: nestedTxc };
+    }
+    const nestedGit = path.join(repoOrGitDir, '.git');
+    if (statKindMatches(nestedGit, 'dir')) {
+        return { repoDir: nestedGit, runtimeDir: nestedTaxis, layout: 'git-legacy' };
+    }
+    if (statKindMatches(nestedGit, 'file')) {
+        const firstLine = fs.readFileSync(nestedGit, 'utf8').split(/\r?\n/, 1)[0]?.trim() ?? '';
+        if (firstLine.startsWith('gitdir:')) {
+            const target = path.resolve(repoOrGitDir, firstLine.slice(7).trim());
+            if (statKindMatches(target, 'dir')) return { repoDir: target, runtimeDir: resolveRuntimeDirForRepo(target), layout: 'git-legacy' };
+        }
+    }
+    return { repoDir: repoOrGitDir, runtimeDir: resolveRuntimeDirForRepo(repoOrGitDir), layout: 'git-legacy' };
+}
+
+/**
+ * Decodes `HEAD` and `REFS` from a native `.taxis/repo.txc` TAXC v2 container.
+ */
+export function readTaxcHeadAndRefs(containerPath: string): TaxcHeadAndRefs {
+    const buf = fs.readFileSync(containerPath);
+    if (buf.length < TAXC_HEADER_LEN + TAXC_TRAILER_LEN || buf.toString('ascii', 0, 4) !== TAXC_MAGIC) {
+        throw new Error(`[FGT-STO-001] Invalid TAXC container '${containerPath}'`);
+    }
+    const version = buf.readUInt16LE(4);
+    const sectionCount = buf.readUInt32LE(8);
+    const bodyLen = Number(buf.readBigUInt64LE(12));
+    const tableEnd = TAXC_HEADER_LEN + sectionCount * TAXC_SECTION_ENTRY_LEN;
+    if (version !== TAXC_FORMAT_VERSION || sectionCount > TAXC_MAX_SECTIONS || tableEnd + bodyLen + TAXC_TRAILER_LEN !== buf.length) {
+        throw new Error(`[FGT-STO-001] Corrupt TAXC header in '${containerPath}'`);
+    }
+    let headBuf: Buffer | undefined;
+    let refsBuf: Buffer | undefined;
+    for (let idx = 0; idx < sectionCount; idx++) {
+        const entryAt = TAXC_HEADER_LEN + idx * TAXC_SECTION_ENTRY_LEN;
+        const tag = buf.toString('ascii', entryAt, entryAt + 4);
+        const offset = Number(buf.readBigUInt64LE(entryAt + 4));
+        const length = Number(buf.readBigUInt64LE(entryAt + 12));
+        if ((buf.readUInt32LE(entryAt + 24) & 1) !== 0 || offset < tableEnd || offset + length > tableEnd + bodyLen) {
+            throw new Error(`[FGT-STO-001] Invalid TAXC section '${tag}'`);
+        }
+        if (tag === 'HEAD') headBuf = buf.subarray(offset, offset + length);
+        if (tag === 'REFS') refsBuf = buf.subarray(offset, offset + length);
+    }
+    return { ...decodeTaxcHeadSection(headBuf), refs: decodeTaxcRefsSection(refsBuf) };
+}
+
+function decodeTaxcHeadSection(headBuf: Buffer | undefined): { headSymbolic?: string; headOid?: string } {
+    if (!headBuf || headBuf.length < 1) throw new Error('[FGT-STO-001] TAXC container missing HEAD section');
+    const kind = headBuf.readUInt8(0);
+    if (kind === 0 && headBuf.length >= 3) return { headSymbolic: headBuf.toString('utf8', 3, 3 + headBuf.readUInt16LE(1)) };
+    if (kind === 1 && headBuf.length >= 21) return { headOid: headBuf.subarray(1, 21).toString('hex') };
+    throw new Error(`[FGT-STO-001] Invalid TAXC HEAD discriminant ${kind}`);
+}
+
+function decodeTaxcRefsSection(refsBuf: Buffer | undefined): Map<string, string> {
+    const refs = new Map<string, string>();
+    if (!refsBuf || refsBuf.length < 4) return refs;
+    const count = refsBuf.readUInt32LE(0);
+    for (let idx = 0, cursor = 4; idx < count && cursor + 2 <= refsBuf.length; idx++) {
+        const nameLen = refsBuf.readUInt16LE(cursor);
+        const refName = refsBuf.toString('utf8', cursor + 2, cursor + 2 + nameLen);
+        cursor += 2 + nameLen;
+        refs.set(refName, refsBuf.subarray(cursor, cursor + 20).toString('hex'));
+        cursor += 21 + (refsBuf.readUInt8(cursor + 20) === 1 ? 20 : 0);
+    }
+    return refs;
+}
+
+/**
+ * Resolves `HEAD` or an exact reference name from `.taxis/repo.txc`, returning `undefined` when absent.
+ */
+export function resolveTaxcRefOid(repoOrGitDir: string, refName: string): string | undefined {
+    const loc = resolveRepositoryLocation(repoOrGitDir);
+    if (loc.layout !== 'taxis-native' || !loc.containerPath) {
+        return undefined;
+    }
+    const decoded = readTaxcHeadAndRefs(loc.containerPath);
+    const cleanRef = refName.replace(/^\/+/, '');
+    if (cleanRef === 'HEAD') {
+        return decoded.headOid ?? (decoded.headSymbolic ? decoded.refs.get(decoded.headSymbolic) : undefined);
+    }
+    return decoded.refs.get(cleanRef);
+}
 
 /** One staged leaf already bound to the object id its tree entry will point at. */
 interface StagedTreeLeaf {
@@ -457,9 +595,13 @@ export function materializeCommitPure(
     req: MaterializeCommitRequest,
 ): MaterializeCommitResult {
     const startMs = Date.now();
+    const loc = resolveRepositoryLocation(gitDir);
+    if (loc.layout === 'taxis-native') {
+        throw new Error('[FGT-STO-001] Native .taxis/repo.txc repositories require Taxis CLI/daemon bridge; loose ref writes are disabled');
+    }
 
     // 1. Write every leaf object and assemble the nested canonical tree.
-    const treeOid = buildCanonicalTree(gitDir, req.files);
+    const treeOid = buildCanonicalTree(loc.repoDir, req.files);
 
     // 2. Serialize the commit payload in git's canonical header order.
     const signatures = resolveSignatures(req);
@@ -470,13 +612,13 @@ export function materializeCommitPure(
         agentMeta: req.agentMeta,
         signatures,
     });
-    const { oid: commitOid } = writeLooseObjectToDisk(gitDir, 'commit', commitPayload);
+    const { oid: commitOid } = writeLooseObjectToDisk(loc.repoDir, 'commit', commitPayload);
 
     // 3. Verify materialized CAS objects and advance the fractal ref atomically.
-    if (!hasLooseObjectOnDisk(gitDir, treeOid) || !hasLooseObjectOnDisk(gitDir, commitOid)) {
+    if (!hasLooseObjectOnDisk(loc.repoDir, treeOid) || !hasLooseObjectOnDisk(loc.repoDir, commitOid)) {
         throw new Error(`[FGT-OBJ-001] Materialized CAS objects missing on disk for commit '${commitOid}'`);
     }
-    writeRefFile(gitDir, req.targetRef.gitRef, commitOid);
+    writeRefFile(loc.repoDir, req.targetRef.gitRef, commitOid);
 
     return {
         commitOid,
@@ -492,6 +634,31 @@ export function materializeCommitPure(
 export interface TaxisDaemonBridgeOptions {
     readonly taxisBinPath?: string;
     readonly timeoutMs?: number;
+}
+
+/**
+ * Discovery metadata published by a persistent Taxis daemon at `.taxis/daemon.json`.
+ */
+export interface TaxisDaemonMetaDto {
+    readonly pid: number;
+    readonly transport: string;
+    readonly endpoint: string;
+    readonly token_hex: string;
+    readonly manages_async_audit: boolean;
+    readonly started_at_ms: number;
+}
+
+/**
+ * Readiness status of the Taxis CLI & IPC daemon bridge for a repository.
+ */
+export interface TaxisDaemonBridgeStatus {
+    readonly ready: boolean;
+    readonly layout: RepositoryLayoutKind;
+    readonly repoDir: string;
+    readonly containerPath?: string;
+    readonly taxisBinPath: string | null;
+    readonly cliCodecReady: boolean;
+    readonly persistentDaemon: TaxisDaemonMetaDto | null;
 }
 
 /**
@@ -511,28 +678,181 @@ export interface TaxisDaemonReceiptDto {
     readonly detail?: string;
 }
 
+/** Maximum IPC frame payload matching `fg_transport::MAX_IPC_FRAME_PAYLOAD_BYTES` (16 MiB). */
+const MAX_IPC_FRAME_PAYLOAD_BYTES = 16 * 1024 * 1024;
+
+/** Resolves the configured or built Taxis binary path, honoring explicit empty/missing overrides. */
+export function resolveTaxisBinaryPath(explicitPath?: string): string | null {
+    if (explicitPath !== undefined) {
+        return explicitPath.trim().length > 0 && statKindMatches(explicitPath, 'file') ? explicitPath : null;
+    }
+    if (process.env.TAXIS_BIN !== undefined) {
+        return process.env.TAXIS_BIN.trim().length > 0 && statKindMatches(process.env.TAXIS_BIN, 'file') ? process.env.TAXIS_BIN : null;
+    }
+    const suffix = process.platform === 'win32' ? '.exe' : '';
+    const exe = `taxis${suffix}`;
+    const distBins = [`taxis-ast${suffix}`, `taxis-slim${suffix}`];
+    const roots = [process.env.CARGO_TARGET_DIR, path.join(os.tmpdir(), 'taxis-cargo-target'), path.resolve(__dirname, '..', 'target'), path.resolve(__dirname, '..', '..', 'target'), path.resolve(__dirname, '..', '..', '..', 'target')];
+    for (const root of roots) {
+        if (!root) continue;
+        for (const profile of ['release', 'release-compact', 'debug']) {
+            const candidate = path.join(root, profile, exe);
+            if (statKindMatches(candidate, 'file')) return candidate;
+        }
+        for (const distBin of distBins) {
+            const candidate = path.join(root, 'dist', distBin);
+            if (statKindMatches(candidate, 'file')) return candidate;
+        }
+    }
+    return null;
+}
+
+/** Reads `.taxis/daemon.json` metadata when a persistent daemon is advertised. */
+export function readTaxisDaemonMeta(repoOrGitDir: string): TaxisDaemonMetaDto | null {
+    const metaPath = path.join(resolveRepositoryLocation(repoOrGitDir).runtimeDir, 'daemon.json');
+    if (!statKindMatches(metaPath, 'file')) return null;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Partial<TaxisDaemonMetaDto>;
+        if (typeof parsed.endpoint !== 'string' || typeof parsed.token_hex !== 'string' || typeof parsed.transport !== 'string') {
+            return null;
+        }
+        return parsed as TaxisDaemonMetaDto;
+    } catch {
+        return null;
+    }
+}
+
+/** Probes CLI codec readiness (`taxis daemon --json`) and persistent daemon metadata. */
+export function probeTaxisDaemonBridge(repoOrGitDir: string, options: TaxisDaemonBridgeOptions = {}): TaxisDaemonBridgeStatus {
+    const loc = resolveRepositoryLocation(repoOrGitDir);
+    const taxisBinPath = resolveTaxisBinaryPath(options.taxisBinPath);
+    const persistentDaemon = readTaxisDaemonMeta(loc.repoDir);
+    let cliCodecReady = false;
+    if (taxisBinPath) {
+        const probe = spawnSync(taxisBinPath, ['--git-dir', loc.repoDir, '--json', 'daemon'], { timeout: options.timeoutMs ?? 5000, windowsHide: true, encoding: 'utf8' });
+        if (!probe.error && probe.status === 0 && probe.stdout) {
+            try {
+                const parsed = JSON.parse(probe.stdout) as { ipc_frame_codec?: string; smart_protocol_v2?: string };
+                cliCodecReady = parsed.ipc_frame_codec === 'READY' && parsed.smart_protocol_v2 === 'READY';
+            } catch { cliCodecReady = false; }
+        }
+    }
+    return { ready: cliCodecReady || persistentDaemon !== null, layout: loc.layout, repoDir: loc.repoDir, containerPath: loc.containerPath, taxisBinPath, cliCodecReady, persistentDaemon };
+}
+
+/** Encodes a serialized JSON payload into a 4-byte big-endian length-prefixed IPC frame. */
+function encodeIpcFrame(serializedJson: string): Buffer {
+    const payload = Buffer.from(serializedJson, 'utf8');
+    if (payload.length === 0 || payload.length > MAX_IPC_FRAME_PAYLOAD_BYTES) {
+        throw new Error(
+            `[FGT-TRN-001] IPC request payload (${payload.length} bytes) outside (0, ${MAX_IPC_FRAME_PAYLOAD_BYTES}]`,
+        );
+    }
+    const frame = Buffer.allocUnsafe(4 + payload.length);
+    frame.writeUInt32BE(payload.length, 0);
+    payload.copy(frame, 4);
+    return frame;
+}
+
+/** Forwards an authenticated IPC request to a running persistent Taxis daemon over TCP/UDS. */
+export function forwardPersistentDaemonIpc(repoOrGitDir: string, requestPayload: Record<string, unknown>, timeoutMs = 5000): Promise<Record<string, unknown> | null> {
+    const meta = readTaxisDaemonMeta(repoOrGitDir);
+    if (!meta) return Promise.resolve(null);
+    const wire = Buffer.concat([encodeIpcFrame(JSON.stringify({ type: 'HelloAuth', payload: { token: meta.token_hex } })), encodeIpcFrame(JSON.stringify(requestPayload))]);
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const finish = (err?: Error | null, val?: Record<string, unknown> | null): void => {
+            if (settled) return;
+            settled = true;
+            socket.destroy();
+            if (err) reject(err);
+            else resolve(val ?? null);
+        };
+        const colonIdx = meta.endpoint.lastIndexOf(':');
+        const connectOpts: net.NetConnectOpts = meta.transport === 'unix'
+            ? { path: meta.endpoint }
+            : { host: meta.endpoint.slice(0, colonIdx), port: Number(meta.endpoint.slice(colonIdx + 1)) };
+        const socket = net.createConnection(connectOpts, () => { socket.write(wire); });
+        socket.setTimeout(timeoutMs, () => finish(new Error('[FGT-TRN-001] Persistent daemon IPC timeout')));
+        socket.on('data', (chunk: Buffer) => {
+            chunks.push(chunk);
+            totalBytes += chunk.length;
+            if (totalBytes < 4) return;
+            const joined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes);
+            const frameLen = joined.readUInt32BE(0);
+            if (frameLen === 0 || frameLen > MAX_IPC_FRAME_PAYLOAD_BYTES) return finish(new Error(`[FGT-TRN-001] Invalid daemon frame length ${frameLen}`));
+            if (joined.length >= 4 + frameLen) {
+                try {
+                    finish(null, JSON.parse(joined.toString('utf8', 4, 4 + frameLen)) as Record<string, unknown>);
+                } catch (err) {
+                    finish(new Error(`[FGT-TRN-001] Invalid persistent daemon JSON: ${err instanceof Error ? err.message : String(err)}`));
+                }
+            }
+        });
+        socket.on('error', (err: NodeJS.ErrnoException) => {
+            if (totalBytes === 0 && (err.code === 'ECONNREFUSED' || err.code === 'ENOENT' || err.code === 'ECONNRESET')) finish(null, null);
+            else finish(new Error(`[FGT-TRN-001] Persistent daemon IPC error: ${err.message}`));
+        });
+        socket.on('end', () => finish(totalBytes === 0 ? null : new Error('[FGT-TRN-001] Truncated persistent daemon IPC response'), null));
+    });
+}
+
 /**
- * Invokes `taxis daemon --request <json>` when a Taxis binary is configured and available.
+ * Invokes `taxis daemon --once` via stdin length-prefixed framing when a Taxis binary is
+ * configured and available, avoiding Windows 32 KiB argv limits.
+ *
+ * Returns `null` only when no Taxis binary is configured or present on disk; throws on
+ * oversized payloads, spawn errors, non-zero exit status, or malformed daemon responses.
  */
 export function invokeTaxisDaemonRequest(
     gitDir: string,
     requestPayload: Record<string, unknown>,
     options: TaxisDaemonBridgeOptions = {},
 ): TaxisDaemonReceiptDto | null {
-    const binPath = options.taxisBinPath ?? process.env.TAXIS_BIN;
-    if (!binPath || !fs.existsSync(binPath)) {
+    const loc = resolveRepositoryLocation(gitDir);
+    const binPath = resolveTaxisBinaryPath(options.taxisBinPath);
+    if (!binPath) {
         return null;
     }
-    const serialized = JSON.stringify(requestPayload);
-    const out = spawnSync(binPath, ['--git-dir', gitDir, 'daemon', '--request', serialized], {
-        encoding: 'utf8',
+    const frame = encodeIpcFrame(JSON.stringify(requestPayload));
+    const out = spawnSync(binPath, ['--git-dir', loc.repoDir, '--json', 'daemon', '--once'], {
+        input: frame,
         timeout: options.timeoutMs ?? 5000,
+        maxBuffer: MAX_IPC_FRAME_PAYLOAD_BYTES + 1024 * 1024,
+        windowsHide: true,
     });
-    if (out.error || out.status !== 0 || !out.stdout) {
-        return null;
+    if (out.error) {
+        throw new Error(`[FGT-TRN-001] Taxis daemon spawn failed: ${out.error.message}`);
+    }
+    const stderrText = out.stderr ? Buffer.from(out.stderr).toString('utf8').trim() : '';
+    if (out.status !== 0 || out.signal) {
+        const detail = stderrText ? `: ${stderrText}` : '';
+        throw new Error(
+            `[FGT-TRN-001] Taxis daemon exited abnormally (status=${out.status}, signal=${out.signal})${detail}`,
+        );
+    }
+    const stdoutBuf = out.stdout ? Buffer.from(out.stdout) : Buffer.alloc(0);
+    const stdoutText = new TextDecoder('utf-8', { fatal: true }).decode(stdoutBuf).trim();
+    if (!stdoutText) {
+        throw new Error('[FGT-TRN-001] Taxis daemon returned an empty response');
     }
     try {
-        return JSON.parse(out.stdout.trim()) as TaxisDaemonReceiptDto;
+        return JSON.parse(stdoutText) as TaxisDaemonReceiptDto;
+    } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(`[FGT-TRN-001] Failed to parse Taxis daemon JSON response: ${reason}`);
+    }
+}
+
+/** Decodes UTF-8 strictly when lossless; otherwise returns `null` so binary blobs stay intact. */
+function tryDecodeStrictUtf8(content: Uint8Array | string): string | null {
+    if (typeof content === 'string') {
+        return content;
+    }
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(content);
     } catch {
         return null;
     }
@@ -548,34 +868,40 @@ export function materializeCommitViaTaxisBridge(
     options: TaxisDaemonBridgeOptions = {},
 ): MaterializeCommitResult {
     const startMs = Date.now();
-    if (!req.agentMeta && !req.committerSignature) {
+    const loc = resolveRepositoryLocation(gitDir);
+    if (!req.committerSignature) {
         const sig = resolveSignatures(req).author;
-        const entries = req.files.map((file) => ({
-            path: file.path,
-            mode: file.mode,
-            content: typeof file.content === 'string' ? file.content : Buffer.from(file.content).toString('utf8'),
-        }));
+        const entries = req.files.map((file) => {
+            const utf8 = tryDecodeStrictUtf8(file.content);
+            if (utf8 !== null) {
+                return { path: file.path, mode: file.mode, content: utf8 };
+            }
+            const blobOid = writeLooseObjectToDisk(loc.repoDir, 'blob', toPayloadBuffer(file.content)).oid;
+            return { path: file.path, mode: file.mode, oid: blobOid };
+        });
+        const message = req.agentMeta ? `${req.message}\n\nPraxis-Agent-Meta: ${JSON.stringify(req.agentMeta)}` : req.message;
         const payload = {
             target_ref: req.targetRef.gitRef,
             parent_oids: req.parentCommitOids,
             entries,
-            message: req.message,
+            message,
             author_name: sig.name,
             author_email: sig.email,
             timestamp_sec: sig.timestampSec,
             tz_offset: sig.tzOffset ?? '+0000',
         };
-        const receipt = invokeTaxisDaemonRequest(gitDir, { type: 'Commit', payload }, options);
-        if (receipt?.ok && receipt.commit_oid && receipt.tree_oid && hasLooseObjectOnDisk(gitDir, receipt.commit_oid)) {
-            return {
-                commitOid: receipt.commit_oid,
-                treeOid: receipt.tree_oid,
-                targetRef: req.targetRef.gitRef,
-                durationMs: Date.now() - startMs,
-            };
+        const receipt = invokeTaxisDaemonRequest(loc.repoDir, { type: 'Commit', payload }, options);
+        if (receipt && !receipt.ok) {
+            throw new Error(`[FGT-TRN-001] Taxis daemon commit rejected: ${receipt.detail ?? 'unknown error'}`);
+        }
+        if (receipt?.ok && receipt.commit_oid && receipt.tree_oid && (loc.layout === 'taxis-native' || hasLooseObjectOnDisk(loc.repoDir, receipt.commit_oid))) {
+            return { commitOid: receipt.commit_oid, treeOid: receipt.tree_oid, targetRef: req.targetRef.gitRef, durationMs: Date.now() - startMs };
         }
     }
-    return materializeCommitPure(gitDir, req);
+    if (loc.layout === 'taxis-native') {
+        throw new Error('[FGT-TRN-001] Native .taxis/repo.txc commit materialization requires an available Taxis daemon bridge');
+    }
+    return materializeCommitPure(loc.repoDir, req);
 }
 
 /**
@@ -596,8 +922,9 @@ function assertSafeReclaimDirectory(physicalDir: string, gitDir: string): string
     if (resolvedTarget === parsedTarget.root) {
         throw new Error(`Refusing to delete filesystem root: ${resolvedTarget}`);
     }
-    const resolvedGitDir = path.resolve(gitDir);
-    const repoRoot = path.basename(resolvedGitDir) === '.git' ? path.dirname(resolvedGitDir) : resolvedGitDir;
+    const resolvedGitDir = path.resolve(resolveRepositoryLocation(gitDir).repoDir);
+    const baseName = path.basename(resolvedGitDir);
+    const repoRoot = baseName === '.git' || baseName === '.taxis' ? path.dirname(resolvedGitDir) : resolvedGitDir;
     if (
         resolvedTarget === resolvedGitDir ||
         resolvedTarget === repoRoot ||
@@ -617,18 +944,19 @@ export function reclaimWorkspacePure(
     options: ReclaimWorkspaceOptions,
 ): ReclamationSummary {
     const startMs = Date.now();
+    const loc = resolveRepositoryLocation(gitDir);
     let removed = false;
 
     if (options.physicalDir) {
-        const safePhysicalDir = assertSafeReclaimDirectory(options.physicalDir, gitDir);
+        const safePhysicalDir = assertSafeReclaimDirectory(options.physicalDir, loc.repoDir);
         if (fs.existsSync(safePhysicalDir)) {
             fs.rmSync(safePhysicalDir, { recursive: true, force: true });
             removed = true;
         }
     }
 
-    if (options.deleteRef) {
-        const refPath = resolveRefPath(gitDir, options.targetRef.gitRef);
+    if (options.deleteRef && loc.layout !== 'taxis-native') {
+        const refPath = resolveRefPath(loc.repoDir, options.targetRef.gitRef);
         if (fs.existsSync(refPath)) {
             fs.unlinkSync(refPath);
         }

@@ -2,7 +2,9 @@
 # 模块归属: 基础设施层 (Infrastructure · Bootstrap Orchestration)
 # 文件路径: res://backend/infrastructure/game_bootstrap.gd
 # 架构定位: Lifecycle Orchestrator / Assembly Engine
-# 依赖与触发: 上游: Main Scene, Headless Test Runner | 下游: GameConfig, ItemRegistryCatalog, VersionGovernance | 配置: config/infrastructure/admin.json, config/infrastructure/domains.json | 信号: 全域启动装配完成事件
+# 依赖与触发: 上游: Main Scene, Headless Test Runner | 下游: GameConfig, ItemRegistryCatalog,
+# VersionGovernance | 配置: config/infrastructure/admin.json, config/infrastructure/domains.json |
+# 信号: 全域启动装配完成事件
 # 职责说明: 引擎全域生命周期唯一启动装配入口（幂等安全）：执行配置就绪核验 → 物品与魔法注册表装配 → 内置 GM 审计命令加载 → 版本化上下文激活。
 # 退出语义与设计依据: 版本化上下文 / 启动幂等性装配契约
 # ==============================================================================
@@ -11,15 +13,18 @@
 class_name GameBootstrap
 extends RefCounted
 
+## 若指定遥测对象池尚未登记，则初始化管理器并注册该对象池
 static func _ensure_telemetry_pool(pool_name: String, factory: Callable) -> void:
 	ObjectPoolManager.initialize()
 	if ObjectPoolManager.get_pool(pool_name) == null:
 		ObjectPoolManager.register_pool(pool_name, factory)
 
+## 从指定名称的遥测对象池借出实例（池未注册时返回 null）
 static func _acquire_telemetry_pool(pool_name: String) -> RefCounted:
 	var pool := ObjectPoolManager.get_pool(pool_name)
 	return pool.acquire() if pool != null else null
 
+## 将遥测对象实例归还至指定名称的对象池
 static func _release_telemetry_pool(pool_name: String, pooled_object: RefCounted) -> void:
 	var pool := ObjectPoolManager.get_pool(pool_name)
 	if pool != null:
@@ -96,6 +101,9 @@ static func assemble() -> Dictionary:
 		Callable(ClientSecretVault, "reveal_in_memory_token")
 	)
 	GmCommandCatalog.register_default_commands()
+	var scene_tree := Engine.get_main_loop() as SceneTree
+	if scene_tree != null and not scene_tree.process_frame.is_connected(_on_runtime_frame):
+		scene_tree.process_frame.connect(_on_runtime_frame)
 	_is_assembled = true
 	return {
 		"success": true,
@@ -115,7 +123,7 @@ static func assemble_versioned(target_version: String, token: ActivationTokenDTO
 		return {
 			"success": false,
 			"error_code": gate_result.get("error_code", "VERSION_GATE_REJECTED"),
-			"reason": gate_result.get("reason", "版本未获运行授权")
+			"reason": gate_result.get("reason", GameConfig.resolve_i18n_text("protocol.governance.unauthorized_startup"))
 		}
 
 	# 3. 释放旧上下文 (若有)
@@ -182,7 +190,7 @@ static func ground_loot_listener() -> GroundLootEventListener:
 	return _ground_loot_listener
 
 ## 访问装配后的品质登记注册表单例（懒装配 + 幂等，装配失败不阻断）。
-## ItemInstanceFactory 发放热路径经此取单例，杜绝「每实例 new()+reload_configuration()」
+## ItemInstanceFactory 发放热路径经此取单例，避免「每实例 new()+reload_configuration()」
 ## 整表重建（原 item_instance_factory.gd 反模式）；就绪失败返回 null 由调用方安全回退。
 static func quality_tier_registry() -> QualityTierRegistry:
 	if _quality_registry != null:
@@ -190,10 +198,6 @@ static func quality_tier_registry() -> QualityTierRegistry:
 	_quality_registry = QualityTierRegistry.new()
 	_quality_registry.reload_configuration()
 	return _quality_registry
-
-## 判断当前是否运行于工程开发构建（统一代理 AssetPathResolver，隔离领域层静态引用）
-static func is_engineering_build() -> bool:
-	return AssetPathResolver.is_engineering_build()
 
 ## 查询全域引导装配流水线是否已全部就绪
 static func is_assembled() -> bool:
@@ -221,6 +225,10 @@ static func reload_domain_registries_from_config(item_catalog: Variant = null, o
 		summary["item_catalog_sync"] = {"skipped": true}
 	return summary
 
+## 在宿主帧内提交待发 HUD，历法由模拟事件显式推进。
+static func _on_runtime_frame() -> void:
+	WorldSessionRuntimeService.advance_from_simulation(0)
+
 ## 全域反装配（对称幂等）：按生命周期配置拓扑逆序清理各域运行时会话、租约、仓储、对象池并重置装配标记
 static func teardown() -> Dictionary:
 	if not _is_assembled:
@@ -229,6 +237,9 @@ static func teardown() -> Dictionary:
 			"already_teared_down": true
 		}
 
+	var scene_tree := Engine.get_main_loop() as SceneTree
+	if scene_tree != null and scene_tree.process_frame.is_connected(_on_runtime_frame):
+		scene_tree.process_frame.disconnect(_on_runtime_frame)
 	var teared_down: Array[String] = []
 	var order: Array = GameConfig.get_array("infrastructure.lifecycle", "shutdown_hooks/teardown_subsystems_order", [])
 	if order.is_empty():
@@ -285,6 +296,7 @@ static func teardown() -> Dictionary:
 		"teared_down_subsystems": teared_down
 	}
 
+## 按生命周期拆卸键名释放或重置单个后端子系统及其对象池绑定
 static func _teardown_single_subsystem(subsystem_key: String) -> void:
 	match subsystem_key:
 		"world_session_runtime":
@@ -333,6 +345,7 @@ static func _run_prologue_cutscene_hook(cutscene_id: String, is_skip_requested: 
 		"is_placeholder": bool(play_result.get("is_placeholder", false))
 	}
 
+# facade: 引导层门面封装 CutsceneHookRegistry 清理（遵守领域不直引基础设施媒体注册表隔离）
 ## 清空过场 Hook 的单档已播记录（由 Tier3ContentOverrideLoader.revert_all_overrides 与生命周期退回调用）
 static func clear_cutscene_viewed_records() -> void:
 	CutsceneHookRegistry.get_instance().clear_viewed_records()

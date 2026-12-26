@@ -16,7 +16,7 @@
 
 import type { Issue } from '../types';
 import { SEVERITY_WARNING } from '../types';
-import { ANALYZER_COMPLEXITY, RULE_CPX_RED_001 } from '../scoring/dimensionLiterals';
+import { ANALYZER_COMPLEXITY, RULE_CPX_RED_001 } from '../scoring/dimension-literals';
 import type { RoutineSemanticDescriptor } from './semantic-similarity';
 import { computeSemanticSimilarity, evaluateDomainDivergence } from './semantic-similarity';
 

@@ -115,45 +115,44 @@ pub fn text_ends_with_newline(text: &str) -> bool {
 /// Git treats as binary (`-text`, or a blob that really stores CRLF) would lose the `\r` on each
 /// emitted line and no longer reproduce the file it claims to describe.
 pub fn split_lines(text: &str) -> Vec<&str> {
-    text.split_inclusive('\n')
-        .map(|record| record.strip_suffix('\n').unwrap_or(record))
-        .collect()
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let line_count = fg_core::simd::scan_text_stats_simd(text.as_bytes(), false).lf as usize
+        + usize::from(!text.ends_with('\n'));
+    let mut lines = Vec::with_capacity(line_count);
+    lines.extend(
+        text.split_inclusive('\n')
+            .map(|record| record.strip_suffix('\n').unwrap_or(record)),
+    );
+    lines
 }
 
-/// Trims identical 1024-byte blocks from the end of both buffers, ending on a newline boundary.
+/// Trims identical trailing lines from both buffers using SIMD suffix matching, ending on a
+/// newline boundary.
 ///
 /// Mirrors Git's `trim_common_tail` in `xdiff-interface.c`. Git invokes this optimization only
 /// when context length is 0 (`-U0`), so that unchanged trailing blocks on large files do not
 /// skew the line classification counts or waste Myers graph search steps.
 pub(crate) fn trim_common_tail<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
-    const BLK: usize = 1024;
     let a_bytes = a.as_bytes();
     let b_bytes = b.as_bytes();
-    let smaller = a_bytes.len().min(b_bytes.len());
-    let mut trimmed = 0usize;
-
-    while BLK + trimmed <= smaller
-        && a_bytes[a_bytes.len() - trimmed - BLK..a_bytes.len() - trimmed]
-            == b_bytes[b_bytes.len() - trimmed - BLK..b_bytes.len() - trimmed]
-    {
-        trimmed += BLK;
-    }
-
-    if trimmed == 0 {
+    let lcs = fg_core::simd::common_suffix_len_simd(a_bytes, b_bytes);
+    if lcs == 0 {
         return (a, b);
     }
 
-    let ap = a_bytes.len() - trimmed;
-    let mut recovered = 0usize;
-    while recovered < trimmed {
-        let ch = a_bytes[ap + recovered];
-        recovered += 1;
-        if ch == b'\n' {
-            break;
+    let a_boundary_ok = lcs == a_bytes.len() || a_bytes[a_bytes.len() - lcs - 1] == b'\n';
+    let b_boundary_ok = lcs == b_bytes.len() || b_bytes[b_bytes.len() - lcs - 1] == b'\n';
+    let cut = if a_boundary_ok && b_boundary_ok {
+        lcs
+    } else {
+        let common_tail = &a_bytes[a_bytes.len() - lcs..];
+        match fg_core::find_byte_simd(common_tail, b'\n') {
+            Some(nl_pos) => lcs - (nl_pos + 1),
+            None => 0,
         }
-    }
-
-    let cut = trimmed - recovered;
+    };
     (&a[..a.len() - cut], &b[..b.len() - cut])
 }
 
@@ -323,15 +322,14 @@ impl PatchGenerator {
 /// produces a hunk whose new-line count no longer matches the file: measured on a PowerShell module
 /// where Git emits 11 lines from one anchor and a stream-position rule emits 29.
 fn split_into_hunks<'a>(aligned: &[AlignedLine<'a>], context: usize) -> Vec<PatchHunkRef<'a>> {
-    // One entry per *run* of changed lines, carrying the old-side span it covers. A replacement is a
-    // single run even though its deletions and additions are adjacent: Git holds it as one
-    // `xdchange` with one `i1` and one `chg1`, and measuring the deletions and additions as
-    // separate changes makes the additions look like they start a line later. That produced a
-    // spurious gap of one, split a hunk Git keeps whole, and reported 29 new lines where Git reports
-    // 11 — visible only at `-U0`, where the gap threshold is zero.
-    let mut runs: Vec<(usize, usize, usize, usize)> = Vec::new();
+    // Stream runs directly into hunks without an intermediate `runs` Vec allocation.
+    let max_common = context.saturating_mul(2);
+    let mut hunks: Vec<PatchHunkRef<'a>> = Vec::new();
+    let mut first: Option<(usize, usize, usize, usize)> = None;
+    let mut last: (usize, usize, usize, usize) = (0, 0, 0, 0);
     let mut old_cursor = 0usize;
     let mut index = 0usize;
+
     while index < aligned.len() {
         if matches!(aligned[index].line, PatchLineRef::Context(_)) {
             old_cursor += 1;
@@ -346,39 +344,42 @@ fn split_into_hunks<'a>(aligned: &[AlignedLine<'a>], context: usize) -> Vec<Patc
             }
             index += 1;
         }
-        runs.push((run_start, index - 1, old_start, old_cursor - old_start));
-    }
-    if runs.is_empty() {
-        return Vec::new();
+        let run = (run_start, index - 1, old_start, old_cursor - old_start);
+        match first {
+            None => {
+                first = Some(run);
+                last = run;
+            }
+            Some(first_run) => {
+                let distance = run.2.saturating_sub(last.2 + last.3);
+                if distance > max_common {
+                    hunks.push(build_hunk(
+                        aligned,
+                        first_run.0.saturating_sub(context),
+                        last.1.saturating_add(context),
+                    ));
+                    first = Some(run);
+                }
+                last = run;
+            }
+        }
     }
 
-    let max_common = context.saturating_mul(2);
-    let mut hunks: Vec<PatchHunkRef<'a>> = Vec::new();
-    let mut first = runs[0];
-    let mut last = runs[0];
-    for &run in &runs[1..] {
-        let distance = run.2.saturating_sub(last.2 + last.3);
-        if distance > max_common {
-            hunks.push(build_hunk(
-                aligned,
-                first.0.saturating_sub(context),
-                last.1 + context,
-            ));
-            first = run;
-        }
-        last = run;
+    if let Some(first_run) = first {
+        hunks.push(build_hunk(
+            aligned,
+            first_run.0.saturating_sub(context),
+            last.1.saturating_add(context),
+        ));
     }
-    hunks.push(build_hunk(
-        aligned,
-        first.0.saturating_sub(context),
-        last.1 + context,
-    ));
     hunks
 }
 
 /// Builds one hunk from `start..=end` of the aligned stream.
 fn build_hunk<'a>(aligned: &[AlignedLine<'a>], start: usize, end: usize) -> PatchHunkRef<'a> {
-    let end = end.min(aligned.len().saturating_sub(1));
+    let max_idx = aligned.len().saturating_sub(1);
+    let start = start.min(max_idx);
+    let end = end.min(max_idx).max(start);
     let slice = &aligned[start..=end];
     let first = &slice[0];
     let old_count = slice
@@ -536,5 +537,18 @@ mod tests {
                 PatchLineRef::Addition("new_diff"),
             ]
         );
+    }
+
+    #[test]
+    fn huge_hunk_context_saturates_without_overflow_panic() {
+        let patch = PatchGenerator::generate_patch_ref_with_context(
+            "f.txt",
+            "a\nb\n",
+            "a\nc\n",
+            usize::MAX,
+        );
+        assert_eq!(patch.hunks.len(), 1);
+        assert_eq!(patch.hunks[0].old_count, 2);
+        assert_eq!(patch.hunks[0].new_count, 2);
     }
 }

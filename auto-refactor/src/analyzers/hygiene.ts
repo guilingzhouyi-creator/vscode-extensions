@@ -18,12 +18,13 @@
  */
 import type { Analyzer, AnalyzerContext, Issue, Severity } from '../core/types';
 import { HygieneMessages } from '../core/messages';
-import { isVocabularyEnumeration } from '../core/governance/markerScope';
+import { isVocabularyEnumeration } from '../core/governance/marker-scope';
 import { CONSTRUCTION_JARGON_RE } from '../core/governance/terminology-engine';
-import { auditVacuousWrappers } from '../core/rules/evolution/wrapperRule';
+import { auditVacuousWrappers } from '../core/rules/evolution/wrapper-rule';
 import { auditRegexSafety, isRegexSafe } from '../utils/safe-regex';
 import { auditPythonHygiene } from './hygiene-python-helper';
 import { auditFileBasics, auditFileNaming } from './hygiene-file-helper';
+import { isShellFile } from './shell-lint-rules';
 import { auditCloneBlocks, DEFAULT_MIN_CLONE_LINES } from './hygiene-clone-helper';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import { REGEX } from '../core/constants';
@@ -69,6 +70,30 @@ const CHAR_CODE_SPACE = 32;
 const CHAR_CODE_TAB = 9;
 /** Maximum snippet length in characters attached to an unreachable-code finding. */
 const UNREACHABLE_SNIPPET_MAX_CHARS = 40;
+/** Top-level Bash function declaration with `function` keyword or `()` suffix. */
+const BASH_FUNC_DEF_RE =
+    /^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\s*\))?\s*(?:\{|$)|([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*(?:\{|$))/;
+/** Valid snake_case function identifier in Bash (lowercase letters, digits, underscores). */
+const BASH_SNAKE_CASE_RE = /^[a-z_][a-z0-9_]*$/;
+/** Shell keywords that cannot be treated as user-defined function names. */
+const BASH_KEYWORD_EXCLUSIONS: ReadonlySet<string> = new Set([
+    'if',
+    'then',
+    'else',
+    'elif',
+    'fi',
+    'for',
+    'while',
+    'until',
+    'do',
+    'done',
+    'case',
+    'esac',
+    'in',
+    'select',
+    'time',
+    'coproc',
+]);
 
 /**
  * Build the transient-jargon matcher for one file scan.
@@ -158,6 +183,8 @@ export class HygieneAnalyzer implements Analyzer {
         if (opts.checkNaming !== false) {
             auditFileNaming(file, ctx, issues);
             if (file.endsWith('.py')) this.auditPythonNaming(content, file, ctx, issues);
+            if (isShellFile(file, content))
+                this.auditShellFunctionNaming(content, file, ctx, issues);
         }
 
         this.auditLineHygiene({
@@ -181,20 +208,69 @@ export class HygieneAnalyzer implements Analyzer {
         return issues;
     }
 
+    private updateShellHeredoc(trimmed: string, state: { delimiter: string }): boolean {
+        if (state.delimiter !== '') {
+            if (trimmed === state.delimiter) {
+                state.delimiter = '';
+            }
+            return true;
+        }
+        if (trimmed === '' || trimmed.startsWith('#')) {
+            return true;
+        }
+        if (trimmed.indexOf('<<<') === -1) {
+            const hdMatch = REGEX.SHELL.HEREDOC_START.exec(trimmed);
+            if (hdMatch) {
+                state.delimiter = hdMatch[1];
+            }
+        }
+        return false;
+    }
+
+    private isInvalidBashFuncName(fnName: string | undefined): fnName is string {
+        return Boolean(
+            fnName && !BASH_KEYWORD_EXCLUSIONS.has(fnName) && !BASH_SNAKE_CASE_RE.test(fnName),
+        );
+    }
+
     /**
-     * Audit Python naming hygiene: builtin shadowing (HYG-BLT-001), single-letter names
-     * (HYG-SGL-001) and exception-variable naming (HYG-EXC-001).
+     * Audit Bash/Shell function naming conventions (HYG-NAM-001), skipping heredoc bodies.
      *
-     * Python-only guard (indentation-aware): a class-body assignment (a protocol field) is
-     * exempt from the builtin rule while a local assignment is not; `self`/`cls` and the
-     * protocol parameter names stay exempt, and docstring examples are never treated as live
-     * bindings.
-     *
-     * @param content - Raw Python source text.
+     * @param content - Raw shell script source text.
      * @param file - Normalized file path.
      * @param ctx - Analyzer context.
      * @param issues - Accumulator for emitted issues.
      */
+    private auditShellFunctionNaming(
+        content: string,
+        file: string,
+        ctx: AnalyzerContext,
+        issues: Issue[],
+    ): void {
+        const lines = ctx.lines ?? content.split(/\r?\n/);
+        const heredocState = { delimiter: '' };
+        for (let i = 0; i < lines.length; i++) {
+            const trimmed = lines[i].trim();
+            if (this.updateShellHeredoc(trimmed, heredocState)) continue;
+            const fnMatch = BASH_FUNC_DEF_RE.exec(lines[i]);
+            if (!fnMatch) continue;
+            const fnName = fnMatch[1] || fnMatch[2];
+            if (!this.isInvalidBashFuncName(fnName)) continue;
+            issues.push(
+                this.makeHygieneIssue({
+                    ctx,
+                    lineIdx: i,
+                    rule: 'HYG-NAM-001',
+                    message: `Bash function '${fnName}' should follow snake_case naming conventions.`,
+                    severity: SEVERITY_WARNING,
+                    detail: { file, function: fnName, line: i + 1 },
+                    suggestion:
+                        'Rename the Bash function to snake_case (lowercase letters, digits, and underscores).',
+                }),
+            );
+        }
+    }
+
     private auditPythonNaming(
         content: string,
         file: string,
@@ -281,6 +357,7 @@ export class HygieneAnalyzer implements Analyzer {
         const lowerFile = params.file.toLowerCase();
         if (
             lowerFile.endsWith('.gd') ||
+            lowerFile.endsWith('.go') ||
             lowerFile.includes('makefile') ||
             lowerFile.endsWith('.mk')
         ) {

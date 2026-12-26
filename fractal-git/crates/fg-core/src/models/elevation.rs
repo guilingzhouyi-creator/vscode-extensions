@@ -1,12 +1,11 @@
 //! Module: fg-core — Human Elevation & Staged Promotion Models
 //! File Path: crates/fg-core/src/models/elevation.rs
-//! Architecture Role: Strongly-typed models for human elevation authorization,
-//!   Auto quality scoring integration, 1-hour lease lifecycle, and score ratchet baselines.
+//! Architecture Role: Quality scoring envelope, human elevation attestation, and lease models.
 
 use crate::models::Oid;
 use serde::{Deserialize, Serialize};
 
-/// Quality scoring envelope aligned with auto-refactor's 30 analyzers and CAI telemetry.
+/// Quality scoring envelope aligned with multi-analyzer quality scoring and CAI telemetry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutoQualityScoreEnvelope {
     /// Composite quality score (0.0 .. 100.0).
@@ -74,6 +73,7 @@ pub struct StagedPromotionRequest {
     pub candidate_commit_oid: Oid,
     pub auto_score: AutoQualityScoreEnvelope,
     pub status: StagedPromotionStatus,
+    #[serde(skip_serializing, default)]
     pub challenge_nonce: [u8; 32],
     pub created_at_ms: i64,
     pub expires_at_ms: i64,
@@ -103,4 +103,33 @@ pub struct ElevationAttestation {
     pub operator_email: String,
     pub approval_session_token: String,
     pub timestamp_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_promotion_request_redacts_challenge_nonce_in_json() {
+        let req = StagedPromotionRequest {
+            request_id: "promo-1".into(),
+            source_ref: "refs/fractal/trunk".into(),
+            target_ref: "refs/heads/main".into(),
+            candidate_commit_oid: Oid::from_bytes([0x11; 20]),
+            auto_score: AutoQualityScoreEnvelope::default(),
+            status: StagedPromotionStatus::PendingHumanApproval,
+            challenge_nonce: [0xAB; 32],
+            created_at_ms: 1000,
+            expires_at_ms: 2000,
+            summary: "summary".into(),
+            agent_uid: "agent-1".into(),
+        };
+        let json = serde_json::to_string(&req).expect("serialize");
+        assert!(!json.contains("challenge_nonce"));
+        assert!(!json.contains("171"));
+
+        let decoded: StagedPromotionRequest = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.request_id, req.request_id);
+        assert_eq!(decoded.challenge_nonce, [0u8; 32]);
+    }
 }

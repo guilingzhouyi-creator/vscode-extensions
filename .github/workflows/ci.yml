@@ -60,11 +60,32 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Check if auto-refactor build is needed
+        id: ar
+        shell: bash
+        run: |
+          if jq -e '.scripts["review:strict"]' package.json >/dev/null 2>&1 \
+            && { [ ! -f "../auto-refactor/dist/index.js" ] || [ ! -f "../auto-refactor/crates/auto-refactor-core/index.node" ]; }; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Rust toolchain (for auto-refactor native addon)
+        if: steps.ar.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build (auto-refactor)
+        if: steps.ar.outputs.build == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: auto-refactor/crates
+
       - name: Review (L0~L5 Strict Quality Gates)
         run: |
           if jq -e '.scripts["review:strict"]' package.json >/dev/null 2>&1; then
-            if [ ! -f "../auto-refactor/dist/index.js" ]; then
-              (cd ../auto-refactor && npm ci --no-audit --no-fund --silent && npm run build)
+            if [ "${{ steps.ar.outputs.build }}" == "true" ]; then
+              (cd ../auto-refactor && npm ci --legacy-peer-deps --no-audit --no-fund && bash scripts/sh/build-native.sh && npm run build)
             fi
             npm run review:strict
           elif jq -e '.scripts.review' package.json >/dev/null 2>&1; then
@@ -205,10 +226,13 @@ jobs:
       - name: Shell syntax check
         run: |
           set -euo pipefail
-          for f in scripts/sh/*.sh; do bash -n "$f"; done
+          for f in scripts/sh/*.sh auto-refactor/scripts/sh/*.sh; do bash -n "$f"; done
 
       - name: Install TypeScript for AST slice gate
         run: npm ci --prefix auto-refactor --legacy-peer-deps --ignore-scripts
+
+      - name: Build auto-refactor JS (for facade-governance guard)
+        run: npm --prefix auto-refactor run build
 
       - name: Changed-set gate equivalent (pre-commit parity)
         shell: bash
@@ -218,7 +242,7 @@ jobs:
           if [[ -z "$BASE" || "$BASE" == 0000000000000000000000000000000000000000 ]]; then
             BASE=$(git rev-parse HEAD~1 2>/dev/null || echo "$GITHUB_SHA")
           fi
-          FILES=$(git diff --name-only "$BASE" "$GITHUB_SHA" | grep -E '\.(ts|tsx|js|mjs|cjs|ps1|sh|py|gd|rs|json|md)$' || true)
+          FILES=$(git diff --name-only --diff-filter=ACMR "$BASE" "$GITHUB_SHA" | grep -E '\.(ts|tsx|js|mjs|cjs|ps1|sh|py|gd|rs|json|md)$' || true)
           if [[ -z "$FILES" ]]; then
             echo "::notice::No changed files for staged-hygiene equivalence."
             exit 0
@@ -462,7 +486,7 @@ jobs:
             "- 新增 fake rule FAKE-XYZ-999。" \
             "" \
             "[Verification]" \
-            "- CI 自检测试。" > "$MSG_TEMP"
+            "- CI 自动化自检通过，拦截逻辑生效。" > "$MSG_TEMP"
           if bash scripts/sh/commit-msg-gate.sh "$MSG_TEMP" >/dev/null 2>&1; then
             echo "::error::commit-msg-gate 未拦截虚构规则 ID"; exit 1
           fi
@@ -515,7 +539,7 @@ jobs:
             "- 修复绝对路径解析函数。" \
             "" \
             "[Verification]" \
-            "- 单元测试通过。" > "$MSG_TEMP"
+            "- 单元测试与绝对路径解析断言均已通过。" > "$MSG_TEMP"
           bash scripts/sh/commit-msg-gate.sh "$MSG_TEMP"
           # 7.4 验证英文风格元叙事口号拦截 (CAT-04 English Bypass)
           printf "%s\n" \
@@ -694,21 +718,42 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Rust CI tools (cargo-nextest, cargo-deny)
+        if: steps.scope.outputs.run == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
       - name: Cache Rust build
         if: steps.scope.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: auto-refactor/crates
 
+      - name: Supply-chain policy check (cargo-deny)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo deny --manifest-path auto-refactor/crates/Cargo.toml check
+
       - name: Build native addon
         if: steps.scope.outputs.run == 'true'
-        working-directory: auto-refactor
-        run: npm run build:native
+        run: bash auto-refactor/scripts/sh/build-native.sh
+
+      - name: Rust gate (clippy + rustfmt + nextest)
+        if: steps.scope.outputs.run == 'true'
+        run: bash auto-refactor/scripts/sh/gate-rust.sh
 
       - name: Gate (format + lint + strict comments + full test suite)
         if: steps.scope.outputs.run == 'true'
         working-directory: auto-refactor
-        run: npm run gate
+        run: |
+          npm run build
+          npm run format:check
+          npm run lint
+          node dist/index.js self-gate comments
+          npm run gate:redundancy
+          node dist/index.js self-gate self
+          npm run self-test
+          npm run test:no-build
 
   # ─── fractal-git 核心引擎门禁（Rust 10大微 Crate 回归套件）───
   fractal-git:
@@ -760,6 +805,12 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Rust CI tools (cargo-nextest, cargo-deny)
+        if: steps.scope.outputs.run == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
       - name: Cache Rust build
         if: steps.scope.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
@@ -769,25 +820,19 @@ jobs:
       - name: Fractal-git architectural and zero-alloc static validation
         if: steps.scope.outputs.run == 'true'
         run: |
-          node fractal-git/scripts/common/validate-crate-topology.js
-          node fractal-git/scripts/common/check-zero-alloc-boundary.js
-          node fractal-git/scripts/common/validate-git-parity.js --require-git
-          node fractal-git/scripts/common/validate-gate-bridge.js
+          cargo run --manifest-path fractal-git/Cargo.toml --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root fractal-git
 
-      - name: Cargo test (workspace)
+      - name: Supply-chain policy check (cargo-deny)
         if: steps.scope.outputs.run == 'true'
-        working-directory: fractal-git
-        run: cargo test --workspace
+        run: cargo deny --manifest-path fractal-git/Cargo.toml check
 
-      - name: Rustfmt check
+      - name: Rust quality gate (rustfmt + clippy -D warnings + boundary + nextest)
         if: steps.scope.outputs.run == 'true'
-        working-directory: fractal-git
-        run: cargo fmt --all -- --check
+        run: bash fractal-git/scripts/sh/gate-rust.sh
 
-      - name: Clippy (deny warnings)
+      - name: Formal invariants fast suite (DST + Property + Loom)
         if: steps.scope.outputs.run == 'true'
-        working-directory: fractal-git
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: bash scripts/sh/verify-formal.sh --scope fractal-git --profile fast
 
       - name: Fractal-git TypeScript tests
         if: steps.scope.outputs.run == 'true'
@@ -796,7 +841,7 @@ jobs:
 
       - name: Hosted repo parity (Git vs Taxis)
         if: steps.scope.outputs.run == 'true'
-        run: node fractal-git/scripts/common/run-hosted-repo-parity.js
+        run: cargo test --manifest-path fractal-git/Cargo.toml --test integration_cli test_hosted_git_workflow_parity
 
   gate-parity-windows:
     name: Gate parity (Windows dual runtime)
@@ -817,7 +862,7 @@ jobs:
           pwsh -NoProfile -File scripts/ps1/install-hooks.ps1
           if ($LASTEXITCODE -ne 0) { throw 'install-hooks.ps1 执行失败' }
           $modes = @(git ls-files -s .githooks/ | ForEach-Object { ($_ -split '\s+')[0] })
-          if ($modes.Count -ne 6) { throw "钩子载体数量异常: $($modes.Count)" }
+          if ($modes.Count -ne 7) { throw "钩子载体数量异常: $($modes.Count)" }
           $bad = @($modes | Where-Object { $_ -ne '100755' })
           if ($bad.Count -gt 0) { throw ".githooks 索引模式异常: $($modes -join ',')" }
 
@@ -847,6 +892,7 @@ jobs:
           [System.IO.File]::WriteAllText($msg, 'bad message', (New-Object System.Text.UTF8Encoding($false)))
           pwsh -NoProfile -File scripts/ps1/commit-msg-gate.ps1 $msg
           if ($LASTEXITCODE -eq 0) { throw 'PowerShell 门禁未拦截非法提交信息' }
+          exit 0
 
       - name: Dual-runtime behavioural parity
         run: node scripts/common/test-gate-parity.js --require-parity

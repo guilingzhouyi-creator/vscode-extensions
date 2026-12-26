@@ -16,9 +16,9 @@ use crate::repo_layout::hide_path;
 use crate::section_tag::SectionTag;
 use crate::sections::MetaSection;
 
-pub(super) fn read_container_repo_id(
+pub(super) fn read_container_meta_identity(
     container_path: &Path,
-) -> Result<Option<[u8; POLICY_REPO_ID_LEN]>, String> {
+) -> Result<Option<([u8; POLICY_REPO_ID_LEN], fg_core::models::RepoMode)>, String> {
     if !container_path.is_file() {
         return Ok(None);
     }
@@ -31,7 +31,7 @@ pub(super) fn read_container_repo_id(
         .map_err(|sec_err| format!("extract container META section: {sec_err}"))?;
     let meta = MetaSection::decode(meta_payload)
         .map_err(|decode_err| format!("decode container META: {decode_err}"))?;
-    Ok(Some(meta.repo_id))
+    Ok(Some((meta.repo_id, meta.repo_mode)))
 }
 
 pub(super) fn read_verified_seal(
@@ -53,14 +53,6 @@ pub(super) fn restrict_and_hide_file(path: &Path) {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-}
-
-pub(super) fn current_unix_secs() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
-        Err(_) => 0,
     }
 }
 

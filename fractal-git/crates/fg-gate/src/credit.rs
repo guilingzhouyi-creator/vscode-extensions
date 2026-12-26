@@ -85,7 +85,8 @@ impl AgentCreditController {
         }
     }
 
-    /// Evaluates objective Bayesian credit from trial outcomes using Jeffreys prior Beta(0.5, 0.5).
+    /// Evaluates Bayesian credit from observed trials using the Jeffreys Beta(0.5, 0.5) prior.
+    /// With zero trials, the returned mean and interval describe the prior alone.
     pub fn compute_credit(
         &self,
         passed_trials: usize,

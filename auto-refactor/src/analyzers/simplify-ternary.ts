@@ -17,7 +17,7 @@
 import * as ts from 'typescript';
 import type { AnalyzerContext, Issue } from '../core/types';
 import { SEVERITY_INFO } from '../core/types';
-import { ANALYZER_SIMPLIFY } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_SIMPLIFY } from '../core/scoring/dimension-literals';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import type { SimplifyOptions } from './simplify';
 

@@ -40,6 +40,11 @@ const PROJECT_COUNT_KEYS = Object.freeze({
 
 /** Tracked declaration the canonical-id pattern and legacy reason are read from. */
 const RULE_TYPES_SOURCE = path.join(ROOT, 'auto-refactor/src/core/rules/types.ts');
+const RUST_RULE_IDS_FILE = path.join(ROOT, 'fractal-git/crates/fg-gate/src/commit_guard/rule_ids.rs');
+const RUST_RULES_CONST_FILE = path.join(ROOT, 'fractal-git/crates/fg-core/src/constants/rules.rs');
+const RUST_METRICS_CONST_FILE = path.join(ROOT, 'fractal-git/crates/fg-core/src/constants/metrics.rs');
+const RUST_BRANCH_CONST_FILE = path.join(ROOT, 'fractal-git/crates/fg-core/src/constants/branch.rs');
+const TS_CONSTANTS_FILE = path.join(ROOT, 'fractal-git/ts/constants.ts');
 
 /** Fallback summary for a commit rule that declares neither an English summary nor a title. */
 const DEFAULT_COMMIT_RULE_SUMMARY = 'Commit message style and text governance rule';
@@ -204,7 +209,7 @@ function withCanonicalVerdict(rule) {
     return { ...rule, canonical: false, legacyReason: 'wildcard-container-not-a-detectable-rule' };
   }
   if (ruleIdPattern().test(rule.id)) return { ...rule, canonical: true };
-  return { ...rule, canonical: false, legacyReason: legacyReasonFallback() };
+  return { ...rule, canonical: false, legacyReason: rule.legacyReason || legacyReasonFallback() };
 }
 
 /**
@@ -327,6 +332,7 @@ function collectFractalGitRules() {
       return r.family || segments[1];
     },
     resolveSeverity: defaultSeverity,
+    passThrough: ['legacyReason'],
     resolveExtras: (r) => ({ namespace: r.id.split('-')[0] }),
   });
 }
@@ -414,6 +420,128 @@ function assertCatalogIntegrity(rules, counts) {
   }
 }
 
+/** Extracts all double- or single-quoted string literals from a source slice. */
+function extractQuotedStrings(block) {
+  const values = [];
+  const pattern = /['"]([^'"]+)['"]/g;
+  let match;
+  while ((match = pattern.exec(block)) !== null) {
+    values.push(match[1]);
+  }
+  return values;
+}
+
+/** Reads a named Rust array constant block and returns its string items. */
+function readRustArrayValues(source, constName) {
+  const pattern = new RegExp(`pub const ${constName}:[^=]+=\\s*\\[([\\s\\S]*?)\\];`);
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing Rust array constant '${constName}'`);
+  return extractQuotedStrings(match[1]);
+}
+
+/** Reads a named TypeScript frozen array or object block and returns its string values. */
+function readTsExportValues(source, exportName, mode) {
+  const open = mode === 'object' ? '\\{' : '\\[';
+  const close = mode === 'object' ? '\\}' : '\\]';
+  const pattern = new RegExp(`export const ${exportName}\\b[\\s\\S]*?Object\\.freeze\\(${open}([\\s\\S]*?)${close}`);
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing TypeScript constant '${exportName}'`);
+  if (mode === 'object') {
+    const vals = [];
+    const prop = /:\s*'([^']+)'/g;
+    let m;
+    while ((m = prop.exec(match[1])) !== null) vals.push(m[1]);
+    return vals;
+  }
+  return extractQuotedStrings(match[1]);
+}
+
+/** Compares two string collections as unordered sets and collects `[RCFG-RULE-DRIFT]` errors. */
+function assertSetParity(label, expectedList, actualList, failures) {
+  const expected = new Set(expectedList);
+  const actual = new Set(actualList);
+  const missing = [...expected].filter((id) => !actual.has(id));
+  const extra = [...actual].filter((id) => !expected.has(id));
+  if (missing.length > 0) failures.push(`${label} missing: ${missing.join(', ')}`);
+  if (extra.length > 0) failures.push(`${label} extra: ${extra.join(', ')}`);
+}
+
+/** Verifies 100% SSOT parity between `fg-core/src/constants` and `fractal-git/ts/constants.ts`. */
+function assertFractalGitRustTsParity(generatedRules) {
+  const rulesRs = fs.readFileSync(RUST_RULES_CONST_FILE, 'utf8');
+  const metricsRs = fs.readFileSync(RUST_METRICS_CONST_FILE, 'utf8');
+  const branchRs = fs.readFileSync(RUST_BRANCH_CONST_FILE, 'utf8');
+  const tsConstants = fs.readFileSync(TS_CONSTANTS_FILE, 'utf8');
+
+  const extractConsts = (src, prefix) => {
+    const vals = [];
+    const re = new RegExp(`pub const ${prefix}[A-Z0-9_]+:\\s*&str\\s*=\\s*"([^"]+)";`, 'g');
+    let m;
+    while ((m = re.exec(src)) !== null) vals.push(m[1]);
+    return vals;
+  };
+
+  const failures = [];
+  const fgCatalogIds = generatedRules.filter((r) => r.project === 'fractal-git').map((r) => r.id);
+  const rustRuleIds = extractConsts(rulesRs, 'RULE_');
+  const tsRuleIds = readTsExportValues(tsConstants, 'FGT_RULES', 'object');
+  assertSetParity('fg-core::constants::rules vs rule-catalog', fgCatalogIds, rustRuleIds, failures);
+  assertSetParity('ts/constants.ts FGT_RULES vs fg-core', rustRuleIds, tsRuleIds, failures);
+
+  const rustMetrics = extractConsts(metricsRs, 'METRIC_');
+  const tsMetrics = readTsExportValues(tsConstants, 'BENCHMARK_METRICS', 'object');
+  assertSetParity('ts/constants.ts BENCHMARK_METRICS vs fg-core', rustMetrics, tsMetrics, failures);
+
+  for (const name of ['FACADE_TYPES', 'FORBIDDEN_BRANCH_PREFIXES', 'PROTECTED_SYSTEM_TRUNKS']) {
+    const rustItems = readRustArrayValues(branchRs, name);
+    const tsItems = readTsExportValues(tsConstants, name, 'array');
+    assertSetParity(`ts/constants.ts ${name} vs fg-core`, rustItems, tsItems, failures);
+  }
+
+  if (failures.length > 0) {
+    console.error(`✖ BLOCK  [RCFG-RULE-DRIFT] Rust/TS SSOT parity violation in fractal-git:\n   - ${failures.join('\n   - ')}`);
+    process.exit(1);
+  }
+}
+
+/** Syncs or verifies `WORKSPACE_RULE_IDS` inside `fg-gate/src/commit_guard/rule_ids.rs`. */
+function checkOrSyncWorkspaceRuleIds(generatedRules, checkOnly) {
+  if (!fs.existsSync(RUST_RULE_IDS_FILE)) {
+    throw new Error(`Missing Rust rule_ids SSOT target: ${path.relative(ROOT, RUST_RULE_IDS_FILE)}`);
+  }
+  const source = fs.readFileSync(RUST_RULE_IDS_FILE, 'utf8');
+  const marker = /pub const WORKSPACE_RULE_IDS: &\[&str\] = &\[\r?\n([\s\S]*?)\r?\n\];/;
+  const match = marker.exec(source);
+  if (!match) {
+    throw new Error(`Cannot locate WORKSPACE_RULE_IDS slice in ${path.relative(ROOT, RUST_RULE_IDS_FILE)}`);
+  }
+  const expectedIds = generatedRules.map((r) => r.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  if (checkOnly) {
+    const actualIds = extractQuotedStrings(match[1]);
+    const failures = [];
+    assertSetParity('fg-gate rule_ids.rs WORKSPACE_RULE_IDS vs catalog', expectedIds, actualIds, failures);
+    for (let i = 1; i < actualIds.length; i += 1) {
+      if (!(actualIds[i - 1] < actualIds[i])) {
+        failures.push(`WORKSPACE_RULE_IDS not sorted ASCII ascending near '${actualIds[i]}'`);
+        break;
+      }
+    }
+    if (failures.length > 0) {
+      console.error(`✖ BLOCK  [RCFG-RULE-DRIFT] Rust WORKSPACE_RULE_IDS drift:\n   - ${failures.join('\n   - ')}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  const rows = [];
+  for (let i = 0; i < expectedIds.length; i += 3) {
+    rows.push('    ' + expectedIds.slice(i, i + 3).map((id) => `"${id}"`).join(', ') + ',');
+  }
+  const replacement = `pub const WORKSPACE_RULE_IDS: &[&str] = &[\n${rows.join('\n')}\n];`;
+  fs.writeFileSync(RUST_RULE_IDS_FILE, source.replace(marker, replacement), 'utf8');
+}
+
 function generate(checkOnly = false) {
   console.log('🔄 Consolidating workspace rule catalog...');
   const arRules = collectAutoRefactorRules();
@@ -435,6 +563,7 @@ function generate(checkOnly = false) {
     .sort((a, b) => a.id.localeCompare(b.id));
   const counts = buildProjectCounts(generatedRules);
   assertCatalogIntegrity(generatedRules, counts);
+  assertFractalGitRustTsParity(generatedRules);
 
   if (checkOnly) {
     if (!fs.existsSync(OUTPUT_FILE)) {
@@ -462,7 +591,8 @@ function generate(checkOnly = false) {
       process.exit(1);
     }
 
-    console.log(`✔ Rule catalog is in 100% zero-drift parity with registry (${generatedRules.length} rules).`);
+    checkOrSyncWorkspaceRuleIds(generatedRules, true);
+    console.log(`✔ Rule catalog, Rust WORKSPACE_RULE_IDS, and Rust/TS SSOT are in 100% zero-drift parity (${generatedRules.length} rules).`);
     return;
   }
 
@@ -476,6 +606,7 @@ function generate(checkOnly = false) {
 
   fs.mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true });
   fs.writeFileSync(OUTPUT_FILE, JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+  checkOrSyncWorkspaceRuleIds(generatedRules, false);
   console.log(`✔ Rule catalog generated successfully with ${catalog.totalRules} rules -> ${path.relative(ROOT, OUTPUT_FILE)}`);
 }
 

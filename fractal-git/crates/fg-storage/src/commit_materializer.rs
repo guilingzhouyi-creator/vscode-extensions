@@ -12,7 +12,10 @@
 //! - `FGT-STO-001`: Storage layer crash safety guard
 //! - `FGT-OBJ-001`: Git object model serialization guard
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 
 use fg_algorithms::traverse::flatten_tree_with;
@@ -21,7 +24,7 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{parse_loose_header, FileMode, GitSignature, ObjectKind, Oid};
 use fg_core::traits::{OdbStore, RefStore};
 use fg_index::InMemoryIndexTree;
-use fg_object::borrowed::GitCommitRef;
+use fg_object::borrowed::{GitCommitRef, GitTreeRef};
 use fg_object::{GitCommit, GitTree};
 
 /// Request describing one commit to materialize.
@@ -108,7 +111,10 @@ pub fn persist_index_tree(
     index_tree: &InMemoryIndexTree,
     odb: &(impl OdbStore + ?Sized),
 ) -> FractalResult<Oid> {
-    index_tree.write_tree_with_payload_persister(|payload| odb.write_object(OBJ_TREE, payload))
+    let oid = index_tree
+        .write_tree_with_payload_persister(|payload| odb.write_object_nosync(OBJ_TREE, payload))?;
+    odb.sync_batch();
+    Ok(oid)
 }
 
 /// Serializes `commit` (including optional `Praxis-Agent-Meta`, `FGT-OBJ-001`), persists it to
@@ -117,13 +123,14 @@ pub fn persist_commit_object(
     commit: &GitCommit,
     odb: &(impl OdbStore + ?Sized),
 ) -> FractalResult<Oid> {
-    let commit_oid = odb.write_object(OBJ_COMMIT, &commit.to_payload())?;
+    let commit_oid = odb.write_object_nosync(OBJ_COMMIT, &commit.to_payload())?;
     if commit_oid != *commit.oid() {
         return Err(FractalError::HashMismatch {
             expected: commit.oid_hex(),
             actual: commit_oid.to_hex(),
         });
     }
+    odb.sync_batch();
     Ok(commit_oid)
 }
 
@@ -143,16 +150,19 @@ pub fn write_index_commit_objects_with_parents(
     let mut parent_oids: Vec<Oid> = parent_oid.iter().copied().collect();
     parent_oids.extend(additional_parents.iter().copied());
 
-    let mut index_tree = InMemoryIndexTree::new();
+    let mut sorted: Vec<(&str, FileMode, Oid)> = Vec::with_capacity(request.entries.len());
     let mut blob_oids = Vec::with_capacity(request.entries.len());
     let mut modes = Vec::with_capacity(request.entries.len());
     for (path, mode, oid) in &request.entries {
-        index_tree.stage_oid(path, *mode, *oid)?;
+        fg_core::validate_repo_relative_path(path)?;
+        sorted.push((path.as_str(), *mode, *oid));
         blob_oids.push(*oid);
         modes.push(*mode);
     }
+    sort_dedup_last_wins(&mut sorted);
 
-    let tree_oid = persist_index_tree(&index_tree, odb)?;
+    let parent_tree_oid = parent_oid.and_then(|oid| read_commit_tree_oid(odb, &oid).ok().flatten());
+    let tree_oid = IncrementalTreeBuilder::build_tree(odb, false, parent_tree_oid, &sorted)?;
 
     let commit = GitCommit::new(
         tree_oid,
@@ -189,36 +199,47 @@ fn write_commit_objects_inner(
     let mut parent_oids: Vec<Oid> = parent_oid.iter().copied().collect();
     parent_oids.extend(additional_parents.iter().copied());
 
-    let mut index_tree = InMemoryIndexTree::new();
-    if let Some(parent_commit_oid) = parent_oid {
-        let raw_parent = odb.read_object(&parent_commit_oid)?;
-        let (parent_kind, parent_payload) = parse_loose_header(&raw_parent)?;
-        if parent_kind != ObjectKind::Commit {
-            return Err(FractalError::ObjectCodec(format!(
-                "parent object {} has kind '{}', expected 'commit'",
-                parent_commit_oid.to_hex(),
-                parent_kind.as_str()
-            )));
-        }
-        let commit_ref = GitCommitRef::parse(parent_payload)?;
-        let parent_entries = read_full_tree_entries(odb, commit_ref.tree_oid())?;
-        index_tree = index_tree.graft_onto_parent(&parent_entries);
-    }
+    let parent_tree_oid = match parent_oid {
+        Some(parent_commit_oid) => read_commit_tree_oid(odb, &parent_commit_oid)?,
+        None => None,
+    };
 
     let mut blob_oids = Vec::with_capacity(request.files.len());
     let mut modes = Vec::with_capacity(request.files.len());
+    let mut normalized_paths = Vec::with_capacity(request.files.len());
 
     for relative_path in &request.files {
-        let absolute_path = request.work_root.join(relative_path);
+        let absolute_path = fg_core::safe_join(&request.work_root, relative_path)?;
         let mode = staged_file_mode(&absolute_path, relative_path)?;
         let payload = read_staged_file(&absolute_path, relative_path, mode)?;
-        let persisted_oid = odb.write_object(OBJ_BLOB, &payload)?;
-        index_tree.stage_oid(relative_path, mode, persisted_oid)?;
+        let persisted_oid = odb.write_object_nosync(OBJ_BLOB, &payload)?;
+        let trimmed = relative_path.trim_matches('/');
+        if trimmed.is_empty() {
+            return Err(FractalError::IndexConflict(
+                "Cannot stage empty file path".into(),
+            ));
+        }
+        let norm = if trimmed.contains('\\') {
+            Cow::Owned(trimmed.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(trimmed)
+        };
+        normalized_paths.push((norm, mode, persisted_oid));
         blob_oids.push(persisted_oid);
         modes.push(mode);
     }
 
-    let tree_oid = persist_index_tree(&index_tree, odb)?;
+    let mut updates: Vec<_> = normalized_paths
+        .iter()
+        .map(|(p, m, oid)| (p.as_ref(), *m, *oid))
+        .collect();
+    sort_dedup_last_wins(&mut updates);
+    let tree_oid = IncrementalTreeBuilder::build_tree(
+        odb,
+        parent_tree_oid.is_some(),
+        parent_tree_oid,
+        &updates,
+    )?;
 
     let commit = GitCommit::new(
         tree_oid,
@@ -239,6 +260,281 @@ fn write_commit_objects_inner(
     })
 }
 
+#[derive(Clone, Copy)]
+struct Slot(FileMode, usize, usize, Oid);
+
+struct IncrementalTreeBuilder<'a, O> {
+    odb: &'a O,
+    retain_untouched: bool,
+    arena: String,
+    entries: Vec<Slot>,
+    buf: Vec<u8>,
+}
+
+impl<'a, O: OdbStore> IncrementalTreeBuilder<'a, O> {
+    fn build_tree(
+        odb: &'a O,
+        retain: bool,
+        parent: Option<Oid>,
+        rows: &[(&str, FileMode, Oid)],
+    ) -> FractalResult<Oid> {
+        let mut b = Self {
+            odb,
+            retain_untouched: retain,
+            arena: String::new(),
+            entries: Vec::new(),
+            buf: Vec::new(),
+        };
+        b.build(parent, rows, 0)
+    }
+
+    fn push(&mut self, mode: FileMode, name: &str, oid: Oid) {
+        let start = self.arena.len();
+        self.arena.push_str(name);
+        self.entries.push(Slot(mode, start, name.len(), oid));
+    }
+
+    fn build(
+        &mut self,
+        parent_oid: Option<Oid>,
+        entries: &[(&str, FileMode, Oid)],
+        prefix_len: usize,
+    ) -> FractalResult<Oid> {
+        if self.retain_untouched && entries.is_empty() {
+            return Ok(parent_oid.unwrap_or(Oid::ZERO));
+        }
+        let parent_payload = match parent_oid.filter(|oid| *oid != Oid::ZERO) {
+            Some(oid) if self.retain_untouched => Some(read_tree_payload(self.odb, &oid)?),
+            Some(oid) => read_tree_payload(self.odb, &oid).ok(),
+            None => None,
+        };
+        let (entry_base, name_base) = (self.entries.len(), self.arena.len());
+        let mut parent_iter = parent_payload
+            .as_deref()
+            .map(|payload| GitTreeRef::from_bytes(payload).iter());
+        let mut parent_cur = match parent_iter.as_mut() {
+            Some(stream) => stream.next().transpose()?,
+            None => None,
+        };
+
+        // Single O(P + U) lockstep two-pointer merge over canonical-sorted parent tree entries
+        // and incoming sorted paths.
+        let mut idx = 0usize;
+        while idx < entries.len() {
+            let (path, mode, oid) = entries[idx];
+            let rest = &path[prefix_len..];
+            let (in_name, is_dir, next_idx) = if let Some((dir, _)) = rest.split_once('/') {
+                let (mut end, db) = (idx + 1, dir.as_bytes());
+                while end < entries.len() {
+                    let rb = &entries[end].0.as_bytes()[prefix_len..];
+                    if rb.len() <= db.len() || rb[db.len()] != b'/' || !rb.starts_with(db) {
+                        break;
+                    }
+                    end += 1;
+                }
+                (dir, true, end)
+            } else {
+                (rest, false, idx + 1)
+            };
+
+            let mut matched_parent_sub = None;
+            while let Some(ex) = parent_cur {
+                let cmp = if ex.name == in_name {
+                    Ordering::Equal
+                } else {
+                    cmp_git_tree_key((ex.name, ex.mode.is_tree()), (in_name, is_dir))
+                };
+                match cmp {
+                    Ordering::Less => {
+                        if self.retain_untouched
+                            && !has_opposite_incoming(
+                                entries,
+                                prefix_len,
+                                (ex.name, !ex.mode.is_tree()),
+                            )
+                        {
+                            self.push(ex.mode, ex.name, ex.oid);
+                        }
+                        parent_cur = match parent_iter.as_mut() {
+                            Some(stream) => stream.next().transpose()?,
+                            None => None,
+                        };
+                    }
+                    Ordering::Equal => {
+                        if is_dir && ex.mode.is_tree() {
+                            matched_parent_sub = Some(ex.oid);
+                        }
+                        parent_cur = match parent_iter.as_mut() {
+                            Some(stream) => stream.next().transpose()?,
+                            None => None,
+                        };
+                        break;
+                    }
+                    Ordering::Greater => break,
+                }
+            }
+
+            if is_dir {
+                let sub_oid = self.build(
+                    matched_parent_sub,
+                    &entries[idx..next_idx],
+                    prefix_len + in_name.len() + 1,
+                )?;
+                self.push(FileMode::Directory, in_name, sub_oid);
+            } else {
+                self.push(mode, in_name, oid);
+            }
+            idx = next_idx;
+        }
+
+        if self.retain_untouched {
+            while let Some(ex) = parent_cur {
+                if !has_opposite_incoming(entries, prefix_len, (ex.name, !ex.mode.is_tree())) {
+                    self.push(ex.mode, ex.name, ex.oid);
+                }
+                parent_cur = match parent_iter.as_mut() {
+                    Some(stream) => stream.next().transpose()?,
+                    None => None,
+                };
+            }
+        }
+        self.finalize_dir(
+            entry_base,
+            name_base,
+            parent_oid.zip(parent_payload.as_deref()),
+        )
+    }
+
+    fn finalize_dir(
+        &mut self,
+        eb: usize,
+        nb: usize,
+        parent: Option<(Oid, &[u8])>,
+    ) -> FractalResult<Oid> {
+        let arena = &self.arena;
+        self.entries[eb..].sort_by(|a, b| {
+            cmp_git_tree_key(
+                (&arena[a.1..a.1 + a.2], a.0.is_tree()),
+                (&arena[b.1..b.1 + b.2], b.0.is_tree()),
+            )
+            .then_with(|| a.0.is_tree().cmp(&b.0.is_tree()))
+        });
+        let unchanged = parent.and_then(|(oid, payload)| {
+            let mut it = GitTreeRef::from_bytes(payload).iter();
+            let same = self.entries[eb..].iter().all(|&s| {
+                matches!(it.next(), Some(Ok(ex)) if ex.mode == s.0 && ex.oid == s.3 && ex.name == &self.arena[s.1..s.1 + s.2])
+            });
+            (same && it.next().is_none()).then_some(oid)
+        });
+        let out = if let Some(oid) = unchanged {
+            Ok(oid)
+        } else {
+            self.buf.clear();
+            for s in &self.entries[eb..] {
+                let _ = write!(self.buf, "{} ", s.0.as_octal_str());
+                self.buf
+                    .extend_from_slice(&self.arena.as_bytes()[s.1..s.1 + s.2]);
+                self.buf.push(0);
+                self.buf.extend_from_slice(s.3.as_bytes());
+            }
+            self.odb.write_object_nosync(OBJ_TREE, &self.buf)
+        };
+        self.entries.truncate(eb);
+        self.arena.truncate(nb);
+        out
+    }
+}
+
+/// Canonical Git tree entry comparison (directories behave as if suffixed with `'/'`).
+#[inline]
+fn cmp_git_tree_key(left: (&str, bool), right: (&str, bool)) -> Ordering {
+    let (lb, l_tree) = (left.0.as_bytes(), left.1);
+    let (rb, r_tree) = (right.0.as_bytes(), right.1);
+    let shared = lb.len().min(rb.len());
+    lb[..shared].cmp(&rb[..shared]).then_with(|| {
+        let lc = lb.get(shared).copied().or_else(|| l_tree.then_some(b'/'));
+        let rc = rb.get(shared).copied().or_else(|| r_tree.then_some(b'/'));
+        lc.cmp(&rc)
+    })
+}
+
+/// Checks in `O(log U)` whether sorted incoming `entries` replaces `target_name` with the
+/// opposite entry kind (`want_dir`), guarding file-to-dir and dir-to-file transitions whose
+/// canonical Git sort keys jump across hyphenated siblings like `foo-bar`.
+fn has_opposite_incoming(
+    entries: &[(&str, FileMode, Oid)],
+    prefix_len: usize,
+    target: (&str, bool),
+) -> bool {
+    let (target_name, want_dir) = target;
+    if entries.is_empty() {
+        return false;
+    }
+    if !want_dir {
+        return entries
+            .binary_search_by(|(path, _, _)| path[prefix_len..].cmp(target_name))
+            .is_ok();
+    }
+    let target_bytes = target_name.as_bytes();
+    let pos = entries.partition_point(|(path, _, _)| {
+        let rest = &path.as_bytes()[prefix_len..];
+        let shared = rest.len().min(target_bytes.len());
+        match rest[..shared].cmp(&target_bytes[..shared]) {
+            Ordering::Equal => rest.get(shared).copied().unwrap_or(0) < b'/',
+            Ordering::Less => true,
+            Ordering::Greater => false,
+        }
+    });
+    entries.get(pos).is_some_and(|(path, _, _)| {
+        let rest = &path.as_bytes()[prefix_len..];
+        rest.len() > target_bytes.len()
+            && rest[target_bytes.len()] == b'/'
+            && rest.starts_with(target_bytes)
+    })
+}
+
+fn sort_dedup_last_wins(entries: &mut Vec<(&str, FileMode, Oid)>) {
+    if entries.windows(2).any(|w| w[0].0 >= w[1].0) {
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        entries.dedup_by(|later, earlier| {
+            let dup = later.0 == earlier.0;
+            if dup {
+                *earlier = *later;
+            }
+            dup
+        });
+    }
+}
+
+fn read_commit_tree_oid(odb: &impl OdbStore, commit_oid: &Oid) -> FractalResult<Option<Oid>> {
+    let raw = odb.read_object(commit_oid)?;
+    let (kind, payload) = parse_loose_header(&raw)?;
+    if kind != ObjectKind::Commit {
+        return Err(FractalError::ObjectCodec("expected commit".into()));
+    }
+    let tree = *GitCommitRef::parse(payload)?.tree_oid();
+    Ok((tree != Oid::ZERO).then_some(tree))
+}
+
+/// Reads a Git tree object payload from `odb`, stripping the loose header in-place without cloning.
+fn read_tree_payload(odb: &(impl OdbStore + ?Sized), oid: &Oid) -> FractalResult<Vec<u8>> {
+    let mut raw_bytes = odb.read_object(oid)?;
+    let payload_len = {
+        let (kind, payload) = parse_loose_header(&raw_bytes)?;
+        if kind != ObjectKind::Tree {
+            return Err(FractalError::ObjectCodec(format!(
+                "tree walk expected 'tree' for {}, found '{}'",
+                oid.to_hex(),
+                kind.as_str()
+            )));
+        }
+        payload.len()
+    };
+    let header_len = raw_bytes.len() - payload_len;
+    raw_bytes.drain(..header_len);
+    Ok(raw_bytes)
+}
+
 /// Recursively reads all entries from a Git tree hierarchy into a flat `path -> (FileMode, Oid)` map.
 pub fn read_full_tree_entries(
     odb: &(impl OdbStore + ?Sized),
@@ -251,18 +547,7 @@ pub fn read_full_tree_entries(
     flatten_tree_with(
         root_tree_oid,
         "",
-        &|oid| {
-            let raw_bytes = odb.read_object(oid)?;
-            let (kind, payload) = parse_loose_header(&raw_bytes)?;
-            if kind != ObjectKind::Tree {
-                return Err(FractalError::ObjectCodec(format!(
-                    "tree walk expected 'tree' for {}, found '{}'",
-                    oid.to_hex(),
-                    kind.as_str()
-                )));
-            }
-            Ok(payload.to_vec())
-        },
+        &|oid| read_tree_payload(odb, oid),
         &mut flat,
     )?;
 
@@ -432,5 +717,71 @@ mod tests {
             .contains("Praxis-Agent-Meta: "));
         let persisted = persist_commit_object(&commit, &odb).expect("persist commit with meta");
         assert_eq!(persisted, *commit.oid());
+    }
+
+    use fg_core::{error::FractalResult as Fr, models::FileMode, traits::*};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct CountingStore(LooseOdb, AtomicUsize, std::sync::Mutex<Option<Oid>>);
+    impl OdbStore for CountingStore {
+        fn read_object(&self, o: &Oid) -> Fr<Vec<u8>> {
+            self.0.read_object(o)
+        }
+        fn has_object(&self, o: &Oid) -> bool {
+            self.0.has_object(o)
+        }
+        fn write_object(&self, k: &str, p: &[u8]) -> Fr<Oid> {
+            if k == "tree" {
+                self.1.fetch_add(1, Relaxed);
+            }
+            self.0.write_object(k, p)
+        }
+    }
+    impl RefStore for CountingStore {
+        fn get_ref(&self, _: &str) -> Fr<Option<Oid>> {
+            Ok(*self.2.lock().expect("lk"))
+        }
+        fn delete_ref(&self, _: &str) -> Fr<bool> {
+            Ok(self.2.lock().expect("lk").take().is_some())
+        }
+        fn update_ref(&self, _: &str, n: &Oid, _: Option<&Oid>) -> Fr<()> {
+            *self.2.lock().expect("lk") = Some(*n);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn incremental_index_materializer_matches_full_tree_sha1_and_skips_unchanged_subtrees() {
+        let dir = test_temp_dir("inc_tree_");
+        let st = CountingStore(LooseOdb::new(dir.path()), 0.into(), Default::default());
+        let s = GitSignature::new("A", "a@e", 1);
+        let (reg, exec) = (FileMode::RegularFile, FileMode::ExecutableFile);
+        let mut rows = vec![
+            ("foo-bar".into(), reg, Oid::from_bytes([1; 20])),
+            ("foo/sub/k.txt".into(), reg, Oid::from_bytes([2; 20])),
+            ("u/d/f.txt".into(), exec, Oid::from_bytes([4; 20])),
+        ];
+        let run = |r: &[(String, FileMode, Oid)]| {
+            let mut idx = fg_index::InMemoryIndexTree::new();
+            for (p, m, o) in r {
+                idx.stage_oid(p, *m, *o).expect("s");
+            }
+            let req = super::IndexCommitRequest {
+                entries: r.to_vec(),
+                message: "m".into(),
+                author: s.clone(),
+                committer: s.clone(),
+                target_ref: "refs/heads/main".into(),
+            };
+            let c = super::write_index_commit_objects_with_parents(&st, &st, &req, &[]).expect("c");
+            (c, super::persist_index_tree(&idx, &st.0).expect("f"))
+        };
+        let (c1, f1) = run(&rows);
+        st.update_ref("refs/heads/main", &c1.commit_oid, None)
+            .expect("r");
+        assert_eq!(c1.tree_oid, f1);
+        st.1.store(0, Relaxed);
+        rows[1].2 = Oid::from_bytes([9; 20]);
+        let (c2, f2) = run(&rows);
+        assert_eq!((c2.tree_oid, st.1.load(Relaxed)), (f2, 3));
     }
 }

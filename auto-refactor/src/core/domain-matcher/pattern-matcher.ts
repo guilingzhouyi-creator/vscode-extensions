@@ -55,16 +55,6 @@ interface CompiledBoundaryPattern {
 /** Global weak-reference object reuse cache for compiled boundary patterns. */
 const boundaryPatternCache = new WeakMap<BoundaryIsolationPattern, CompiledBoundaryPattern>();
 
-/**
- * Escapes regex control characters in a string literal.
- *
- * @param str - Input string to escape.
- * @returns Escaped regex string safe for RegExp construction.
- */
-function escapeRegExp(str: string): string {
-    return REGEX.escape(str);
-}
-
 /** Global RegExp object cache pool to eliminate redundant allocations (PRF-MEM-001). */
 const REGEXP_CACHE_POOL = new Map<string, RegExp>();
 
@@ -103,7 +93,7 @@ function compileBoundaryPattern(pattern: BoundaryIsolationPattern): CompiledBoun
         stringIndicators.length > 0
             ? getOrCreateRegExp(
                   stringIndicators
-                      .map((indicator) => escapeRegExp(indicator.toLowerCase()))
+                      .map((indicator) => REGEX.escape(indicator.toLowerCase()))
                       .join('|'),
               )
             : null;
@@ -111,7 +101,7 @@ function compileBoundaryPattern(pattern: BoundaryIsolationPattern): CompiledBoun
     const headerRegex =
         stringIndicators.length > 0
             ? getOrCreateRegExp(
-                  stringIndicators.map((indicator) => escapeRegExp(indicator)).join('|'),
+                  stringIndicators.map((indicator) => REGEX.escape(indicator)).join('|'),
               )
             : null;
 
@@ -121,7 +111,7 @@ function compileBoundaryPattern(pattern: BoundaryIsolationPattern): CompiledBoun
     for (let i = 0; i < pattern.forbiddenTargets.length; i++) {
         const targetItem = pattern.forbiddenTargets[i];
         if (typeof targetItem === 'string') {
-            const escaped = escapeRegExp(targetItem);
+            const escaped = REGEX.escape(targetItem);
             targets.push({
                 id: targetItem,
                 matcher: getOrCreateRegExp(escaped),

@@ -87,10 +87,16 @@ pub fn assert_fanout_available(
     siblings: &[FractalRef],
 ) -> FractalResult<()> {
     let (bound, parent_label) = bound_for(candidate)?;
-    let existing = siblings
-        .iter()
-        .filter(|sibling| shares_parent(candidate, sibling))
-        .count();
+    let mut unique_siblings: Vec<&FractalRef> = Vec::new();
+    for sibling in siblings {
+        if sibling != candidate
+            && shares_parent(candidate, sibling)
+            && !unique_siblings.contains(&sibling)
+        {
+            unique_siblings.push(sibling);
+        }
+    }
+    let existing = unique_siblings.len();
     if existing >= bound {
         return Err(FractalError::TopologyBreach {
             source_ref: candidate.to_git_ref(),

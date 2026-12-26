@@ -8,16 +8,13 @@
 //! Exit Semantics & Design Rationale: Zero panics; bounded inputs guard division-by-zero cleanly.
 
 use crate::scoring::quant_risk::adrq_ratios::{compute_rcr, compute_risk_ratios};
+use crate::scoring::round_two;
 
 const EPSILON_FLOAT: f64 = 1e-6;
 const MIN_RISK_SAMPLE_SIZE: usize = 3;
 const MAX_RISK_WINDOW_SIZE: usize = 500;
 const MIN_KURTOSIS_SAMPLES: usize = 4;
 const NORMAL_KURTOSIS: f64 = 3.0;
-
-fn round_two(val: f64) -> f64 {
-    (val * 100.0).round() / 100.0
-}
 
 /// Quantitative risk ledger outputs (`ADR-Q` 8 metrics).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,24 +63,40 @@ pub fn evaluate_adrq_risk(inputs: &AdrqInputs<'_>) -> AdrqRiskReport {
     }
 }
 
+fn compute_gini_from_slice(slice: &mut [f64]) -> f64 {
+    let total: f64 = slice.iter().copied().sum();
+    if slice.is_empty() || total <= 0.0 {
+        return 0.0;
+    }
+    slice.sort_by(f64::total_cmp);
+    let count = slice.len();
+    let mut numerator = 0.0_f64;
+    for (idx, val) in slice.iter().enumerate() {
+        let weight = 2.0 * ((idx + 1) as f64) - (count as f64) - 1.0;
+        numerator += weight * val;
+    }
+    round_two(numerator / ((count as f64) * total)).clamp(0.0, 1.0)
+}
+
 fn compute_gini(values: &[f64]) -> f64 {
+    const STACK_GINI_CAP: usize = 256;
+    if values.len() <= STACK_GINI_CAP {
+        let mut stack_buf = [0.0_f64; STACK_GINI_CAP];
+        let mut count = 0usize;
+        for &val in values {
+            if val.is_finite() && val >= 0.0 {
+                stack_buf[count] = val;
+                count += 1;
+            }
+        }
+        return compute_gini_from_slice(&mut stack_buf[..count]);
+    }
     let mut sorted: Vec<f64> = values
         .iter()
         .copied()
         .filter(|v| v.is_finite() && *v >= 0.0)
         .collect();
-    let total: f64 = sorted.iter().copied().sum();
-    if sorted.is_empty() || total <= 0.0 {
-        return 0.0;
-    }
-    sorted.sort_by(f64::total_cmp);
-    let count = sorted.len();
-    let mut numerator = 0.0_f64;
-    for (idx, val) in sorted.iter().enumerate() {
-        let weight = 2.0 * ((idx + 1) as f64) - (count as f64) - 1.0;
-        numerator += weight * val;
-    }
-    round_two(numerator / ((count as f64) * total)).clamp(0.0, 1.0)
+    compute_gini_from_slice(&mut sorted)
 }
 
 fn compute_normalized_category_entropy(counts: &[usize]) -> f64 {
@@ -115,50 +128,70 @@ fn compute_normalized_category_entropy(counts: &[usize]) -> f64 {
 }
 
 fn compute_ou_half_life(scores: &[f64]) -> f64 {
-    let finite_vals: Vec<f64> = scores.iter().copied().filter(|s| s.is_finite()).collect();
-    if finite_vals.len() < MIN_RISK_SAMPLE_SIZE {
-        return 1.0;
-    }
-    let mean = finite_vals.iter().sum::<f64>() / (finite_vals.len() as f64);
-    let (mut cov_lag, mut variance) = (0.0_f64, 0.0_f64);
-    for (idx, &cur) in scores.iter().enumerate() {
-        if !cur.is_finite() {
-            continue;
-        }
-        let diff = cur - mean;
-        variance += diff * diff;
-        if idx > 0 && scores[idx - 1].is_finite() {
-            cov_lag += diff * (scores[idx - 1] - mean);
+    let mut pair_count = 0usize;
+    let (mut sum_prev, mut sum_cur) = (0.0_f64, 0.0_f64);
+    for idx in 1..scores.len() {
+        let (prev, cur) = (scores[idx - 1], scores[idx]);
+        if prev.is_finite() && cur.is_finite() {
+            pair_count += 1;
+            sum_prev += prev;
+            sum_cur += cur;
         }
     }
-    if variance < EPSILON_FLOAT {
+    if pair_count + 1 < MIN_RISK_SAMPLE_SIZE {
         return 1.0;
     }
-    let raw_rho = cov_lag / variance;
-    if raw_rho <= 0.0 {
+    let mean_prev = sum_prev / (pair_count as f64);
+    let mean_cur = sum_cur / (pair_count as f64);
+    let (mut cov_xy, mut var_x) = (0.0_f64, 0.0_f64);
+    for idx in 1..scores.len() {
+        let (prev, cur) = (scores[idx - 1], scores[idx]);
+        if prev.is_finite() && cur.is_finite() {
+            let dx = prev - mean_prev;
+            let dy = cur - mean_cur;
+            cov_xy += dx * dy;
+            var_x += dx * dx;
+        }
+    }
+    if var_x < EPSILON_FLOAT {
         return 1.0;
     }
-    let theta = -(raw_rho.clamp(0.01, 0.999)).ln();
+    let phi = cov_xy / var_x;
+    if phi <= 0.0 {
+        return 1.0;
+    }
+    let theta = -(phi.clamp(0.01, 0.999)).ln();
     round_two(2.0_f64.ln() / theta).clamp(0.1, MAX_RISK_WINDOW_SIZE as f64)
 }
 
 fn compute_excess_kurtosis(values: &[f64]) -> f64 {
-    let valid_vals: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
-    if valid_vals.len() < MIN_KURTOSIS_SAMPLES {
+    let mut count = 0usize;
+    let mut sum = 0.0_f64;
+    for &val in values {
+        if val.is_finite() {
+            sum += val;
+            count += 1;
+        }
+    }
+    if count < MIN_KURTOSIS_SAMPLES {
         return 0.0;
     }
-    let count = valid_vals.len() as f64;
-    let mean = valid_vals.iter().sum::<f64>() / count;
+    let n = count as f64;
+    let mean = sum / n;
     let (mut second, mut fourth) = (0.0_f64, 0.0_f64);
-    for val in valid_vals {
-        let diff = val - mean;
-        let diff_sq = diff * diff;
-        second += diff_sq;
-        fourth += diff_sq * diff_sq;
+    for &val in values {
+        if val.is_finite() {
+            let diff = val - mean;
+            let diff_sq = diff * diff;
+            second += diff_sq;
+            fourth += diff_sq * diff_sq;
+        }
     }
-    let var = second / count;
+    let var = second / n;
     if var < EPSILON_FLOAT {
         return 0.0;
     }
-    round_two((fourth / count) / (var * var) - NORMAL_KURTOSIS)
+    let g2 = (fourth / n) / (var * var) - NORMAL_KURTOSIS;
+    let fisher = ((n - 1.0) / ((n - 2.0) * (n - 3.0))) * ((n + 1.0) * g2 + 6.0);
+    round_two(fisher)
 }

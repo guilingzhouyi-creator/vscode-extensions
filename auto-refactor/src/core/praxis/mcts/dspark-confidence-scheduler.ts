@@ -19,6 +19,11 @@
  *   30% of doomed rollout branches ahead of verification, significantly cutting CPU waste.
  */
 
+import {
+    calibrateRuleConfidence,
+    type RuleCalibrationStats,
+} from '../../scoring/confidence-calibration';
+
 /** Default confidence acceptance threshold (DeepInfer DSpark nominal cutoff). */
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.65;
 
@@ -102,6 +107,8 @@ export interface SafePrefixRolloutResult<T> {
 export interface SpeculativeEditStep {
     /** Human-readable identifier or operation label. */
     readonly id?: string;
+    /** Optional rule identifier for empirical-Bayes confidence calibration. */
+    readonly ruleId?: string;
     /** Target file path. */
     readonly filePath: string;
     /** Source text or code snippet introduced by this edit. */
@@ -120,6 +127,14 @@ export interface DSparkSchedulerOptions {
     readonly confidenceThreshold?: number;
     /** Minimum steps evaluated before allowing early truncation (defaults to 1). */
     readonly minStepsBeforePruning?: number;
+    /** Optional initial empirical-Bayes per-rule calibration observations. */
+    readonly calibrationStats?: ReadonlyMap<string, RuleCalibrationStats>;
+}
+
+interface MutableRuleCalibrationStats {
+    readonly rule: string;
+    truePositives: number;
+    falsePositives: number;
 }
 
 /**
@@ -128,6 +143,7 @@ export interface DSparkSchedulerOptions {
 export class DSparkConfidenceScheduler {
     private readonly threshold: number;
     private readonly minSteps: number;
+    private readonly ruleStats = new Map<string, MutableRuleCalibrationStats>();
 
     private totalStepsEvaluated = 0;
     private totalStepsAccepted = 0;
@@ -136,6 +152,35 @@ export class DSparkConfidenceScheduler {
     public constructor(options: DSparkSchedulerOptions = {}) {
         this.threshold = options.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
         this.minSteps = options.minStepsBeforePruning ?? DEFAULT_MIN_STEPS_BEFORE_PRUNING;
+        if (options.calibrationStats) {
+            for (const [key, stat] of options.calibrationStats.entries()) {
+                this.ruleStats.set(key, {
+                    rule: stat.rule || key,
+                    truePositives: Math.max(0, stat.truePositives),
+                    falsePositives: Math.max(0, stat.falsePositives),
+                });
+            }
+        }
+    }
+
+    /**
+     * Records a verification outcome for a rule to update empirical-Bayes calibration counts.
+     *
+     * @param ruleId - Rule identifier whose speculative edit was verified.
+     * @param verifiedPassed - True if verification passed (true positive), false otherwise.
+     */
+    public recordOutcome(ruleId: string, verifiedPassed: boolean): void {
+        if (!ruleId) return;
+        let entry = this.ruleStats.get(ruleId);
+        if (!entry) {
+            entry = { rule: ruleId, truePositives: 0, falsePositives: 0 };
+            this.ruleStats.set(ruleId, entry);
+        }
+        if (verifiedPassed) {
+            entry.truePositives++;
+        } else {
+            entry.falsePositives++;
+        }
     }
 
     /**
@@ -160,6 +205,17 @@ export class DSparkConfidenceScheduler {
         // Severe syntax flaw caps maximum confidence below cutoff
         if (syntaxScore < 0.65) {
             composite = Math.min(composite, 0.45);
+        }
+
+        // Empirical-Bayes posterior shrinkage when rule has observed outcomes
+        if (step.ruleId) {
+            const stats = this.ruleStats.get(step.ruleId);
+            if (stats && stats.truePositives + stats.falsePositives > 0) {
+                composite = calibrateRuleConfidence(composite, stats).calibrated;
+                if (syntaxScore < 0.65) {
+                    composite = Math.min(composite, 0.45);
+                }
+            }
         }
 
         const roundedComposite = Math.round(composite * 1000) / 1000;

@@ -34,13 +34,13 @@ pub fn print_grep_help() {
 /// Dispatches `taxis grep`.
 pub fn handle_grep(ctx: &CliContext) {
     let mut ignore_case = false;
-    let mut pattern: Option<String> = None;
-    let mut pathspecs: Vec<String> = Vec::new();
+    let mut raw_pattern: Option<&str> = None;
+    let mut raw_pathspecs: Vec<&str> = Vec::new();
     let mut after_separator = false;
 
     for argument in &ctx.args {
         if after_separator {
-            pathspecs.push(argument.clone());
+            raw_pathspecs.push(argument.as_str());
             continue;
         }
         match argument.as_str() {
@@ -54,10 +54,12 @@ pub fn handle_grep(ctx: &CliContext) {
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("grep: unknown option '{other}'"));
             }
-            other if pattern.is_none() => pattern = Some(other.to_string()),
-            other => pathspecs.push(other.to_string()),
+            other if raw_pattern.is_none() => raw_pattern = Some(other),
+            other => raw_pathspecs.push(other),
         }
     }
+    let pattern = raw_pattern.map(str::to_owned);
+    let pathspecs: Vec<String> = raw_pathspecs.into_iter().map(str::to_owned).collect();
 
     let Some(pattern) = pattern else {
         fail_usage("grep requires a pattern");
@@ -69,46 +71,43 @@ pub fn handle_grep(ctx: &CliContext) {
     } else {
         pattern.clone()
     };
-
-    let entries = super::checkout::load_index_entries(view.git_dir());
-    let indexed: Vec<(String, Oid)> = entries
-        .into_iter()
-        .map(|(path, entry)| (path, entry.oid))
+    let normalized_specs: Vec<String> = pathspecs
+        .iter()
+        .map(|spec| {
+            spec.replace('\\', "/")
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_owned()
+        })
         .collect();
+
+    let targets = collect_grep_targets(&view, &normalized_specs);
+    let workers = if targets.len() >= 16 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+    } else {
+        1
+    };
+    let per_file_hits = fg_pools::map_morsel_parallel(&targets, 8, workers, |(_, oid)| {
+        grep_single_blob(&view, *oid, (&needle, ignore_case))
+    })
+    .unwrap_or_default();
 
     let mut matched_any = false;
     let mut json_hits: Vec<serde_json::Value> = Vec::new();
-    let mut ordered: Vec<(String, Oid)> = indexed;
-    ordered.sort_by(|left, right| left.0.cmp(&right.0));
-
-    for (path, oid) in ordered {
-        if !pathspecs.is_empty() && !pathspecs.iter().any(|spec| path_matches(&path, spec)) {
-            continue;
-        }
-        let Ok(object) = view.object(&oid) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(object.payload.clone()) else {
-            continue;
-        };
-        for (line_index, line) in text.lines().enumerate() {
-            let haystack = if ignore_case {
-                line.to_lowercase()
-            } else {
-                line.to_string()
-            };
-            if !haystack.contains(&needle) {
-                continue;
-            }
+    for ((path, _), file_hits) in targets.iter().zip(per_file_hits) {
+        for (line_no, text) in file_hits {
             matched_any = true;
             if ctx.json_mode {
                 json_hits.push(serde_json::json!({
                     "path": path,
-                    "line": line_index + 1,
-                    "text": line,
+                    "line": line_no,
+                    "text": text,
                 }));
             } else {
-                println!("{path}:{}:{}", line_index + 1, line);
+                println!("{path}:{line_no}:{text}");
             }
         }
     }
@@ -125,9 +124,96 @@ pub fn handle_grep(ctx: &CliContext) {
     std::process::exit(if matched_any { 0 } else { EXIT_NO_MATCH });
 }
 
-/// Reports whether `path` equals `spec` or lives below it.
-fn path_matches(path: &str, spec: &str) -> bool {
-    let normalized = spec.replace('\\', "/");
-    let trimmed = normalized.trim_start_matches("./").trim_end_matches('/');
-    path == trimmed || path.starts_with(&format!("{trimmed}/"))
+/// Collects sorted `(path, oid)` grep targets using zero-copy `FlatIndxView`.
+fn collect_grep_targets(view: &RepoView, normalized_specs: &[String]) -> Vec<(String, Oid)> {
+    let from_flat = view
+        .with_flat_indx(|flat| {
+            let mut out: Vec<(String, Oid)> = Vec::new();
+            for entry in flat {
+                if !normalized_specs.is_empty()
+                    && !normalized_specs
+                        .iter()
+                        .any(|spec| path_matches(entry.path, spec))
+                {
+                    continue;
+                }
+                push_dedup_target(&mut out, entry.path, Oid::from_bytes(*entry.oid));
+            }
+            Ok(out)
+        })
+        .ok()
+        .flatten();
+    if let Some(targets) = from_flat {
+        return targets;
+    }
+    super::checkout::load_index_entries(view.git_dir())
+        .into_iter()
+        .filter(|(path, _)| {
+            normalized_specs.is_empty()
+                || normalized_specs.iter().any(|spec| path_matches(path, spec))
+        })
+        .map(|(path, entry)| (path, entry.oid))
+        .collect()
+}
+
+fn push_dedup_target(out: &mut Vec<(String, Oid)>, path: &str, oid: Oid) {
+    if let Some(last) = out.last_mut() {
+        if last.0 == path {
+            last.1 = oid;
+            return;
+        }
+    }
+    out.push((path.to_owned(), oid));
+}
+
+/// Scans one tracked blob without cloning its payload buffer.
+fn grep_single_blob(view: &RepoView, oid: Oid, query: (&str, bool)) -> Vec<(usize, String)> {
+    let (needle, ignore_case) = query;
+    let Ok(Some((_, payload))) = view.object_shared(&oid) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::str::from_utf8(&payload) else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    let mut lower_scratch = String::new();
+    for (line_index, line) in text.lines().enumerate() {
+        let matched = if ignore_case {
+            fill_lowercase_scratch(line, &mut lower_scratch);
+            lower_scratch.contains(needle)
+        } else {
+            line.contains(needle)
+        };
+        if matched {
+            record_grep_hit(&mut hits, line_index + 1, line);
+        }
+    }
+    hits
+}
+
+fn fill_lowercase_scratch(line: &str, scratch: &mut String) {
+    scratch.clear();
+    if line.is_ascii() {
+        scratch.push_str(line);
+        scratch.make_ascii_lowercase();
+    } else {
+        for ch in line.chars() {
+            for lower in ch.to_lowercase() {
+                scratch.push(lower);
+            }
+        }
+    }
+}
+
+#[cold]
+fn record_grep_hit(hits: &mut Vec<(usize, String)>, line_no: usize, line: &str) {
+    hits.push((line_no, line.to_owned()));
+}
+
+/// Reports whether `path` equals normalized `spec` or lives below it with zero heap allocation.
+fn path_matches(path: &str, trimmed_spec: &str) -> bool {
+    path == trimmed_spec
+        || path
+            .strip_prefix(trimmed_spec)
+            .is_some_and(|rest| rest.starts_with('/'))
 }

@@ -6,7 +6,7 @@
 > - 懒投影器与缓存：[`src/core/ast/oxc-projector.ts`](../../src/core/ast/oxc-projector.ts)  
 > - 遍历与快轨门控：[`src/core/ast/traverse.ts`](../../src/core/ast/traverse.ts)  
 > - 谓词与等价补偿：[`src/core/ast/oxc-predicates.ts`](../../src/core/ast/oxc-predicates.ts)  
-> - 关键点验证门禁：[`scripts/validate-oxc-keypoints.js`](../../scripts/validate-oxc-keypoints.js)
+> - 关键点验证门禁：[`tests/unit/scanner/oxc-keypoints-parity.test.ts`](../../tests/unit/scanner/oxc-keypoints-parity.test.ts)
 
 ---
 
@@ -14,7 +14,7 @@
 
 官方 TypeScript 编译器（`ts.createSourceFile`）提供完备的语法与类型细节，但在冷启动扫描大体量代码库时，为每个语法节点创建庞大的 V8 包装对象（AST Materialization）会引发剧烈的堆内存分配与垃圾回收（GC）停顿。
 
-`auto-refactor` 引入基于 Rust 编写的高性能 JavaScript/TypeScript 解析器 `oxc-parser`，并通过双模调度机制（Mode A / Mode B），在维持与官方 TypeScript 编译器输出 **100% 字节级等价**的前提下，将解析吞吐提升 3x ~ 5x。
+`auto-refactor` 用 Rust 编写的 `oxc-parser` 解析 JavaScript 和 TypeScript。配置值 `oxc` 是默认值，历史值 `typescript` 也选择同一个 Oxc 适配器。启用惰性投影时，普通节点按需投影（Mode A），复杂度分析还会复用按需构建的函数子树（Mode B）。
 
 ```mermaid
 flowchart TD
@@ -28,15 +28,16 @@ flowchart TD
   end
 
   subgraph ModeB["Mode B: 函数子树复用与补偿轨 (Compensated Materialization)"]
-    FN_CACHE["functionSubtrees 索引"]
+    FN_CACHE["rawChildrenCache 原生子节点缓存"]
     SUB_PROJ["cheapProject 按需构造子树"]
     SUB_CACHE["subtreeCache 节点共享缓存"]
   end
 
   SRC --> GATE
-  GATE -- "是 (10 大高频内置分析器)" --> ModeA
-  GATE -- "否 (包含重度全 AST 插件)" --> ModeB
-  ModeA & ModeB --> REPORT["100% 字节等价诊断报告"]
+  GATE -- "启用惰性投影" --> ModeA
+  ModeA -- "需要函数复杂度" --> ModeB
+  GATE -- "需要完整 AST" --> FULL["完整树遍历"]
+  ModeA & ModeB & FULL --> REPORT["诊断报告"]
 ```
 
 ---
@@ -81,7 +82,7 @@ if (this.shouldCollapseToPlaceholder(t, isLiteral, isObservable, n)) {
 
 当分析器需要深入函数体内部细粒度语法结构（如精确判定函数内嵌套分支、闭包与控制流）时，[`src/core/ast/oxc-projector.ts`](../../src/core/ast/oxc-projector.ts) 启动 Mode B 机制：
 
-1. **`functionSubtrees` 映射**：维护 `Map<OxcNode, OxcNode[]>`，记录函数原生节点到其直接子节点的映射关系，避免重复展开。
+1. **`rawChildrenCache`** 由子树构建和流式遍历共享，缓存每个已物化节点的可遍历原生子节点。构建投影时直接复用收集到的列表。
 2. **`cheapProject` 紧凑投影**：仅计算函数体所需的关键字段（`kind`, `branchWeight`, `increasesNesting`, `isConstructor`），不派生多余元数据。
 3. **`subtreeCache` 缓存复用**：`Map<OxcNode, NormalizedNode>` 缓存非函数节点投影实例，使得外层引擎遍历与分析器局部探查（如 `complexity`）完全共享子树投影，杜绝重复物化。
 
@@ -131,15 +132,15 @@ export function oxcPosOf(off: number, ctx: Ctx): Position {
 
 ---
 
-## 5. 门禁锁死验证 (`validate-oxc-keypoints.js`)
+## 5. 门禁锁死验证 (`oxc-keypoints-parity.test.ts`)
 
-在提交与 CI 构建过程中，[`scripts/validate-oxc-keypoints.js`](../../scripts/validate-oxc-keypoints.js) 自动化执行严格的双模比对校验：
+在提交与 CI 构建过程中，[`tests/unit/scanner/oxc-keypoints-parity.test.ts`](../../tests/unit/scanner/oxc-keypoints-parity.test.ts) 自动化执行严格的双模比对校验：
 
 1. 生成动态临时测试固件，涵盖字符串字面量联合类型别名、类属性装饰器入参、`as const` 对象字面量、模块重新导出（`export *` / `export { x }`）以及包含内部函数定义的 `static {}` 静态代码块；
 2. 分别使用 `AR_FASTPATH=0`（物化基准）与 `AR_FASTPATH=1`（流式快轨）对同一组源码进行两次扫描；
 3. 将产出的规范化 JSON 诊断报告逐字节对比：
    ```bash
-   node scripts/validate-oxc-keypoints.js
+   npx --prefix auto-refactor vitest run tests/unit/scanner/oxc-keypoints-parity.test.ts
    ```
    只要发生 1 字节偏差，CI 门禁立即熔断失败，保证性能加速绝不以牺牲结果一致性为代价。
 

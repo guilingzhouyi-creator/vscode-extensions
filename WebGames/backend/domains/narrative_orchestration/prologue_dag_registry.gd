@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/prologue_dag_registry.gd
 # 架构定位: Domain Registry / Specification Catalog
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
 # 职责说明: 依据角色种族、身世标识及已适配的单机命途 MOD 路由规则，从配置或 MOD 清单加载并装配专属序章剧情 DAG。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
@@ -46,6 +47,7 @@ static func get_graph_by_id(dag_id: String) -> NarrativeDAGGraphDTO:
 # 二、MOD 路由优先级匹配与内置路由回退内部方法 (CC <= 15, Depth <= 3)
 # ==============================================================================
 
+## 按 MOD 清单或内置路由目录解析序章 DAG 编号
 static func _resolve_mod_prologue_dag_id(
     race_id: String,
     origin_id: String,
@@ -85,6 +87,7 @@ static func _resolve_mod_prologue_dag_id(
     # 3. 再次匹配 routing_rules 中的 race_id 规则或默认规则（按 priority 降序）
     return _match_rules_by_race_or_default(merged_rules, clean_race)
 
+## 收集并按 priority 降序排序多来源序章路由规则
 static func _collect_sorted_routing_rules(raw_sources: Array) -> Array:
     var indexed_rules: Array = []
     var sort_order: int = 0
@@ -113,6 +116,8 @@ static func _collect_sorted_routing_rules(raw_sources: Array) -> Array:
         sorted_rules.append(entry["rule"])
     return sorted_rules
 
+## 提取并标准化单条路由规则的匹配字段
+## 提取并标准化单条路由规则的匹配字段
 static func _normalize_routing_rule_fields(rule: Dictionary) -> Dictionary:
     var target: String = str(rule.get("target_dag_id", "")).strip_edges()
     var origin_text: String = str(rule.get("origin_id", "")).strip_edges()
@@ -127,6 +132,7 @@ static func _normalize_routing_rule_fields(rule: Dictionary) -> Dictionary:
         "is_default": is_default_rule
     }
 
+## 按来源匹配模式评估单条路由规则是否命中
 static func _evaluate_routing_rule(
     raw_rule: Variant,
     _empty_condition: Dictionary,
@@ -152,6 +158,7 @@ static func _evaluate_routing_rule(
         return {"kind": "DEFAULT", "target": target}
     return {}
 
+## 在排序规则集中匹配指定身世与种族的序章 DAG
 static func _match_rules_by_origin(
     rules: Array,
     origin_id: String,
@@ -164,6 +171,7 @@ static func _match_rules_by_origin(
             return str(matched["target"])
     return ""
 
+## 从清单映射表或自定义身世列表查找绑定的序章 DAG
 static func _lookup_origin_bound_dag_id(origin_id: String, manifest: Dictionary) -> String:
     var origin_dag_map: Dictionary = manifest.get("origin_dag_map", {})
     if origin_dag_map.has(origin_id):
@@ -187,6 +195,7 @@ static func _lookup_origin_bound_dag_id(origin_id: String, manifest: Dictionary)
 
     return ""
 
+## 在排序规则集中回退匹配种族或默认序章 DAG
 static func _match_rules_by_race_or_default(rules: Array, race_id: String) -> String:
     var default_dag_id: String = ""
     var empty_condition: Dictionary = {}
@@ -200,6 +209,7 @@ static func _match_rules_by_race_or_default(rules: Array, race_id: String) -> St
             default_dag_id = str(matched["target"])
     return default_dag_id
 
+## 从内置序章目录配置按身世、种族与默认规则解析 DAG
 static func _resolve_builtin_routing_dag_id(race_id: String, origin_id: String) -> String:
     var routing_rules: Array = _collect_sorted_routing_rules([
         GameConfig.get_array("narratives.prologue_dag_catalog", "prologue_routing_rules", [])
@@ -212,6 +222,7 @@ static func _resolve_builtin_routing_dag_id(race_id: String, origin_id: String) 
             return by_origin
     return _match_rules_by_race_or_default(routing_rules, clean_race)
 
+## 从 MOD 或内置图谱目录加载已声明的 DAG 图谱实例
 static func _resolve_declared_dag_graph(
     dag_id: String,
     catalog: Dictionary,
@@ -243,6 +254,7 @@ static func assemble_graph_from_raw(dag_id: String, raw: Dictionary) -> Narrativ
 
     return graph
 
+## 反序列化单个原始节点配置并注册到图谱
 static func _add_single_raw_node(
     graph: NarrativeDAGGraphDTO,
     node_id: String,
@@ -255,6 +267,7 @@ static func _add_single_raw_node(
         node.node_id = node_id
     graph.add_node(node)
 
+## 反序列化单条原始有向边配置并注册到图谱
 static func _add_single_raw_edge(graph: NarrativeDAGGraphDTO, raw_edge: Variant) -> void:
     if not (raw_edge is Dictionary):
         return

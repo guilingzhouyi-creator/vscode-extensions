@@ -67,7 +67,7 @@ pub fn create_junction(link_path: &Path, target: &Path) -> NativeResult<()> {
             format!("junction target '{}' is not a directory", target.display()),
         )));
     }
-    if link_path.exists() {
+    if link_path.exists() || std::fs::symlink_metadata(link_path).is_ok() {
         return Err(NativeError::Io(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             format!("junction path '{}' already exists", link_path.display()),
@@ -75,7 +75,12 @@ pub fn create_junction(link_path: &Path, target: &Path) -> NativeResult<()> {
     }
 
     let buffer = encode_mount_point_buffer(target)?;
-    set_reparse_point(link_path, &buffer)
+    std::fs::create_dir(link_path).map_err(NativeError::Io)?;
+    if let Err(err) = set_reparse_point(link_path, &buffer) {
+        let _ = std::fs::remove_dir(link_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Reports that junctions are a Windows concept and are refused elsewhere.
@@ -101,10 +106,16 @@ pub fn create_junction(link_path: &Path, _target: &Path) -> NativeResult<()> {
 fn encode_mount_point_buffer(target: &Path) -> NativeResult<Vec<u8>> {
     // Strip extended-length verbatim `\\?\` prefix before prepending `\??\` so canonicalized
     // paths never produce an invalid `\??\\\?\` NT object-manager target.
-    let raw_target_text = target.display().to_string();
+    let resolved_target = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        std::fs::canonicalize(target).map_err(NativeError::Io)?
+    };
+    let raw_target_text = resolved_target.display().to_string();
     let clean_target = raw_target_text
         .strip_prefix(r"\\?\")
-        .unwrap_or(raw_target_text.as_str());
+        .unwrap_or(raw_target_text.as_str())
+        .replace('/', r"\");
     let substitute = format!(r"\??\{clean_target}");
 
     let substitute_units: Vec<u16> = substitute.encode_utf16().collect();

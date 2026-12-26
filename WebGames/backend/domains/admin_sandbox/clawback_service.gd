@@ -2,8 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/admin_sandbox/clawback_service.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy | 配置: infrastructure.admin.json | 信号: EventBus 领域广播
-# 职责说明: 追缴由外挂 / 利用漏洞等机制非法刷取的资产（货币 / 原型物品 / 实例物品）， 供开发商运营部门使用。边界规范： - 仅联机模式（RUN_MODE_ONLINE）可用，单机沙盒一律拒绝； - 权限门槛 LEVEL_GAME_MASTER（追缴属运营重操作）； - 货币追缴全额扣减、支持扣至负数（超额部分记为欠账/赤字，钱包 is_in_debt 语义，允许突破下界）；物品追缴不得超过实际持有数（超额钳制）； - 全部追缴经 GMArbitrationAuditService 留痕（操作者 / 原因码 / 数量 / 签名）。 运行模式默认值由 config/infrastructure/admin.json 的 run/mode 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy | 配置:
+# infrastructure.admin.json | 信号: EventBus 领域广播
+# 职责说明: 追缴由外挂 / 利用漏洞等机制非法刷取的资产（货币 / 原型物品 / 实例物品）， 供开发商运营部门使用。边界规范： - 仅联机模式（RUN_MODE_ONLINE）可用，
+# 单机沙盒一律拒绝； - 权限门槛 LEVEL_GAME_MASTER（追缴属运营重操作）； - 货币追缴全额扣减、支持扣至负数（超额部分记为欠账/赤字，钱包 is_in_debt 语义，
+# 允许突破下界）；物品追缴不得超过实际持有数（超额钳制）； - 全部追缴经 GMArbitrationAuditService 留痕（操作者 / 原因码 / 数量 / 签名）。
+# 运行模式默认值由 config/infrastructure/admin.json 的 run/mode 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -59,6 +63,7 @@ static func _prune_processed_audits() -> void:
 	# 边界约束：单次 keys 快照裁剪最旧溢出项（消除 while keys()[0] 每轮重建的 O(k×N)）
 	FifoBudget.trim_oldest(_processed_audits, GameConfig.get_int("infrastructure.admin", "idempotency/max_records", 1000))
 
+## 开启追缴事务：校验权限门禁、生成事务 ID 并执行幂等重放检定
 static func _begin_clawback_tx(
 	admin: AdminPermissionAggregate,
 	mode: String,
@@ -73,6 +78,7 @@ static func _begin_clawback_tx(
 		return {"ok": false, "response": {"success": false, "error_code": "IDEMPOTENCY_REPLAY", "audit_id": transaction_id}}
 	return {"ok": true, "tx_id": transaction_id}
 
+## 提交追缴事务：写入审计流水、登记幂等键并执行有界裁剪
 static func _commit_clawback_tx(
 	admin: AdminPermissionAggregate,
 	action: String,
@@ -288,9 +294,11 @@ static func _gate(admin: AdminPermissionAggregate, mode: String) -> Dictionary:
 		}
 	return {"success": true}
 
+## 读取允许追缴的币种键集合（domains.currency/debt/allowed_currencies）
 static func _currency_keys() -> Array:
 	return GameConfig.get_array("domains.currency", "debt/allowed_currencies", CharacterWalletEntity.CURRENCY_FIELDS)
 
+## 按币种键读取钱包当前余额
 static func _wallet_balance(wallet: CharacterWalletEntity, currency_key: String) -> int:
 	match currency_key:
 		"copper": return wallet.copper
@@ -305,5 +313,6 @@ static func _audit(admin: AdminPermissionAggregate, action: String, details: Dic
 	var admin_id := admin.authorized_admin_id if not admin.authorized_admin_id.is_empty() else "CLI_OPS"
 	GMArbitrationAuditService.record_audit(admin_id, action, details)
 
+## 文案查表（narratives admin 域，未登记时回传 key）
 static func _msg(key: String) -> String:
 	return GameConfig.msg("admin", key)

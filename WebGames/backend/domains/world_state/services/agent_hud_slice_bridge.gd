@@ -2,10 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/agent_hud_slice_bridge.gd
 # 架构定位: Domain Service / Stateful Telemetry Bridge Facade
-# 依赖与触发: 上游: GameLoop, TestHarness | 下游: AuthoritativeHudSyncService, AgentHudSliceSolver, AgentTrajectoryRingBuffer, AgentAsyncDispatcher | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: GameLoop, TestHarness | 下游: AuthoritativeHudSyncService, AgentHudSliceSolver,
+# AgentTrajectoryRingBuffer, AgentAsyncDispatcher | 配置: config/domains/world_state/core.json
 # 职责说明: 主页 HUD 面向 Agent 运行时会话的状态化切片流分发桥接门面。
 #           管理时序单调序列号、前序切片增量比对、定长环形轨迹记忆、异步背压派发与人类交互独占租约。
-# 退出语义与设计依据: 状态化切片桥接与多步因果时序回溯契约 (Inv-ATOMIC-PACK-PIPELINE-1, Inv-MULTISTEP-REFLECTION-2, ARCH-FAC-001)
+# 退出语义与设计依据: 状态化切片桥接与多步因果时序回溯契约 (Inv-ATOMIC-PACK-PIPELINE-1, Inv-MULTISTEP-REFLECTION-2,
+# ARCH-FAC-001)
 # ==============================================================================
 
 ## AgentHudSliceBridge：Domain Service / Stateful Telemetry Bridge Facade

@@ -14,7 +14,7 @@
  * Exit Semantics & Design Rationale: Key derivation is deterministic and side-effect-free
  *   apart from `computeCustomHash` reading custom module files; that helper returns null
  *   when a module is unreadable so callers can disable L2 rather than reuse stale results;
- *   non-finite numbers serialize as null; adapter ids fall back to `typescript`. The payload
+ *   non-finite numbers serialize as null; adapter ids fall back to `oxc`. The payload
  *   includes every analysis-affecting factor so any code or config change simply leaves old
  *   keys unreachable, avoiding explicit invalidation.
  */
@@ -22,7 +22,7 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import type { ScanConfig, ParserKind } from './types';
 import { TOOL_VERSION } from './config/config';
-import { policyFromAnalyzers, fastPathEnabled, FAST_PATH_ANALYZERS } from './ast/traverse';
+import { getPolicyFromAnalyzers, fastPathEnabled, FAST_PATH_ANALYZERS } from './ast/traverse';
 // Blocking reads of compiled modules are funneled through the sanctioned barrier so the fingerprint
 // does not add a new direct `fs.*Sync` call site on the hot path (PRF-IO-001).
 import { SyncIoBarrier } from './cache-persistence';
@@ -35,7 +35,7 @@ export { TOOL_VERSION };
  *
  * The L2 cache key is `v1:<fpHash>:<contentHash>` where:
  *   - contentHash = sha256 of the file's RAW bytes (not the utf8 string)
- *   - fpHash      = sha256(canonicalJson(FingerprintPayload))
+ *   - fpHash      = sha256(getCanonicalJson(FingerprintPayload))
  *
  * fpHash contains EVERY factor that can change the analysis output: tool version,
  * Node major version, adapter, adapter versions, projection policy, the ordered set of
@@ -204,8 +204,9 @@ function readEngineModule(moduleFile: string): Buffer | string {
     }
 }
 
-/** Adapter id for TypeScript/JavaScript-family files; also the default ParserKind. */
+const OXC_ADAPTER_ID = 'oxc';
 const TYPESCRIPT_ADAPTER_ID = 'typescript';
+const TS_FAMILY_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
 
 /** Module path constant for constants analyzer. */
 const MODULE_PATH_CONSTANTS = '../analyzers/constants';
@@ -261,9 +262,6 @@ export function getCanonicalJson(serializeTarget: unknown): string {
     );
     return '{' + entryPairs.join(',') + '}';
 }
-
-/** Backward-compatible export alias for canonicalJson. */
-export const canonicalJson = getCanonicalJson;
 
 /**
  * Compute the lowercase hex SHA-256 digest of a string or Buffer. Passing a Buffer hashes its
@@ -407,9 +405,6 @@ export function getFingerprintAnalyzerDescs(config: ScanConfig): FingerprintAnal
     return descs;
 }
 
-/** Backward-compatible export alias for fingerprintAnalyzerDescs. */
-export const fingerprintAnalyzerDescs = getFingerprintAnalyzerDescs;
-
 /**
  * Resolve an adapter id without loading any adapter module, keeping the daemon main thread
  * typescript-free on pure-cache-hit paths. Mirrors adapters.adapterFor for the built-in
@@ -417,20 +412,16 @@ export const fingerprintAnalyzerDescs = getFingerprintAnalyzerDescs;
  * extensions fall back to typescript.
  *
  * @param rel - Repository-relative file path whose extension selects the adapter family.
- * @param parser - TS/JS-family parser preference; it is ignored for Rust and unknown types.
- * @returns Adapter id stored in cache fingerprints (`typescript`, `oxc`, or `rust`).
+ * @param _parser - TS/JS-family parser preference; it is ignored for Rust and unknown types.
+ * @returns Adapter id stored in cache fingerprints (`oxc` or `rust`).
  */
-export function getAdapterIdFor(rel: string, parser: ParserKind = TYPESCRIPT_ADAPTER_ID): string {
+export function getAdapterIdFor(rel: string, _parser: ParserKind = OXC_ADAPTER_ID): string {
     const ext = path.extname(rel).toLowerCase();
-    const tsFamily = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
-    if (tsFamily.includes(ext)) {
-        return parser === 'oxc' ? 'oxc' : TYPESCRIPT_ADAPTER_ID;
+    if (TS_FAMILY_EXTENSIONS.has(ext)) {
+        return OXC_ADAPTER_ID;
     }
-    return ext === '.rs' ? 'rust' : TYPESCRIPT_ADAPTER_ID;
+    return ext === '.rs' ? 'rust' : OXC_ADAPTER_ID;
 }
-
-/** Backward-compatible export alias for adapterIdFor. */
-export const adapterIdFor = getAdapterIdFor;
 
 /**
  * Hash the custom-analyzer modules that participate in L2 caching
@@ -532,7 +523,7 @@ function isFastPathEligible(
  * when `--cache-custom` enabled the L2 path for custom analyzers.
  *
  * @param config - Resolved scan config supplying thresholds and fallback descriptors.
- * @param adapterId - Adapter identity for this file family (typescript/oxc/rust).
+ * @param adapterId - Adapter identity for this file family (oxc/rust).
  * @param fileExt - Lower-case file extension recorded in the payload.
  * @param optionalArgs - Optional descriptors array, options object, and custom hash.
  * @returns Fingerprint payload whose canonical hash forms the stable per-file cache key.
@@ -550,7 +541,7 @@ export function buildFingerprintPayload(
             : getFingerprintAnalyzerDescs(config);
     const legacyCount = resolved.filter((desc) => desc.legacy).length;
     const streamingNames = resolved.filter((desc) => !desc.legacy).map((desc) => desc.name);
-    const policy = policyFromAnalyzers(streamingNames);
+    const policy = getPolicyFromAnalyzers(streamingNames);
     const fastPath = isFastPathEligible(legacyCount, streamingNames, adapterId);
 
     const analyzers = resolved.map((desc) => ({
@@ -581,7 +572,7 @@ export function buildFingerprintPayload(
 }
 
 /**
- * Derive the fingerprint hash `sha256(canonicalJson(payload))` that names one analysis
+ * Derive the fingerprint hash `sha256(getCanonicalJson(payload))` that names one analysis
  * configuration; any payload change simply makes all old L2 keys unreachable.
  *
  * @param payload - Complete fingerprint payload built by `buildFingerprintPayload`.

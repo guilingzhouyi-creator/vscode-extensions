@@ -10,11 +10,15 @@
 
 use fg_core::error::{FractalError, FractalResult};
 
+pub use crate::projection_quota::{
+    ProjectionMaterializationMode, ProjectionQuotaRequest, ProjectionQuotaVerdict,
+};
+
 /// Default upper bound for simultaneously allocated worktree slots across subagents.
-pub const DEFAULT_MAX_CONCURRENT_WORKTREES: usize = 64;
+pub use fg_core::constants::policy::DEFAULT_MAX_CONCURRENT_WORKTREES;
 
 /// Default cumulative disk quota limit (10 GiB) allocated for active workspace storage.
-pub const DEFAULT_MAX_WORKSPACE_DISK_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+pub use fg_core::constants::policy::DEFAULT_MAX_WORKSPACE_DISK_BYTES;
 
 /// Policy governor enforcing active worktree concurrency and disk consumption budgets.
 #[derive(Debug, Clone)]

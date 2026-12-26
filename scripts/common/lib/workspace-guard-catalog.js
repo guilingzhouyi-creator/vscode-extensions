@@ -238,10 +238,36 @@ const PREPUSH_GOVERNANCE_GUARDS = Object.freeze([
   bindStepGuard('validate-destructive-ops', 'DESTRUCTIVE-OPS-38'),
 ]);
 
+const NAMING_GUARDS = Object.freeze([
+  defineGuard({
+    id: 'validate-naming-governance',
+    name: '文件与函数命名单源契约及棘轮审查',
+    script: 'scripts/common/lib/naming-governance-core.js',
+    fix: '按 naming-contract.json 规范文件大小写或函数命名',
+  }),
+]);
+
+const TELEMETRY_GUARDS = Object.freeze([
+  defineGuard({
+    id: 'test-gate-telemetry',
+    name: '门禁遥测与诊断日志自测',
+    script: 'scripts/common/test-gate-telemetry.js',
+    fix: '排查 gate-telemetry-logger.js 与 gate-envelope-cli.js 契约',
+  }),
+  defineGuard({
+    id: 'test-async-auto-audit',
+    name: '异步自动审查与混合提交自测',
+    script: 'scripts/common/test-async-auto-audit.js',
+    fix: '排查 async-auto-audit-daemon.js 与 async-auto-commit.js',
+  }),
+]);
+
 const GUARD_GROUPS = Object.freeze({
   pillar2: PILLAR2_GUARDS,
   'prepush-rules': PREPUSH_RULES_GUARDS,
   'prepush-governance': PREPUSH_GOVERNANCE_GUARDS,
+  naming: NAMING_GUARDS,
+  telemetry: TELEMETRY_GUARDS,
 });
 
 const GUARD_META_BY_ID = new Map();

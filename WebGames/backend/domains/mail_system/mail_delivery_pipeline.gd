@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/mail_system/mail_delivery_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: inventory | 配置: config/domains/mail_system.json | 信号: EventBus 领域广播
-# 职责说明: 一键提取邮件附件、随身背包满仓安全保护（未提取附件安全留存）； 附件物品发放走物品注册表三元组（template_id 必填为已登记 canonical_id， 未登记附件不可提取，安全留存于邮件等待修复后重试）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: inventory | 配置:
+# config/domains/mail_system.json | 信号: EventBus 领域广播
+# 职责说明: 一键提取邮件附件、随身背包满仓安全保护（未提取附件安全留存）； 附件物品发放走物品注册表三元组（template_id 必填为已登记 canonical_id，
+# 未登记附件不可提取，安全留存于邮件等待数据补全后重试）。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
@@ -13,8 +15,7 @@ extends RefCounted
 
 static var _claimed_results: Dictionary = {}
 
-## M3: 幂等缓存键：复合键 = 收件人账户 + mail_id（维度升级）。
-## 旧键仅 mail.mail_id——CDK 邮件默认 id 曾为秒级时间戳，跨账户同秒错配会命中他人领取结果。
+## 幂等缓存键：复合键 = 收件人账户 + "::" + mail_id，防止不同账户同 mail_id 发生缓存串读。
 static func _claim_cache_key(mail: MailItemAggregate) -> String:
 	return "%s::%s" % [mail.recipient_account_id, mail.mail_id]
 
@@ -53,7 +54,7 @@ static func claim_single_mail(
 	var max_item_quantity: int = GameConfig.get_int("domains.inventory", "transaction/max_item_quantity", 1000)
 	for attachment_entry in mail.attachment_items:
 		# 注册表三元组发放：template_id 必填且须为已登记 canonical_id，
-		# 未登记附件不可提取（数据错误安全留存，等待修复后重试）
+		# 未登记附件不可提取（数据错误安全留存，等待数据补全后重试）
 		var item_id := str(attachment_entry.get("template_id", ""))
 		var item_count := int(attachment_entry.get("count", 1))
 		if item_count <= 0 or item_count > max_item_quantity:
@@ -74,7 +75,7 @@ static func claim_single_mail(
 				"name": display_name
 			}
 			remaining_items.append(remaining)
-	var wallet_result := wallet.apply_delta({
+	var wallet_result := wallet.apply_transaction({
 		"gold": claimed_gold,
 		"mana_monocrystals": claimed_crystals,
 		"silver": claimed_silver,
@@ -124,6 +125,7 @@ static func claim_all_mails(
 	var total_items := 0
 	var mails_processed := 0
 
+	# 遍历信箱内含未领附件的邮件，依次委托单封领取并累加已发放资源计数
 	for mail in mailbox.stored_mails:
 		if mail.has_unclaimed_attachment():
 			var claim_result := claim_single_mail(mail, wallet, inventory, catalog, library)
@@ -141,6 +143,7 @@ static func claim_all_mails(
 		"total_items": total_items
 	}
 
+## 逐件实例化并向背包发放附件物品，返回实际成功发放件数
 static func _deliver_items(
 	prototype: ItemRegistryCatalog.ItemPrototypeTemplate,
 	display_name: String,
@@ -169,5 +172,6 @@ static func _deliver_items(
 # 配置读取
 # ==============================================================================
 
+## 读取邮件领域本地化提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("mail_system", key)

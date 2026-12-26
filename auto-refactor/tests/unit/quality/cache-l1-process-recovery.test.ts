@@ -32,6 +32,7 @@ const { CacheStore } = require(process.argv[1]);
     const rename = fs.promises.rename.bind(fs.promises);
     fs.promises.rename = async (source, destination) => {
         if (path.basename(String(destination)) === process.argv[4]) {
+            process.channel.ref();
             process.send('publication-paused');
             await new Promise(() => {});
         }

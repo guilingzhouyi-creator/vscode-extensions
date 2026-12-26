@@ -78,7 +78,91 @@ gate_log_err() {
     fi
 }
 
-# 加载步骤登记表投影；失败即阻断，绝不回落到合成标识。
+# 纯 POSIX awk 从单源步骤登记表 JSON 投影指定条目 TSV（无 Node 运行时下的只读兜底）。
+gate_project_registry_posix_awk() {
+    local registry_json="$1"
+    local entry_id="$2"
+    awk -v target_entry="${entry_id}" '
+        function unescape(s) {
+            gsub(/\\\\/, "\\", s)
+            gsub(/\\"/, "\"", s)
+            return s
+        }
+        function extract_field(line, key,    val) {
+            if (match(line, "\"" key "\"[[:space:]]*:[[:space:]]*\"([^\"]|\\\\\")*\"")) {
+                val = substr(line, RSTART, RLENGTH)
+                sub("^\"" key "\"[[:space:]]*:[[:space:]]*\"", "", val)
+                sub("\"$", "", val)
+                return unescape(val)
+            }
+            return ""
+        }
+        function extract_int(line, key,    val) {
+            if (match(line, "\"" key "\"[[:space:]]*:[[:space:]]*[0-9]+")) {
+                val = substr(line, RSTART, RLENGTH)
+                sub("^\"" key "\"[[:space:]]*:[[:space:]]*", "", val)
+                return val
+            }
+            return ""
+        }
+        function flush_step() {
+            if (in_step && step_id != "") {
+                ord++
+                printf "%d\t%s\t%s\t%s\t%s\n", ord, step_id, step_rule, step_title, step_timeout
+            }
+            in_step = 0; step_id = ""; step_rule = ""; step_title = ""; step_timeout = ""
+        }
+        BEGIN { in_entries = 0; in_target = 0; entry_depth = 0; in_steps = 0; in_step = 0; ord = 0 }
+        {
+            line = $0
+            gsub(/\r/, "", line)
+            if (!in_entries) {
+                if (line ~ /"entries"[[:space:]]*:/) in_entries = 1
+                next
+            }
+            if (!in_target) {
+                if (line ~ "\"" target_entry "\"[[:space:]]*:[[:space:]]*\\{") {
+                    in_target = 1
+                    entry_depth = 1
+                }
+                next
+            }
+            if (!in_steps) {
+                if (line ~ /"steps"[[:space:]]*:[[:space:]]*\[/) {
+                    in_steps = 1
+                } else {
+                    if (line ~ /\{/) entry_depth++
+                    if (line ~ /\}/) {
+                        entry_depth--
+                        if (entry_depth <= 0) in_target = 0
+                    }
+                }
+                next
+            }
+            if (line ~ /^[[:space:]]*\]/) {
+                flush_step()
+                exit 0
+            }
+            if (line ~ /\{/) {
+                in_step = 1
+                step_id = ""; step_rule = ""; step_title = ""; step_timeout = ""
+                next
+            }
+            if (in_step) {
+                if (line ~ /^[[:space:]]*\}/) {
+                    flush_step()
+                    next
+                }
+                v = extract_field(line, "id"); if (v != "") step_id = v
+                v = extract_field(line, "ruleId"); if (v != "") step_rule = v
+                v = extract_field(line, "title"); if (v != "") step_title = v
+                v = extract_int(line, "timeoutSeconds"); if (v != "") step_timeout = v
+            }
+        }
+    ' "${registry_json}"
+}
+
+# 加载步骤登记表投影；有 Node 时优先使用校验投影器，无 Node 时直接从 SSOT JSON 解析，绝不回落合成标识。
 gate_init() {
     GATE_ENTRY_ID="${1:-${GATE_ENTRY_ID}}"
     if [[ -z "${GATE_ENTRY_ID}" ]]; then
@@ -89,14 +173,22 @@ gate_init() {
         return 0
     fi
     local registry_js="${GATE_ROOT_DIR}/scripts/common/gate-step-registry.js"
-    if [[ ! -f "${registry_js}" ]]; then
-        echo "✖ BLOCK  单源步骤登记表加载器缺失: ${registry_js}" >&2
+    local registry_json="${GATE_ROOT_DIR}/scripts/common/gate-step-registry.json"
+    if command -v "${GATE_NODE_BIN}" >/dev/null 2>&1 && [[ -f "${registry_js}" ]]; then
+        GATE_STEP_TSV=$("${GATE_NODE_BIN}" "${registry_js}" --entry "${GATE_ENTRY_ID}" --tsv 2>/dev/null) || {
+            echo "✖ BLOCK  单源步骤登记表无法投影 ${GATE_ENTRY_ID} 条目" >&2
+            return 1
+        }
+    elif [[ -f "${registry_json}" ]]; then
+        GATE_STEP_TSV=$(gate_project_registry_posix_awk "${registry_json}" "${GATE_ENTRY_ID}") || true
+        if [[ -z "${GATE_STEP_TSV}" ]]; then
+            echo "✖ BLOCK  单源步骤登记表 JSON 无法投影 ${GATE_ENTRY_ID} 条目" >&2
+            return 1
+        fi
+    else
+        echo "✖ BLOCK  单源步骤登记表缺失: ${registry_json}" >&2
         return 1
     fi
-    GATE_STEP_TSV=$("${GATE_NODE_BIN}" "${registry_js}" --entry "${GATE_ENTRY_ID}" --tsv 2>/dev/null) || {
-        echo "✖ BLOCK  单源步骤登记表无法投影 ${GATE_ENTRY_ID} 条目" >&2
-        return 1
-    }
     GATE_STEP_TOTAL=$(grep -c . <<< "${GATE_STEP_TSV}" || true)
     GATE_STEP_TOTAL="${GATE_STEP_TOTAL:-0}"
     return 0

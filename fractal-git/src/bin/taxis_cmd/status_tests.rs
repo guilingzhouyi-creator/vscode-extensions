@@ -1,13 +1,11 @@
 //! Module: taxis_cmd::status_tests — Unit Tests for Status Record Representation
 //! File Path: src/bin/taxis_cmd/status_tests.rs
 
-use super::super::status_collect::{
-    classify_staged, conflict_code, empty_index_bytes, merge_side, stage_zero_map,
-};
+use super::super::native_index::StagingIndex;
+use super::super::status_collect::{classify_staged, conflict_code, merge_side, stage_zero_map};
 use super::super::tree_view::TreeEntry;
 use super::{StatusEntry, CODE_ADDED, CODE_DELETED, CODE_MODIFIED, CODE_RENAMED, CODE_UNCHANGED};
 use fg_core::models::{FileMode, Oid};
-use fg_index::GitIndex;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PATH_A: &str = "a.txt";
@@ -15,7 +13,6 @@ const PATH_B: &str = "b.txt";
 const PATH_NEW: &str = "new.txt";
 const PATH_OLD: &str = "old.txt";
 const PATH_GONE: &str = "gone.txt";
-const PARSE_MSG: &str = "parse";
 const SEED_TEST: u8 = 7;
 const SEED_OTHER: u8 = 8;
 const SEED_GONE: u8 = 3;
@@ -32,8 +29,8 @@ fn tree_entry(seed: u8) -> TreeEntry {
 }
 
 #[cfg(test)]
-fn empty_index() -> GitIndex {
-    GitIndex::parse(empty_index_bytes(), std::path::PathBuf::from("<t>")).expect(PARSE_MSG)
+fn empty_index() -> StagingIndex {
+    StagingIndex::empty()
 }
 
 #[test]

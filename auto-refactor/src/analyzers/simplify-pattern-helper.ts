@@ -15,7 +15,7 @@
 
 import type { Issue, AgentActionablePayload } from '../core/types';
 import { SEVERITY_INFO } from '../core/types';
-import { ANALYZER_SIMPLIFY } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_SIMPLIFY } from '../core/scoring/dimension-literals';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import type { PatternSpec } from '../core/ast-pattern/types';
 import { matchAndRewrite } from '../core/ast-pattern/structural-pattern-engine';

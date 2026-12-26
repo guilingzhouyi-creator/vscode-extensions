@@ -186,8 +186,8 @@ func _ready() -> void:
 	_load_domain_snapshot()
 	_init_tab_titles()
 	_init_static_text()
-	_init_guild_info_tab()
-	_init_guild_members_tab()
+	_refresh_guild_info_display()
+	_populate_member_list()
 	_init_chat_and_social_tabs()
 	_connect_signals()
 	UIIntermediary.adapt_view(self)
@@ -195,7 +195,7 @@ func _ready() -> void:
 func _init_chat_and_social_tabs() -> void:
 	var tabs: Variant = _get_tabs()
 	tabs._init_chat_channels_tab()
-	tabs._init_friends_tab()
+	tabs._populate_friend_list()
 	tabs._init_npc_dialog_tab()
 	tabs._init_player_trade_tab()
 
@@ -308,10 +308,6 @@ func _connect_signals() -> void:
 # Tab 1: 公会信息 (GUILD_INFO) 初始化
 # ==============================================================================
 
-## 初始化公会信息 Tab：刷新信息展示
-func _init_guild_info_tab() -> void:
-	_refresh_guild_info_display()
-
 ## 刷新公会信息展示：名称/等级/会长/成员数/资金/公告（树内守卫）
 func _refresh_guild_info_display() -> void:
 	if not is_inside_tree():
@@ -330,10 +326,6 @@ func _refresh_guild_info_display() -> void:
 # ==============================================================================
 # Tab 2: 成员列表 (GUILD_MEMBERS) 初始化
 # ==============================================================================
-
-## 初始化成员列表 Tab：填充成员列表
-func _init_guild_members_tab() -> void:
-	_populate_member_list()
 
 ## 填充成员列表：在线图标/名称/等级/职业/职位组合行
 func _populate_member_list() -> void:
@@ -434,16 +426,5 @@ func _on_back_pressed() -> void:
 # ==============================================================================
 # 工具方法
 # ==============================================================================
-func _channel_key(channel: ChatChannel) -> int: return channel
-
-func _channel_name(channel: ChatChannel) -> String:
-	match channel:
-		ChatChannel.GUILD: return "ui.fe09.chat.channel.guild"
-		ChatChannel.OFFICER: return "ui.fe09.chat.channel.officer"
-		ChatChannel.WORLD: return "ui.fe09.chat.channel.world"
-		ChatChannel.PARTY: return "ui.fe09.chat.channel.party"
-		ChatChannel.TRADE: return "ui.fe09.chat.channel.trade"
-		_: return "ui.fe09.chat.channel.guild"
-
 func _rarity_display(rarity: String) -> String:
 	return UIIntermediary.text("ui.fe03.rarity." + rarity.to_lower())

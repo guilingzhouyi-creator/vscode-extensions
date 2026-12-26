@@ -2,15 +2,12 @@
 //! File Path: crates/fg-storage/src/delta_git.rs
 //! Architecture Role: Decodes the delta stream Git writes inside a packfile
 //!   (`OBJ_OFS_DELTA` / `OBJ_REF_DELTA` payloads) and reconstructs the target bytes from a base.
-//! Dependencies & Triggers: Consumed by the pack reader and the ODB router; never used by the
-//!   Taxis-native `delta_codec` path.
+//! Dependencies & Triggers: Consumed by the pack reader and the ODB router.
 //! Responsibilities: Parse copy/insert opcodes, enforce bounds, and emit the reconstructed payload.
 //! Exit Semantics & Design Rationale:
-//!   - This is deliberately a *separate* codec from [`crate::delta_codec`]. That module encodes
-//!     Taxis' own block deltas with `0x01`/`0x02` tags and big-endian `u32` lengths. Git's format
-//!     uses a bitfield opcode where `0x80` marks a copy and every other non-zero value is an insert
-//!     length. Sharing one parser would silently misread whichever format it was not written for,
-//!     and the misread only surfaces as a hash mismatch far from the cause.
+//!   - Git's pack delta stream uses a bitfield opcode where `0x80` marks a copy and every other
+//!     non-zero value is an insert length. Keeping this decoder dedicated to Git pack deltas
+//!     prevents framing drift and silent hash mismatches.
 //!   - Every instruction is located while decoding, so the render step never re-walks the stream.
 //!     A cursor threaded through two passes is the classic way an insert offset drifts by one and
 //!     only some objects come out wrong.
@@ -48,15 +45,6 @@ const COPY_SIZE_BYTE_2: u8 = 0x40;
 /// base would decode as a zero-length copy and produce a truncated object.
 const COPY_DEFAULT_SIZE: usize = 0x10000;
 
-/// Width of the continuation mask in a varint byte.
-const VARINT_CONTINUATION: u8 = 0x80;
-
-/// Width of the payload bits carried by one varint byte.
-const VARINT_PAYLOAD_MASK: u8 = 0x7f;
-
-/// Bits of payload contributed by one varint byte.
-const VARINT_SHIFT_STEP: u32 = 7;
-
 /// One decoded Git delta instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitDeltaOp {
@@ -91,23 +79,35 @@ pub struct GitDelta {
 ///
 /// Returns the decoded value and the number of bytes consumed.
 fn read_varint(bytes: &[u8]) -> FractalResult<(usize, usize)> {
-    let mut value: usize = 0;
-    let mut shift: u32 = 0;
-    for (index, byte) in bytes.iter().enumerate() {
-        if shift >= usize::BITS {
-            return Err(FractalError::ObjectCodec(format!(
-                "git delta varint overflows usize at byte {index}"
-            )));
+    match fg_core::math::decode_git_leb128(bytes) {
+        Ok((raw, consumed)) => {
+            let value = usize::try_from(raw).map_err(|_| {
+                FractalError::ObjectCodec(String::from("git delta varint overflows platform usize"))
+            })?;
+            Ok((value, consumed))
         }
-        value |= usize::from(byte & VARINT_PAYLOAD_MASK) << shift;
-        if byte & VARINT_CONTINUATION == 0 {
-            return Ok((value, index + 1));
-        }
-        shift += VARINT_SHIFT_STEP;
+        Err(fg_core::math::Leb128DecodeError::Overflow) => Err(FractalError::ObjectCodec(
+            String::from("git delta varint overflows 64-bit integer"),
+        )),
+        Err(fg_core::math::Leb128DecodeError::Truncated) => Err(FractalError::ObjectCodec(
+            String::from("git delta varint is truncated before its terminator"),
+        )),
     }
-    Err(FractalError::ObjectCodec(
-        "git delta varint is truncated before its terminator".to_string(),
-    ))
+}
+
+/// Decodes only the reconstructed target size (`base_size`, `target_size` varint pair)
+/// from the leading bytes of an uncompressed Git delta instruction stream.
+///
+/// Callers inflating delta headers from packfiles can feed a bounded `<= 32`-byte prefix
+/// instead of decompressing the full delta stream when only the target byte length is needed.
+///
+/// # Errors
+///
+/// Returns [`FractalError::ObjectCodec`] if either varint is truncated or overflows `usize`.
+pub fn read_git_delta_target_size(delta_prefix: &[u8]) -> FractalResult<usize> {
+    let (_base_size, consumed) = read_varint(delta_prefix)?;
+    let (target_size, _) = read_varint(&delta_prefix[consumed..])?;
+    Ok(target_size)
 }
 
 /// Decodes a Git delta stream into its declared sizes and instruction list.
@@ -133,7 +133,9 @@ pub fn decode_git_delta(delta: &[u8]) -> FractalResult<GitDelta> {
         }
         if opcode & OPCODE_COPY == 0 {
             let len = usize::from(opcode);
-            let end = cursor + len;
+            let end = cursor.checked_add(len).ok_or_else(|| {
+                FractalError::ObjectCodec("git delta insert range overflows usize".to_string())
+            })?;
             if end > delta.len() {
                 return Err(FractalError::ObjectCodec(format!(
                     "git delta insert of {len} bytes at byte {cursor} runs past the stream"
@@ -208,54 +210,112 @@ fn read_copy_size(bytes: &[u8], opcode: u8) -> FractalResult<(usize, usize)> {
     Ok((size, used))
 }
 
-/// Reconstructs the target payload by applying `delta` to `base`.
+/// Cold error constructors kept outside the hot streaming loop (`FGT-PRF-001`).
+#[cold]
+fn err_reserved_zero_opcode(opcode_at: usize) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "git delta opcode 0 is reserved but appears at byte {opcode_at}"
+    ))
+}
+
+#[cold]
+fn err_insert_overflow() -> FractalError {
+    FractalError::ObjectCodec("git delta insert range overflows usize".to_string())
+}
+
+#[cold]
+fn err_insert_past_stream(len: usize, cursor: usize) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "git delta insert of {len} bytes at byte {cursor} runs past the stream"
+    ))
+}
+
+#[cold]
+fn err_copy_overflow() -> FractalError {
+    FractalError::ObjectCodec("git delta copy range overflows usize".to_string())
+}
+
+#[cold]
+fn err_copy_exceeds_base(offset: usize, end: usize, base_len: usize) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "git delta copy {offset}..{end} exceeds the {base_len}-byte base"
+    ))
+}
+
+#[cold]
+fn err_exceeds_target(target_size: usize) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "git delta ops exceed declared target size {target_size}"
+    ))
+}
+
+/// Reconstructs the target payload by applying `delta` to `base` in a single streaming pass.
 ///
 /// # Errors
 ///
 /// Returns [`FractalError::ObjectCodec`] when the base size disagrees with the delta header, when a
 /// copy reads outside the base, or when the reconstructed length differs from the declared target.
 pub fn apply_git_delta(base: &[u8], delta: &[u8]) -> FractalResult<Vec<u8>> {
-    let decoded = decode_git_delta(delta)?;
-    if decoded.base_size != base.len() {
+    let (base_size, consumed) = read_varint(delta)?;
+    let (target_size, consumed_target) = read_varint(&delta[consumed..])?;
+    if base_size != base.len() {
         return Err(FractalError::ObjectCodec(format!(
-            "git delta expects a {}-byte base but the base object is {} bytes",
-            decoded.base_size,
+            "git delta expects a {base_size}-byte base but the base object is {} bytes",
             base.len()
         )));
     }
 
-    let mut out = Vec::with_capacity(decoded.target_size);
-    for op in &decoded.ops {
-        match *op {
-            GitDeltaOp::Copy { offset, len } => {
-                let end = offset.checked_add(len).ok_or_else(|| {
-                    FractalError::ObjectCodec("git delta copy range overflows usize".to_string())
-                })?;
-                if end > base.len() {
-                    return Err(FractalError::ObjectCodec(format!(
-                        "git delta copy {offset}..{end} exceeds the {}-byte base",
-                        base.len()
-                    )));
-                }
-                out.extend_from_slice(&base[offset..end]);
-            }
-            GitDeltaOp::Insert { stream_offset, len } => {
-                let end = stream_offset + len;
-                if end > delta.len() {
-                    return Err(FractalError::ObjectCodec(format!(
-                        "git delta insert {stream_offset}..{end} exceeds the stream"
-                    )));
-                }
-                out.extend_from_slice(&delta[stream_offset..end]);
-            }
+    const MAX_DELTA_PREALLOC_BYTES: usize = 64 * 1024;
+    let mut out = Vec::with_capacity(target_size.min(MAX_DELTA_PREALLOC_BYTES));
+    let mut cursor = consumed + consumed_target;
+
+    while cursor < delta.len() {
+        let opcode = delta[cursor];
+        let opcode_at = cursor;
+        cursor += 1;
+        if opcode == 0 {
+            return Err(err_reserved_zero_opcode(opcode_at));
         }
+        if opcode & OPCODE_COPY == 0 {
+            let len = usize::from(opcode);
+            let end = cursor.checked_add(len).ok_or_else(err_insert_overflow)?;
+            if end > delta.len() {
+                return Err(err_insert_past_stream(len, cursor));
+            }
+            if out
+                .len()
+                .checked_add(len)
+                .is_none_or(|next| next > target_size)
+            {
+                return Err(err_exceeds_target(target_size));
+            }
+            out.extend_from_slice(&delta[cursor..end]);
+            cursor = end;
+            continue;
+        }
+        let (offset, used) = read_copy_offset(&delta[cursor..], opcode)?;
+        cursor += used;
+        let (len, used) = read_copy_size(&delta[cursor..], opcode)?;
+        cursor += used;
+        let end = offset.checked_add(len).ok_or_else(err_copy_overflow)?;
+        if end > base.len() {
+            return Err(err_copy_exceeds_base(offset, end, base.len()));
+        }
+        if out
+            .len()
+            .checked_add(len)
+            .is_none_or(|next| next > target_size)
+        {
+            return Err(err_exceeds_target(target_size));
+        }
+        out.extend_from_slice(&base[offset..end]);
     }
 
-    if out.len() != decoded.target_size {
+    if out.len() != target_size {
         return Err(FractalError::ObjectCodec(format!(
             "git delta reconstructed {} bytes but declared {}",
             out.len(),
-            decoded.target_size
+            target_size
         )));
     }
     Ok(out)
@@ -342,6 +402,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_target_size_from_delta_header_prefix() {
+        let base = vec![b'a'; 300];
+        let target = vec![b'b'; 16_500];
+        let delta = fg_algorithms::pack::encode_fossil_git_delta(&base, &target).expect("encode");
+        assert!(delta.len() > 8);
+        assert_eq!(
+            super::read_git_delta_target_size(&delta[..8.min(delta.len())]).expect("prefix"),
+            16_500
+        );
+        assert!(super::read_git_delta_target_size(&[]).is_err());
+        assert!(super::read_git_delta_target_size(&[0x80]).is_err());
+    }
+
+    #[test]
     fn test_fossil_git_delta_encoder_decoder_roundtrip() {
         let base = b"Rust 2021 edition provides exceptional performance and memory safety guarantees for Git algorithms.";
         let target = b"Rust 2024 edition provides exceptional throughput and memory safety guarantees for Fractal Git algorithms.";
@@ -349,5 +423,14 @@ mod tests {
         let delta = fg_algorithms::pack::encode_fossil_git_delta(base, target).expect("encode");
         let reconstructed = apply_git_delta(base, &delta).expect("apply delta");
         assert_eq!(&reconstructed[..], &target[..]);
+    }
+
+    #[test]
+    fn rejects_forged_target_size_without_oom() {
+        // base 4, forged target_size = 2^63, copy 2 bytes.
+        let delta = [
+            0x04, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0x91, 0x00, 0x02,
+        ];
+        assert!(apply_git_delta(b"abcd", &delta).is_err());
     }
 }

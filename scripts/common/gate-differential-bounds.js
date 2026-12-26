@@ -28,6 +28,7 @@ const GATE_NAME = 'pre-commit';
 const {
     BATCH_BANDS,
     hasCrossFileRefactorWitness,
+    isPureDocCommentBackfillBatch,
     isTestFilePath,
 } = require('./lib/diff-bounds-policy');
 const { checkFileMicroViolations } = require('./lib/diff-envelope-judge');
@@ -44,11 +45,10 @@ const {
     loadRecentTurnoverRecords,
     loadRecentAdmissionSamples,
     calculateEmpiricalAdmissionThreshold,
-    evaluateFileStagedDiff,
+    evaluateStagedFile,
     isAuditableCodeFile,
-    getStagedStatusList,
-    readGitBlobText,
 } = require('./lib/differential-diff-parser');
+const { readStagedDiffInput } = require('./lib/staged-diff-input');
 
 /** Violation types the ledger may resolve; every other type is structural. */
 const EXEMPTIBLE_VIOLATION_TYPES = Object.freeze(['SUBSTANTIVE_TARGET_DEFICIT']);
@@ -68,12 +68,20 @@ const ESCALATION_NOTICE_STREAK = 2;
 function measureStagedFiles(stagedList) {
     const fileMetricsList = [];
     const metricsByPath = new Map();
-    const totals = { physAdd: 0, physDel: 0, elocAdd: 0, elocDel: 0, weightedElocAdd: 0 };
+    const totals = {
+        physAdd: 0,
+        physDel: 0,
+        elocAdd: 0,
+        elocDel: 0,
+        weightedElocAdd: 0,
+        nonCommentNonBlankAdd: 0,
+        docCommentAdd: 0,
+        blankAdd: 0,
+        executableDel: 0,
+    };
 
     for (const entry of stagedList) {
-        if (!isAuditableCodeFile(entry.path)) continue;
-        const isNew = entry.status.startsWith('A') || entry.status.startsWith('?');
-        const metrics = evaluateFileStagedDiff(entry.path, isNew);
+        const metrics = evaluateStagedFile(entry);
         const addWeight = isTestFilePath(metrics.path) ? BATCH_BANDS.testBatchWeight : 1.0;
         fileMetricsList.push(metrics);
         metricsByPath.set(metrics.path, metrics);
@@ -82,6 +90,10 @@ function measureStagedFiles(stagedList) {
         totals.elocAdd += metrics.elocAdd;
         totals.elocDel += metrics.elocDel;
         totals.weightedElocAdd += metrics.elocAdd * addWeight;
+        totals.nonCommentNonBlankAdd += metrics.nonCommentNonBlankAdd || 0;
+        totals.docCommentAdd += metrics.docCommentAdd || 0;
+        totals.blankAdd += metrics.blankAdd || 0;
+        totals.executableDel += metrics.executableDel || 0;
     }
     totals.weightedElocAdd = Math.round(totals.weightedElocAdd * 100) / 100;
     totals.turnover = totals.elocAdd + totals.elocDel * DELETION_TURNOVER_WEIGHT;
@@ -181,26 +193,39 @@ function collectStreakEscalations(unresolved, ackStreak) {
  * @returns Verdict summary.
  */
 function evaluateStagedDifferentialBounds(options = {}) {
-    const stagedList = getStagedStatusList();
-    if (stagedList.length === 0) {
-        return {
-            passed: true,
-            stagedCount: 0,
-            auditedCount: 0,
-            batchTotals: { physAdd: 0, physDel: 0, elocAdd: 0, elocDel: 0, weightedElocAdd: 0, turnover: 0 },
-            admittedThreshold: BATCH_BANDS.turnoverFloor,
-            violations: [],
-            exemptions: [],
-            escalations: [],
-        };
+    try {
+        const snapshot = readStagedDiffInput(REPO_ROOT, isAuditableCodeFile);
+        return evaluateDifferentialSnapshot(snapshot, options);
+    } catch (error) {
+        return emptyDiffVerdict(false, [{
+            ruleId: 'FGT-GAT-001',
+            message: error.message,
+        }]);
     }
+}
 
-    const { fileMetricsList, metricsByPath, totals } = measureStagedFiles(stagedList);
+function emptyDiffVerdict(passed, violations) {
+    return {
+        passed,
+        stagedCount: 0,
+        auditedCount: 0,
+        batchTotals: { physAdd: 0, physDel: 0, elocAdd: 0, elocDel: 0, weightedElocAdd: 0, turnover: 0 },
+        admittedThreshold: BATCH_BANDS.turnoverFloor,
+        violations,
+        exemptions: [],
+        escalations: [],
+    };
+}
+
+function evaluateDifferentialSnapshot(snapshot, options) {
+    if (snapshot.stagedCount === 0) return emptyDiffVerdict(true, []);
+    const { fileMetricsList, metricsByPath, totals } = measureStagedFiles(snapshot.files);
     const recentSamples = typeof loadRecentAdmissionSamples === 'function'
         ? loadRecentAdmissionSamples()
         : loadRecentTurnoverRecords();
     const admissionThreshold = calculateEmpiricalAdmissionThreshold(recentSamples);
     const batchRefactorWitness = hasCrossFileRefactorWitness(totals.elocAdd, totals.elocDel);
+    const isPureDocBackfill = isPureDocCommentBackfillBatch(fileMetricsList, totals);
 
     const violations = [];
     checkFileMicroViolations(fileMetricsList, totals.elocAdd, violations, { batchRefactorWitness });
@@ -212,6 +237,7 @@ function evaluateStagedDifferentialBounds(options = {}) {
             totalTurnover: totals.turnover,
             admissionThreshold,
             hasAuditableCode: fileMetricsList.length > 0,
+            isPureDocBackfill,
             batchRefactorWitness,
         },
         violations,
@@ -220,7 +246,7 @@ function evaluateStagedDifferentialBounds(options = {}) {
     const policy = resolveViolations(violations, metricsByPath, options.ackStreak);
     return {
         passed: violations.length === 0,
-        stagedCount: stagedList.length,
+        stagedCount: snapshot.stagedCount,
         auditedCount: fileMetricsList.length,
         batchTotals: totals,
         admittedThreshold: admissionThreshold,
@@ -238,7 +264,7 @@ function auditSliceStep(codeFiles, steps) {
         for (const f of codeFiles) {
             const normPath = f.path.replace(/\\/g, '/');
             if (!isEligibleSourcePath(normPath)) continue;
-            const c = typeof readGitBlobText === 'function' ? readGitBlobText(`:${f.path}`) : null;
+            const c = f.after;
             if (!c) continue;
             const findings = analyzeSourceText(c, f.path, DEFAULT_CONFIG, null);
             if (findings && findings.length > 0) {
@@ -269,7 +295,7 @@ function auditDensityStep(auditableFiles, steps) {
         const densityOptions = { porLimit: 0.6, minTau: 2.5, maxTau: 22 };
         const densityViolations = [];
         for (const f of auditableFiles) {
-            const c = typeof readGitBlobText === 'function' ? readGitBlobText(`:${f.path}`) : null;
+            const c = f.after;
             if (c === null) continue;
             const res = auditFileDensity(f.path, densityOptions, c);
             if (res && res.violations && res.violations.length > 0) {
@@ -297,7 +323,7 @@ function auditVolumeStep(auditableFiles, steps) {
         const { evaluateCodeMetrics, evaluateDynamicEnvelope } = require('./evaluate-eloc-budget');
         const volumeViolations = [];
         for (const f of auditableFiles) {
-            const c = typeof readGitBlobText === 'function' ? readGitBlobText(`:${f.path}`) : null;
+            const c = f.after;
             if (c === null) continue;
             const ext = path.extname(f.path).toLowerCase();
             const m = evaluateCodeMetrics(c, ext, f.path);
@@ -322,9 +348,9 @@ function auditVolumeStep(auditableFiles, steps) {
     }
 }
 
-function auditDiffStep(options, steps) {
+function auditDiffStep(snapshot, options, steps) {
     try {
-        const diffResult = evaluateStagedDifferentialBounds(options);
+        const diffResult = evaluateDifferentialSnapshot(snapshot, options);
         if (diffResult.violations && diffResult.violations.length > 0) {
             steps['STAGED-DIFF-14'] = {
                 status: 'BLOCK',
@@ -348,10 +374,6 @@ function auditDiffStep(options, steps) {
  * @returns {{ passed: boolean, steps: Record<string, { status: string, detail: string, ruleId: string, summary?: string, violations?: any[] }> }}
  */
 function evaluateStagedStreamingSuite(options = {}) {
-    const stagedList = getStagedStatusList();
-    const auditableFiles = stagedList.filter(entry => isAuditableCodeFile(entry.path));
-    const codeFiles = stagedList.filter(entry => /\.(ts|js|rs|py|gd)$/.test(entry.path) && !entry.path.endsWith('.d.ts'));
-
     const steps = {
         'STAGED-SLICE-11': { status: 'SKIP', detail: '无暂存代码', ruleId: 'GUARD-AST-001', violations: [] },
         'STAGED-DENSITY-12': { status: 'SKIP', detail: '无暂存可审计代码', ruleId: 'VOL-DIL-001', violations: [] },
@@ -359,11 +381,23 @@ function evaluateStagedStreamingSuite(options = {}) {
         'STAGED-DIFF-14': { status: 'SKIP', detail: '无暂存可审计代码', ruleId: 'FGT-GAT-001', violations: [] },
     };
 
+    let snapshot;
+    try {
+        snapshot = readStagedDiffInput(REPO_ROOT, isAuditableCodeFile);
+    } catch (error) {
+        steps['STAGED-DIFF-14'] = {
+            status: 'BLOCK', detail: error.message, ruleId: 'FGT-GAT-001',
+            summary: error.message, violations: [{ message: error.message }],
+        };
+        return { passed: false, steps };
+    }
+
+    const codeFiles = snapshot.files.filter(entry => /\.(ts|js|rs|py|gd)$/.test(entry.path) && !entry.path.endsWith('.d.ts'));
     if (codeFiles.length > 0) auditSliceStep(codeFiles, steps);
-    if (auditableFiles.length > 0) {
-        auditDensityStep(auditableFiles, steps);
-        auditVolumeStep(auditableFiles, steps);
-        auditDiffStep(options, steps);
+    if (snapshot.files.length > 0) {
+        auditDensityStep(snapshot.files, steps);
+        auditVolumeStep(snapshot.files, steps);
+        auditDiffStep(snapshot, options, steps);
     }
 
     const passed = Object.values(steps).every(s => s.status !== 'BLOCK');

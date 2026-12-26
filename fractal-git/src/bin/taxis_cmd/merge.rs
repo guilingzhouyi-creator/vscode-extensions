@@ -2,14 +2,14 @@
 //! File Path: src/bin/taxis_cmd/merge.rs
 //! Architecture Role: Full native three-way branch merge operator: DAG lowest-common-ancestor
 //!   (LCA) resolution, fast-forward detection, merge-ort 3-way tree reconciliation,
-//!   2-parent merge commit creation, conflict marker rendering, and DIRC multi-stage indexing.
+//!   2-parent merge commit creation, conflict marker rendering, and multi-stage staging index.
 //! Dependencies & Triggers: Dispatched by `taxis merge`.
 //! Responsibilities: Resolve LCA merge base, fast-forward or 3-way reconcile trees, synthesize
-//!   clean merge commits or record conflict slots in DIRC index, and persist to OperationGraph.
+//!   clean merge commits or record conflict slots in staging index, and persist to OperationGraph.
 //! Exit Semantics & Design Rationale:
 //!   - Fast-forwards avoid unnecessary merge commits by default, matching Git convention.
 //!   - Criss-cross and multi-parent branch points use DagWalker's CCD v2 LCA algorithm.
-//!   - Unresolved conflicts write standard conflict markers and DIRC stages 1/2/3 without silent loss.
+//!   - Unresolved conflicts write standard conflict markers and stages 1/2/3 without silent loss.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
@@ -18,41 +18,44 @@
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
 use super::common::fail_fatal;
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 
-use fg_algorithms::merge::{
-    BlockThreeWayMerge, ConflictEntry, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
-};
-use fg_core::constants::git::OBJ_BLOB;
-use fg_core::models::{ConflictPresentationMode, FileMode, GitSignature, IndexStage, Oid};
-use fg_core::traits::OdbStore;
-use fg_gate::{BranchGovernanceFloor, BranchGuard};
-use fg_index::{InMemoryIndexTree, IndexEntry};
-use fg_object::GitCommit;
-use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree};
-use fg_storage::LooseOdb;
-use fg_topology::conflict_tree::{ConflictSlice, ConflictTreeManager};
+use fg_algorithms::merge::{ThreeWayMerge, ThreeWayMergeResult};
+use fg_core::models::{ConflictPresentationMode, EnforcementTier, Oid};
+use fg_gate::{BranchGovernanceFloor, BranchGuard, PolicyFloor};
 use fg_topology::DiskBlackboardStore;
 use fractal_git::constants::cli::CliTag;
 
 use super::checkout::{
-    assert_worktree_cleanliness_for, materialize_files, remove_stale_files, update_dirc_index,
-    update_references,
+    assert_worktree_cleanliness_for, load_index_entries, materialize_files,
+    materialize_files_preserving, preflight_worktree_paths, remove_stale_files,
 };
-use super::common::{fail_io, print_json, reject, CliContext};
-use super::config::RepoConfig;
+use super::checkout_refs::build_checkout_patch;
+use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+};
+use super::merge_finish::{finish_conflicted_merge, ConflictedMergeContext};
 use super::merge_lineage::{
     maybe_reclaim_merged_source, record_merge_lineage, MergeLineageContext,
 };
-use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
-use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
+use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
+use super::workflow_state::{
+    assert_native_container_or_reject, has_merge_in_progress, persist_index_and_wkfl,
+};
+
+#[path = "merge_clean.rs"]
+mod merge_clean;
+use merge_clean::{
+    finish_clean_merge, resolve_auto_mergable_conflicts, verify_clean_merge_blobs,
+    CleanMergeContext,
+};
 
 /// Options for `taxis merge`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MergeOptions {
-    target: String,
+pub(super) struct MergeOptions {
+    pub(super) target: String,
     no_ff: bool,
     ff_only: bool,
     abort: bool,
@@ -65,6 +68,7 @@ struct MergeOptions {
 pub fn handle_merge(ctx: &CliContext) {
     let opts = parse_merge_options(&ctx.args);
     let view = RepoView::open_or_exit(ctx);
+    assert_native_container_or_reject(view.git_dir(), "merge");
 
     if opts.abort {
         handle_merge_abort(&view);
@@ -104,6 +108,9 @@ pub fn handle_merge(ctx: &CliContext) {
 
     let floor = BranchGovernanceFloor::resolve(view.git_dir());
     let dest_label = effective_branch.as_deref().unwrap_or("HEAD");
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    let human_authorized =
+        fg_gate::authority::verify_human_authority(view.git_dir(), token_arg).is_ok();
     match BranchGuard::check_merge_or_rebase(&floor, &opts.target, dest_label, false) {
         Ok(warnings) => {
             for warning in warnings {
@@ -114,6 +121,16 @@ pub fn handle_merge(ctx: &CliContext) {
             CliTag::VERIFY_FAIL,
             format!("Merge rejected by BranchGuard (FGT-TOP-001): {breach}"),
         ),
+    }
+    let dest_sym = view.head_symbolic_ref().ok().flatten();
+    let dest_ref_name = dest_sym.as_deref().unwrap_or(dest_label);
+    if let Err(breach) =
+        BranchGuard::check_ref_mutation(&floor, dest_ref_name, false, human_authorized)
+    {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("Merge rejected by BranchGuard (FGT-TOP-001): {breach}"),
+        );
     }
 
     if ours_commit == theirs_commit {
@@ -194,8 +211,7 @@ pub fn handle_merge(ctx: &CliContext) {
         execute_fast_forward(
             &view,
             &opts,
-            ours_commit,
-            theirs_commit,
+            (ours_commit, theirs_commit, false),
             effective_branch.as_deref(),
             ctx,
         );
@@ -258,7 +274,7 @@ fn parse_merge_options(args: &[String]) -> MergeOptions {
                 cursor += 1;
             }
             other if !other.starts_with('-') && target.is_empty() => {
-                target = other.to_string();
+                set_merge_target(&mut target, other);
             }
             _ => {}
         }
@@ -276,56 +292,101 @@ fn parse_merge_options(args: &[String]) -> MergeOptions {
     }
 }
 
+fn set_merge_target(target: &mut String, other: &str) {
+    target.clear();
+    target.push_str(other);
+}
+
 /// Aborts a merge in progress, restoring worktree and index to HEAD.
 fn handle_merge_abort(view: &RepoView) {
-    let merge_head_file = view.git_dir().join("MERGE_HEAD");
-    if !merge_head_file.is_file() {
+    if !has_merge_in_progress(view.git_dir()) {
         reject(
             CliTag::ERROR,
             "fatal: There is no merge to abort (MERGE_HEAD missing).",
         );
     }
 
-    let _ = fs::remove_file(&merge_head_file);
-    let _ = fs::remove_file(view.git_dir().join("MERGE_MSG"));
+    let current_files = match view.effective_head_commit() {
+        Ok(Some((_, head_commit))) => match flatten_commit_tree(view, &head_commit) {
+            Ok(files) => files,
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!(
+                    "cannot read HEAD tree {} during merge --abort: {err}",
+                    head_commit.to_hex()
+                ),
+            ),
+        },
+        Ok(None) => BTreeMap::new(),
+        Err(err) => reject(
+            CliTag::ERROR,
+            format!("cannot resolve HEAD during merge --abort: {err}"),
+        ),
+    };
 
-    if let Ok(Some((_, head_commit))) = view.effective_head_commit() {
-        let current_files = flatten_commit_tree(view, &head_commit).unwrap_or_default();
-        let index_entries = materialize_files(view, &current_files);
-        update_dirc_index(view.git_dir(), &index_entries);
+    let index_entries =
+        (!current_files.is_empty()).then(|| materialize_files(view, &current_files));
+    if let Err(err) = persist_index_and_wkfl(view.git_dir(), index_entries.as_deref(), |wkfl| {
+        wkfl.clear_merge();
+        true
+    }) {
+        fail_io("abort merge container transaction", err);
     }
 
     println!("Merge aborted.");
 }
 
-/// Asserts that none of the merge target files collide with active blackboard leases.
-fn assert_blackboard_merge_permitted(
+/// Asserts in one batch that none of the modified/added/deleted merge files collide with active
+/// blackboard leases, and returns `(carried, changed_paths)`.
+pub(super) fn compute_carried_and_check_blackboard(
     git_dir: &std::path::Path,
-    files: &BTreeMap<String, TreeEntry>,
-) {
+    current_files: &BTreeMap<String, TreeEntry>,
+    new_files: &BTreeMap<String, TreeEntry>,
+) -> BTreeSet<String> {
+    let mut carried = BTreeSet::new();
+    let mut changed_paths: Vec<&str> = Vec::new();
+    for (path, next_entry) in new_files {
+        match current_files.get(path) {
+            Some(prev) if prev.oid == next_entry.oid && prev.mode == next_entry.mode => {
+                carried.insert(path.clone());
+            }
+            _ => changed_paths.push(path.as_str()),
+        }
+    }
+    for old_path in current_files.keys() {
+        if !new_files.contains_key(old_path) {
+            changed_paths.push(old_path.as_str());
+        }
+    }
+
+    if changed_paths.is_empty() {
+        return carried;
+    }
+
     let store = DiskBlackboardStore::new(git_dir);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let agent = std::env::var("TAXIS_AGENT_ID").ok();
-    let cell = std::env::var("TAXIS_CELL_ID").ok();
-    for path in files.keys() {
-        if let Ok(Some(collision)) =
-            store.assert_write_permitted(path, agent.as_deref(), cell.as_deref(), now_ms)
-        {
-            reject(
-                CliTag::VERIFY_FAIL,
-                format!(
-                    "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                    collision.scope_id,
-                    collision.file_path,
-                    collision.conflicting_agent,
-                    collision.conflicting_lease_id,
-                    collision.remaining_ttl_seconds
-                ),
-            );
-        }
+    let agent = std::env::var(fg_core::constants::env::ENV_AGENT_ID).ok();
+    let cell = std::env::var(fg_core::constants::env::ENV_CELL_ID).ok();
+    match store.check_paths(&changed_paths, agent.as_deref(), cell.as_deref(), now_ms) {
+        Ok(Some(collision)) => reject(
+            CliTag::VERIFY_FAIL,
+            format!(
+                "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
+                collision.scope_id,
+                collision.file_path,
+                collision.conflicting_agent,
+                collision.conflicting_lease_id,
+                collision.remaining_ttl_seconds
+            ),
+        ),
+        Ok(None) => carried,
+        Err(bb_err) => reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {bb_err}"),
+        ),
     }
 }
 
@@ -333,35 +394,106 @@ fn assert_blackboard_merge_permitted(
 fn execute_fast_forward(
     view: &RepoView,
     opts: &MergeOptions,
-    ours_commit: Oid,
-    theirs_commit: Oid,
+    ff_target: (Oid, Oid, bool),
     branch_name: Option<&str>,
     ctx: &CliContext,
 ) {
+    let (ours_commit, theirs_commit, pre_merge_dispatched) = ff_target;
     let (_, theirs_tree) = match view.resolve_tree(&theirs_commit.to_hex()) {
         Ok(resolved) => resolved,
         Err(err) => reject(CliTag::ERROR, err),
     };
 
-    let current_files = view
-        .effective_head_commit()
-        .ok()
-        .flatten()
-        .and_then(|(_, oid)| flatten_commit_tree(view, &oid).ok())
-        .unwrap_or_default();
+    let current_files = match view.effective_head_commit() {
+        Ok(Some((_, oid))) => match flatten_commit_tree(view, &oid) {
+            Ok(files) => files,
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!("cannot read current HEAD tree {}: {err}", oid.to_hex()),
+            ),
+        },
+        Ok(None) => BTreeMap::new(),
+        Err(err) => reject(CliTag::ERROR, format!("cannot resolve HEAD commit: {err}")),
+    };
 
     let mut new_files = BTreeMap::new();
-    if let Err(diff_err) = flatten_tree_for_diff(view, &theirs_tree, "", &mut new_files) {
+    if let Err(diff_err) = flatten_tree(view, &theirs_tree, "", &mut new_files) {
         reject(CliTag::ERROR, diff_err);
     }
 
-    assert_blackboard_merge_permitted(view.git_dir(), &new_files);
-    remove_stale_files(view.work_root(), &current_files, &new_files);
-    let index_entries = materialize_files(view, &new_files);
-    update_dirc_index(view.git_dir(), &index_entries);
-    update_references(view.git_dir(), view.work_root(), theirs_commit, branch_name);
+    let ff_changed_paths = collect_tree_changed_paths(&current_files, &new_files);
+    let hook_ref = branch_name.unwrap_or("HEAD");
+    if !pre_merge_dispatched {
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PreMerge,
+            hook_ref,
+            &ff_changed_paths,
+            false,
+        );
+    }
 
-    record_merge_operation(view, theirs_commit, &opts.target, branch_name);
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(view.git_dir())
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    let ff_floor = PolicyFloor::resolve(view.git_dir());
+    if !is_normal_mode {
+        if let Err(health_err) = ff_floor.assert_healthy() {
+            reject(CliTag::VERIFY_FAIL, health_err.to_string());
+        }
+        if fg_gate::policy_floor::preset_for_tier(ff_floor.tier).enforcement_tier()
+            == EnforcementTier::Strict
+        {
+            let merged_oids: BTreeMap<String, Oid> = new_files
+                .iter()
+                .map(|(path, entry)| (path.clone(), entry.oid))
+                .collect();
+            if let Err(reason) = verify_clean_merge_blobs(view, &current_files, &merged_oids) {
+                reject(CliTag::VERIFY_FAIL, reason);
+            }
+        }
+    }
+
+    let carried = compute_carried_and_check_blackboard(view.git_dir(), &current_files, &new_files);
+    if let Err(detail) =
+        preflight_worktree_paths(view.work_root(), new_files.keys().map(String::as_str))
+    {
+        reject(CliTag::ERROR, detail);
+    }
+    remove_stale_files(view.work_root(), &current_files, &new_files);
+    let existing_index = load_index_entries(view.git_dir());
+    let index_entries = materialize_files_preserving(view, &new_files, &carried, &existing_index);
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        view.git_dir(),
+        theirs_commit,
+        branch_name,
+        Some(&index_entries),
+        &mut compat_cell,
+    );
+    let desc = format!("merge: {}", opts.target);
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
+            record_op_in_txn(txn, theirs_commit, "operator", "merge", desc).map(|_| ())
+        });
+        Ok(match outcome {
+            Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+            Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io("finalize fast-forward merge", err);
+    }
+    if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+        fail_io("sync linked fast-forward merge state", err);
+    }
+    record_merge_lineage(
+        view,
+        &MergeLineageContext {
+            source_raw: &opts.target,
+            dest_branch: branch_name,
+            merged_commit: theirs_commit,
+        },
+    );
     if opts.reclaim {
         maybe_reclaim_merged_source(
             view,
@@ -372,6 +504,14 @@ fn execute_fast_forward(
             },
         );
     }
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PostMerge,
+        hook_ref,
+        &ff_changed_paths,
+        false,
+    );
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -420,7 +560,7 @@ fn execute_three_way_merge(
 
     // A tree that cannot be read aborts the merge. Continuing with an empty map would compute a
     // three-way merge against no base at all, which turns a corrupt object into silent data loss.
-    if let Err(read_err) = flatten_tree_for_diff(view, &base_tree_oid, "", &mut base_files) {
+    if let Err(read_err) = flatten_tree(view, &base_tree_oid, "", &mut base_files) {
         reject(
             CliTag::ERROR,
             format!(
@@ -429,7 +569,7 @@ fn execute_three_way_merge(
             ),
         );
     }
-    if let Err(read_err) = flatten_tree_for_diff(view, &ours_tree_oid, "", &mut ours_files) {
+    if let Err(read_err) = flatten_tree(view, &ours_tree_oid, "", &mut ours_files) {
         reject(
             CliTag::ERROR,
             format!(
@@ -438,7 +578,7 @@ fn execute_three_way_merge(
             ),
         );
     }
-    if let Err(read_err) = flatten_tree_for_diff(view, &theirs_tree_oid, "", &mut theirs_files) {
+    if let Err(read_err) = flatten_tree(view, &theirs_tree_oid, "", &mut theirs_files) {
         reject(
             CliTag::ERROR,
             format!(
@@ -457,34 +597,42 @@ fn execute_three_way_merge(
         .map(|(p, e)| (p.clone(), e.oid))
         .collect();
 
+    let pre_merge_paths: Vec<String> = theirs_map
+        .iter()
+        .filter(|(path, oid)| ours_map.get(*path) != Some(*oid))
+        .map(|(path, _)| path.clone())
+        .chain(
+            ours_map
+                .keys()
+                .filter(|path| !theirs_map.contains_key(*path))
+                .cloned(),
+        )
+        .collect();
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreMerge,
+        branch_name.unwrap_or("HEAD"),
+        &pre_merge_paths,
+        false,
+    );
+
     let merge_res = ThreeWayMerge::merge_with_renames(&base_map, &ours_map, &theirs_map, |oid| {
         view.blob_payload(oid).ok()
     });
     match merge_res {
         ThreeWayMergeResult::FastForward => {
-            execute_fast_forward(view, opts, ours_commit, theirs_commit, branch_name, ctx);
-        }
-        ThreeWayMergeResult::Clean { merged_tree } => {
-            let m_ctx = CleanMergeContext {
+            execute_fast_forward(
                 view,
                 opts,
-                ours_files: &ours_files,
-                theirs_files: &theirs_files,
-                ours_commit,
-                theirs_commit,
+                (ours_commit, theirs_commit, true),
                 branch_name,
                 ctx,
-            };
-            finish_clean_merge(&m_ctx, &merged_tree);
+            );
         }
-        ThreeWayMergeResult::Conflicted {
-            mut merged_tree,
-            conflicts,
-        } => {
-            let remaining_conflicts =
-                resolve_auto_mergable_conflicts(view, &opts.target, (&mut merged_tree, conflicts));
-            if remaining_conflicts.is_empty() {
-                let m_ctx = CleanMergeContext {
+        ThreeWayMergeResult::Clean { merged_tree } => {
+            finish_clean_merge(
+                &CleanMergeContext {
                     view,
                     opts,
                     ours_files: &ours_files,
@@ -493,12 +641,50 @@ fn execute_three_way_merge(
                     theirs_commit,
                     branch_name,
                     ctx,
-                };
-                finish_clean_merge(&m_ctx, &merged_tree);
+                },
+                &merged_tree,
+            );
+        }
+        ThreeWayMergeResult::Conflicted {
+            mut merged_tree,
+            conflicts,
+        } => {
+            let remaining_conflicts = resolve_auto_mergable_conflicts(
+                view,
+                &opts.target,
+                (&ours_commit, &theirs_commit),
+                (&mut merged_tree, conflicts),
+            );
+            if remaining_conflicts.is_empty() {
+                finish_clean_merge(
+                    &CleanMergeContext {
+                        view,
+                        opts,
+                        ours_files: &ours_files,
+                        theirs_files: &theirs_files,
+                        ours_commit,
+                        theirs_commit,
+                        branch_name,
+                        ctx,
+                    },
+                    &merged_tree,
+                );
             } else {
-                let conflict_mode = opts
-                    .conflict_mode
-                    .unwrap_or_else(|| RepoConfig::load(view.git_dir()).conflict_mode());
+                let conflict_paths: Vec<String> = remaining_conflicts
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                super::pipeline_hooks::dispatch_lifecycle_phase(
+                    view.git_dir(),
+                    view.work_root(),
+                    fg_core::models::HookPhase::OnConflict,
+                    branch_name.unwrap_or("HEAD"),
+                    &conflict_paths,
+                    false,
+                );
+                let conflict_mode = opts.conflict_mode.unwrap_or_else(|| {
+                    super::config::load_repo_config(view.git_dir()).conflict_mode()
+                });
                 let c_ctx = ConflictedMergeContext {
                     view,
                     opts,
@@ -515,457 +701,21 @@ fn execute_three_way_merge(
     }
 }
 
-/// Attempts text 3-way merge and semantic block fallback on tree-level conflicts.
-fn resolve_auto_mergable_conflicts(
-    view: &RepoView,
-    target_label: &str,
-    tree_and_conflicts: (&mut BTreeMap<String, Oid>, Vec<ConflictEntry>),
-) -> Vec<ConflictEntry> {
-    let (merged_tree, conflicts) = tree_and_conflicts;
-    let mut remaining_conflicts = Vec::new();
-    let odb = LooseOdb::new(view.git_dir());
-
-    for conflict in conflicts {
-        if let Some(new_oid) = try_auto_merge_conflict_blob(view, &odb, (&conflict, target_label)) {
-            merged_tree.insert(conflict.path.clone(), new_oid);
-        } else {
-            remaining_conflicts.push(conflict);
-        }
-    }
-    remaining_conflicts
-}
-
-/// Attempts text or block-level 3-way merge for a single conflicting file.
-fn try_auto_merge_conflict_blob(
-    view: &RepoView,
-    odb: &LooseOdb,
-    conflict_and_label: (&ConflictEntry, &str),
-) -> Option<Oid> {
-    let (conflict, target_label) = conflict_and_label;
-    let (ours_oid, theirs_oid) = (conflict.ours_oid?, conflict.theirs_oid?);
-    let base_payload = conflict
-        .base_oid
-        .and_then(|oid| view.blob_payload(&oid).ok())
-        .unwrap_or_default();
-    let ours_payload = view.blob_payload(&ours_oid).unwrap_or_default();
-    let theirs_payload = view.blob_payload(&theirs_oid).unwrap_or_default();
-
-    let merge_res = TextThreeWayMerge::merge(
-        &base_payload,
-        &ours_payload,
-        &theirs_payload,
-        "HEAD",
-        target_label,
-    );
-    if merge_res.is_clean {
-        return odb.write_object(OBJ_BLOB, &merge_res.content).ok();
-    }
-
-    let block_res = BlockThreeWayMerge::merge(
-        &base_payload,
-        &ours_payload,
-        &theirs_payload,
-        "HEAD",
-        target_label,
-    );
-    if block_res.is_clean {
-        return odb.write_object(OBJ_BLOB, &block_res.content).ok();
-    }
-    None
-}
-
-/// Context parameter object for completing a clean merge.
-struct CleanMergeContext<'a> {
-    view: &'a RepoView,
-    opts: &'a MergeOptions,
-    ours_files: &'a BTreeMap<String, TreeEntry>,
-    theirs_files: &'a BTreeMap<String, TreeEntry>,
-    ours_commit: Oid,
-    theirs_commit: Oid,
-    branch_name: Option<&'a str>,
-    ctx: &'a CliContext,
-}
-
-/// Completes a clean merge: synthesizes trees and creates 2-parent merge commit.
-fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<String, Oid>) {
-    let mut in_mem_index = InMemoryIndexTree::new();
-    let mut new_files = BTreeMap::new();
-
-    for (path, oid) in merged_tree {
-        let mode = m_ctx
-            .theirs_files
-            .get(path)
-            .or_else(|| m_ctx.ours_files.get(path))
-            .map(|e| e.mode)
-            .unwrap_or(FileMode::RegularFile);
-
-        if let Err(stage_err) = in_mem_index.stage_oid(path, mode, *oid) {
-            reject(
-                CliTag::ERROR,
-                format!("stage merged file '{path}': {stage_err}"),
-            );
-        }
-        new_files.insert(path.clone(), TreeEntry { mode, oid: *oid });
-    }
-
-    let odb = LooseOdb::new(m_ctx.view.git_dir());
-    let merged_root_tree = persist_index_tree(&in_mem_index, &odb)
-        .unwrap_or_else(|err| fail_io("persist merged tree", err));
-
-    let default_msg = format!("Merge branch '{}'", m_ctx.opts.target);
-    let user_authored = m_ctx.opts.message.is_some();
-    let commit_msg = m_ctx.opts.message.as_deref().unwrap_or(&default_msg);
-    // A merge produces two parents by construction, so the structural exemption always applies to
-    // the generated subject. A user-supplied message is authored text and faces the full contract.
-    let origin = if user_authored {
-        fg_gate::commit_guard::rewrite::MessageOrigin::Authored
-    } else {
-        fg_gate::commit_guard::rewrite::MessageOrigin::Synthesized
-    };
-    let merge_policy = fg_gate::policy_floor::preset_for_tier(
-        fg_gate::PolicyFloor::resolve(m_ctx.view.git_dir()).tier,
-    );
-    let merge_floor = fg_gate::PolicyFloor::resolve(m_ctx.view.git_dir());
-    if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
-        &merge_policy,
-        &merge_floor,
-        commit_msg,
-        origin,
-        None,
-    ) {
-        fg_core::diag_debug!("governance", "merge message rejected: {:?}", guard_error);
-        let is_diag = fg_core::diagnostics::is_diagnostic_mode();
-        let display_msg = guard_error.user_display(is_diag);
-        if is_diag {
-            reject(
-                CliTag::COMMIT_GOVERNANCE_FAIL,
-                format!("Merge message rejected:\n{display_msg}"),
-            );
-        } else {
-            reject(
-                CliTag::ERROR,
-                format!("merge message rejected:\n{display_msg}"),
-            );
-        }
-    }
-    let hook_runner = super::git_hooks::discover(m_ctx.view.git_dir(), m_ctx.view.work_root());
-    let final_msg =
-        super::git_hooks::run_merge_chain(&hook_runner, m_ctx.view.git_dir(), commit_msg);
-    let timestamp_sec = chrono::Utc::now().timestamp();
-    let author = GitSignature::new("Taxis Operator", "operator@taxis.internal", timestamp_sec);
-
-    let commit = GitCommit::new(
-        merged_root_tree,
-        vec![m_ctx.ours_commit, m_ctx.theirs_commit],
-        author.clone(),
-        author,
-        &final_msg,
-        None,
-    );
-
-    let commit_oid = persist_commit_object(&commit, &odb)
-        .unwrap_or_else(|err| fail_io("persist merge commit", err));
-
-    assert_blackboard_merge_permitted(m_ctx.view.git_dir(), &new_files);
-    remove_stale_files(m_ctx.view.work_root(), m_ctx.ours_files, &new_files);
-    let index_entries = materialize_files(m_ctx.view, &new_files);
-    update_dirc_index(m_ctx.view.git_dir(), &index_entries);
-    update_references(
-        m_ctx.view.git_dir(),
-        m_ctx.view.work_root(),
-        commit_oid,
-        m_ctx.branch_name,
-    );
-    super::git_hooks::run_post_hook(&hook_runner, "post-merge", &["0".to_string()]);
-
-    record_merge_operation(
-        m_ctx.view,
-        commit_oid,
-        &m_ctx.opts.target,
-        m_ctx.branch_name,
-    );
-    if m_ctx.opts.reclaim {
-        maybe_reclaim_merged_source(
-            m_ctx.view,
-            &MergeLineageContext {
-                source_raw: &m_ctx.opts.target,
-                dest_branch: m_ctx.branch_name,
-                merged_commit: commit_oid,
-            },
-        );
-    }
-
-    if m_ctx.ctx.json_mode {
-        print_json(&serde_json::json!({
-            "engine": "taxis",
-            "operation": "merge",
-            "status": "clean",
-            "merge_commit": commit_oid.to_hex(),
-            "target": m_ctx.opts.target,
-        }));
-    } else {
-        println!(
-            "Merge made by the 'ort' strategy.\n [{}] {}",
-            &commit_oid.to_hex()[..8],
-            commit_msg
-        );
-    }
-}
-
-/// Context parameter object for completing a conflicted merge.
-struct ConflictedMergeContext<'a> {
-    view: &'a RepoView,
-    opts: &'a MergeOptions,
-    base_files: &'a BTreeMap<String, TreeEntry>,
-    ours_files: &'a BTreeMap<String, TreeEntry>,
-    theirs_files: &'a BTreeMap<String, TreeEntry>,
-    theirs_commit: Oid,
-    conflict_mode: ConflictPresentationMode,
-    ctx: &'a CliContext,
-}
-
-/// Renders conflict markers and populates DIRC multi-stage index slots.
-fn finish_conflicted_merge(
-    c_ctx: &ConflictedMergeContext<'_>,
-    merged_tree: &BTreeMap<String, Oid>,
-    conflicts: &[ConflictEntry],
-) {
-    let mut index_entries = Vec::new();
-
-    // 1. Stage non-conflicting merged files as normal stage 0
-    for (path, oid) in merged_tree {
-        let mode = c_ctx
-            .theirs_files
-            .get(path)
-            .or_else(|| c_ctx.ours_files.get(path))
-            .map(|e| e.mode)
-            .unwrap_or(FileMode::RegularFile);
-
-        index_entries.push(IndexEntry {
-            path: path.clone(),
-            mode,
-            oid: *oid,
-            stage: IndexStage::Normal,
-            size: 0,
-            mtime_seconds: 0,
-            mtime_nanos: 0,
-            assume_valid: false,
-            skip_worktree: false,
-            intent_to_add: false,
-        });
-    }
-
-    // 2. Stage conflicting files with stage 1, 2, 3 and write conflict markers
-    for conflict in conflicts {
-        println!("Auto-merging {}", conflict.path);
-        println!("CONFLICT (content): Merge conflict in {}", conflict.path);
-
-        push_conflict_stage_entries(c_ctx, conflict, &mut index_entries);
-
-        let base_payload = conflict
-            .base_oid
-            .and_then(|oid| c_ctx.view.blob_payload(&oid).ok())
-            .unwrap_or_default();
-        let ours_payload = conflict
-            .ours_oid
-            .and_then(|oid| c_ctx.view.blob_payload(&oid).ok())
-            .unwrap_or_default();
-        let theirs_payload = conflict
-            .theirs_oid
-            .and_then(|oid| c_ctx.view.blob_payload(&oid).ok())
-            .unwrap_or_default();
-
-        let marker_bytes = render_conflict_file_payload(
-            c_ctx.conflict_mode,
-            (&base_payload, &ours_payload, &theirs_payload),
-            (
-                &c_ctx.opts.target,
-                conflict.ours_oid.is_some(),
-                conflict.theirs_oid.is_some(),
-            ),
-        );
-
-        let target_path = c_ctx.view.work_root().join(&conflict.path);
-        if let Some(parent) = target_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(target_path, marker_bytes);
-    }
-
-    let agent_slices = build_agent_conflict_slices(conflicts, c_ctx);
-
-    update_dirc_index(c_ctx.view.git_dir(), &index_entries);
-    let _ = fs::write(
-        c_ctx.view.git_dir().join("MERGE_HEAD"),
-        format!("{}\n", c_ctx.theirs_commit.to_hex()),
-    );
-    let _ = fs::write(
-        c_ctx.view.git_dir().join("MERGE_MSG"),
-        format!(
-            "Merge branch '{}'\n\n# Conflicts:\n#\t{}\n",
-            c_ctx.opts.target,
-            conflicts
-                .iter()
-                .map(|c| c.path.as_str())
-                .collect::<Vec<_>>()
-                .join("\n#\t")
-        ),
-    );
-
-    if c_ctx.ctx.json_mode {
-        print_json(&serde_json::json!({
-            "engine": "taxis",
-            "operation": "merge",
-            "status": "conflicted",
-            "conflict_mode": c_ctx.conflict_mode.as_str(),
-            "conflict_count": conflicts.len(),
-            "conflicts": conflicts.iter().map(|c| &c.path).collect::<Vec<_>>(),
-            "conflict_slices": agent_slices,
-        }));
-    } else if c_ctx.conflict_mode == ConflictPresentationMode::AgentAlgebraic {
-        println!("Automatic merge failed; recorded unmerged conflict slices while keeping files clean.\nMode: agent-algebraic (files left compilable). Use 'taxis diff' or 'taxis status' to inspect.");
-    } else {
-        println!("Automatic merge failed; fix conflicts and then commit the result.");
-    }
-
-    std::process::exit(1);
-}
-
-/// Appends stage 1/2/3 `IndexEntry` slots for one conflicting file.
-fn push_conflict_stage_entries(
-    c_ctx: &ConflictedMergeContext<'_>,
-    conflict: &ConflictEntry,
-    index_entries: &mut Vec<IndexEntry>,
-) {
-    let default_mode = c_ctx
-        .ours_files
-        .get(&conflict.path)
-        .or_else(|| c_ctx.theirs_files.get(&conflict.path))
-        .map(|e| e.mode)
-        .unwrap_or(FileMode::RegularFile);
-
-    let stages = [
-        (conflict.base_oid, c_ctx.base_files, IndexStage::Base),
-        (conflict.ours_oid, c_ctx.ours_files, IndexStage::Ours),
-        (conflict.theirs_oid, c_ctx.theirs_files, IndexStage::Theirs),
-    ];
-    for (oid_opt, files_map, stage) in stages {
-        if let Some(oid) = oid_opt {
-            let mode = files_map
-                .get(&conflict.path)
-                .map(|e| e.mode)
-                .unwrap_or(default_mode);
-            index_entries.push(IndexEntry {
-                path: conflict.path.clone(),
-                mode,
-                oid,
-                stage,
-                size: 0,
-                mtime_seconds: 0,
-                mtime_nanos: 0,
-                assume_valid: false,
-                skip_worktree: false,
-                intent_to_add: false,
-            });
-        }
-    }
-}
-
-/// Renders file content according to active conflict mode.
-fn render_conflict_file_payload(
-    mode: ConflictPresentationMode,
-    payloads: (&[u8], &[u8], &[u8]),
-    target_and_presence: (&str, bool, bool),
-) -> Vec<u8> {
-    let (base, ours, theirs) = payloads;
-    let (target_label, has_ours, has_theirs) = target_and_presence;
-    match mode {
-        ConflictPresentationMode::AgentAlgebraic => {
-            if has_ours {
-                ours.to_vec()
-            } else if has_theirs {
-                theirs.to_vec()
-            } else {
-                Vec::new()
-            }
-        }
-        ConflictPresentationMode::GitCompat => {
-            if has_ours && has_theirs {
-                TextThreeWayMerge::merge(base, ours, theirs, "HEAD", target_label).content
-            } else if has_ours {
-                ours.to_vec()
-            } else if has_theirs {
-                theirs.to_vec()
-            } else {
-                Vec::new()
-            }
-        }
-        ConflictPresentationMode::Diff3 => {
-            if has_ours && has_theirs {
-                ConflictTreeManager::render_diff3(base, ours, theirs, "HEAD", "base", target_label)
-            } else if has_ours {
-                ours.to_vec()
-            } else if has_theirs {
-                theirs.to_vec()
-            } else {
-                Vec::new()
-            }
-        }
-    }
-}
-
-/// Builds structured agent conflict slice reports for all unmerged paths.
-fn build_agent_conflict_slices(
-    conflicts: &[ConflictEntry],
-    c_ctx: &ConflictedMergeContext<'_>,
-) -> Vec<fg_topology::conflict_tree::AgentConflictSliceReport> {
-    let mut slices = Vec::with_capacity(conflicts.len());
-    for c in conflicts {
-        let ours_len = c
-            .ours_oid
-            .and_then(|oid| c_ctx.view.blob_payload(&oid).ok())
-            .map(|b| b.len())
-            .unwrap_or(0);
-        let theirs_len = c
-            .theirs_oid
-            .and_then(|oid| c_ctx.view.blob_payload(&oid).ok())
-            .map(|b| b.len())
-            .unwrap_or(0);
-        let mode = c_ctx
-            .ours_files
-            .get(&c.path)
-            .or_else(|| c_ctx.theirs_files.get(&c.path))
-            .map(|e| e.mode)
-            .unwrap_or(FileMode::RegularFile);
-        slices.push(
-            ConflictSlice::new(c.path.clone(), mode, c.base_oid, c.ours_oid, c.theirs_oid)
-                .to_agent_report(ours_len, theirs_len),
-        );
-    }
-    slices
-}
-
-/// Records merge operation to OperationGraph and cryptographic lineage ledger.
-fn record_merge_operation(
-    view: &RepoView,
-    merged_commit: Oid,
-    target: &str,
-    branch_name: Option<&str>,
-) {
-    record_head_operation(HeadOperationSpec {
-        git_dir: view.git_dir(),
-        head_oid: merged_commit,
-        branch_or_ref: branch_name,
-        actor: "operator",
-        command: "merge",
-        description: format!("merge: {target}"),
-    });
-    record_merge_lineage(
-        view,
-        &MergeLineageContext {
-            source_raw: target,
-            dest_branch: branch_name,
-            merged_commit,
-        },
-    );
+/// Computes repository-relative paths added, modified, or deleted between two flattened trees.
+pub(super) fn collect_tree_changed_paths(
+    ours: &BTreeMap<String, TreeEntry>,
+    next: &BTreeMap<String, TreeEntry>,
+) -> Vec<String> {
+    next.iter()
+        .filter(|(path, entry)| {
+            ours.get(*path)
+                .is_none_or(|prev| prev.oid != entry.oid || prev.mode != entry.mode)
+        })
+        .map(|(path, _)| path.clone())
+        .chain(
+            ours.keys()
+                .filter(|path| !next.contains_key(*path))
+                .cloned(),
+        )
+        .collect()
 }

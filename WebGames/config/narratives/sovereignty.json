@@ -1,5 +1,5 @@
 {
-  "nation_founded": "【改朝换代·主权建国】领袖 [%s] 正式宣布成立【%s】，辖下 %d 座城镇自治独立！",
-  "coup_success": "【宫廷政变天翻地覆】[%s] 成功推翻旧帝 [%s] 登基为王！帝国稳定性降至 %.1f%%，全域物价与关税剧烈震荡！",
-  "coup_failed": "政变被禁卫军铁腕镇压！叛乱者 [%s] 遭到严惩！"
+  "nation_founded": "【改朝换代·主权建国】领袖 [{founder_id}] 正式宣布成立【{nation_name}】，辖下 {town_count} 座城镇自治独立！",
+  "coup_success": "【宫廷政变天翻地覆】[{usurper_id}] 成功推翻旧帝 [{old_ruler}] 登基为王！帝国稳定性降至 {stability_percent}%，全域物价与关税剧烈震荡！",
+  "coup_failed": "政变被禁卫军铁腕镇压！叛乱者 [{usurper_id}] 遭到严惩！"
 }

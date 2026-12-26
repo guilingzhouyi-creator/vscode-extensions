@@ -22,10 +22,7 @@ use fg_core::error::FractalResult;
 use fg_core::models::{FileMode, Oid};
 use fg_index::IndexEntry;
 
-#[allow(unused_imports)]
-pub use fg_algorithms::traverse::{
-    commit_tree_oid, flatten_commit_tree_with, flatten_tree_with, FlattenedTreeEntry,
-};
+use fg_algorithms::traverse::{flatten_commit_tree_with, flatten_tree_with, FlattenedTreeEntry};
 
 use super::repo_view::RepoView;
 
@@ -70,19 +67,68 @@ pub fn flatten_tree(
     )
 }
 
-/// Flattens a tree revision that is already known to be a tree into `flat`.
-pub fn flatten_tree_for_diff(
+/// Iteratively flattens a tree into `out`, skipping any directory subtree where `visit_dir`
+/// returns `false` without reading or decompressing that subtree's ODB objects.
+///
+/// # Errors
+///
+/// Propagates object reads and tree decoding errors from `RepoView`.
+pub fn flatten_tree_pruned_by<F>(
     view: &RepoView,
     tree_oid: &Oid,
     prefix: &str,
-    flat: &mut BTreeMap<String, TreeEntry>,
-) -> FractalResult<()> {
-    flatten_tree(view, tree_oid, prefix, flat)
+    visit_dir: &F,
+    out: &mut Vec<(String, TreeEntry)>,
+) -> FractalResult<()>
+where
+    F: Fn(&str) -> bool,
+{
+    let mut stack: Vec<(Oid, String)> = vec![(*tree_oid, prefix.to_string())];
+    let mut child_dirs: Vec<(Oid, String)> = Vec::new();
+    while let Some((current_oid, current_prefix)) = stack.pop() {
+        let tree_object = view.object(&current_oid)?;
+        child_dirs.clear();
+        for entry in fg_object::GitTreeRef::from_bytes(&tree_object.payload).iter() {
+            let entry = entry?;
+            let full_path = join_tree_path(&current_prefix, entry.name);
+            if entry.mode.is_tree() {
+                if visit_dir(&full_path) {
+                    child_dirs.push((entry.oid, full_path));
+                }
+            } else {
+                out.push((
+                    full_path,
+                    TreeEntry {
+                        mode: entry.mode,
+                        oid: entry.oid,
+                    },
+                ));
+            }
+        }
+        // Push in reverse order so the LIFO stack visits subtrees in canonical ascending order.
+        for child in child_dirs.drain(..).rev() {
+            stack.push(child);
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+fn join_tree_path(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        let mut joined = String::with_capacity(prefix.len() + 1 + name.len());
+        joined.push_str(prefix);
+        joined.push('/');
+        joined.push_str(name);
+        joined
+    }
 }
 
 /// Reports whether the cached size and modification time match filesystem metadata.
 pub fn stat_cache_matches(staged: &IndexEntry, metadata: &fs::Metadata) -> bool {
-    if metadata.len() != u64::from(staged.size) {
+    if metadata.len() != staged.size {
         return false;
     }
     mtime_matches(staged, metadata)
@@ -97,7 +143,7 @@ pub fn stat_cache_matches(staged: &IndexEntry, metadata: &fs::Metadata) -> bool 
 /// clean is how a same-second rewrite goes unreported.
 pub fn entry_is_racy(staged: &IndexEntry, index_timestamp: Option<u64>) -> bool {
     match index_timestamp {
-        Some(timestamp) => u64::from(staged.mtime_seconds) >= timestamp,
+        Some(timestamp) => u64::try_from(staged.mtime_seconds).is_ok_and(|sec| sec >= timestamp),
         None => false,
     }
 }
@@ -119,7 +165,11 @@ pub fn mtime_matches(staged: &IndexEntry, metadata: &fs::Metadata) -> bool {
     let mtime = metadata.modified().ok().and_then(|time| {
         time.duration_since(std::time::UNIX_EPOCH)
             .ok()
-            .map(|elapsed| (elapsed.as_secs() as u32, elapsed.subsec_nanos()))
+            .and_then(|elapsed| {
+                i64::try_from(elapsed.as_secs())
+                    .ok()
+                    .map(|secs| (secs, elapsed.subsec_nanos()))
+            })
     });
     match mtime {
         Some((seconds, nanos)) => {
@@ -175,7 +225,7 @@ mod tests {
     use fg_core::models::{FileMode, Oid};
     use fg_index::{IndexEntry, IndexStage};
 
-    fn staged_with_mtime(mtime_seconds: u32) -> IndexEntry {
+    fn staged_with_mtime(mtime_seconds: i64) -> IndexEntry {
         IndexEntry {
             path: "a.txt".to_string(),
             mode: FileMode::RegularFile,
@@ -184,6 +234,10 @@ mod tests {
             size: 4,
             mtime_seconds,
             mtime_nanos: 0,
+            ctime_seconds: 0,
+            ctime_nanos: 0,
+            dev: 0,
+            ino: 0,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,

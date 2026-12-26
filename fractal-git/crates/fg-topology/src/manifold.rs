@@ -17,7 +17,7 @@
 //! - `FGT-TOP-001`: Fractal topology reference guard
 //! - `FGT-PRF-001`: Hot-path zero transient heap allocation guard
 
-use fg_core::models::{AuditHashChain, AuditRecord, AuthoritySecret};
+use fg_core::models::{AuditRecord, AuthoritySecret, GENESIS_PREV_HASH};
 use serde::{Deserialize, Serialize};
 
 /// 5D Riemann Phase Space tensor $[D_{\text{line}}, D_{\text{col}}, D_{\text{reuse}}, D_{\text{shared}}, D_{\text{payload}}]$.
@@ -117,25 +117,28 @@ impl TrinityManifoldEvaluator {
             };
         }
 
-        // Verify cryptographic chain
-        let mut chain = AuditHashChain::new();
+        // Single-pass cryptographic chain verification and metric aggregation over borrowed slices.
+        let mut expected_prev = String::from(GENESIS_PREV_HASH);
+        let mut last_clk = 0u64;
         let mut chain_verified = true;
-        for record in records {
-            if chain.append(record.clone(), secret).is_err() {
-                chain_verified = false;
-                break;
-            }
-        }
-        if chain_verified {
-            chain_verified = chain.verify_integrity(secret).is_ok();
-        }
-
         let mut total_allocs = 0u32;
         let mut total_net_quality = 0.0f64;
 
-        for record in records {
+        for (idx, record) in records.iter().enumerate() {
             total_allocs += record.tkcv.alloc;
             total_net_quality += record.score.net as f64;
+            if !chain_verified {
+                continue;
+            }
+            if record.prev != expected_prev
+                || (idx > 0 && record.clk <= last_clk)
+                || !record.verify_signature(secret)
+            {
+                chain_verified = false;
+                continue;
+            }
+            expected_prev = record.compute_record_hash(secret);
+            last_clk = record.clk;
         }
 
         // Compact audit records contain rates without execution identities or trial
@@ -236,7 +239,7 @@ mod tests {
                 viol: 0,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: 0.95,
+                mut_kill: Some(0.95),
                 roundtrip: true,
                 taut: 0,
             },
@@ -265,7 +268,7 @@ mod tests {
                 viol: 0,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: 0.90,
+                mut_kill: Some(0.90),
                 roundtrip: true,
                 taut: 0,
             },

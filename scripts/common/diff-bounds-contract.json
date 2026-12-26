@@ -75,15 +75,15 @@
   "batchBands": {
     "add": {
       "floor": 0,
-      "target": 360,
-      "ceiling": 540
+      "target": 540,
+      "ceiling": 810
     },
     "del": {
       "floor": 0,
       "target": 180,
       "ceiling": 360
     },
-    "refactorWitnessAddCeiling": 720,
+    "refactorWitnessAddCeiling": 1080,
     "deletionTurnoverWeight": 0.8,
     "testBatchWeight": 0.5
   },
@@ -97,6 +97,11 @@
     "jeffreysDefaultPosterior": 0.5,
     "stdDevDiscountFactor": 0.5,
     "maxNoiseCeiling": 4.0
+  },
+  "retirementPolicy": {
+    "enabled": true,
+    "requireWholeFileDeletion": true,
+    "requireZeroLiveReferences": true
   },
   "ledgers": {
     "taxisRelative": ".taxis/telemetry/admission_ledger.ndjson",

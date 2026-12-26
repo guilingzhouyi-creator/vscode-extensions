@@ -21,20 +21,20 @@ import {
     ModernConstructRule,
     RuleCatalogIntegrityRule,
 } from './rules/standardization';
-import { FileNamingRule, ModuleHeaderRule, BlastRadiusGuardRule } from './rules/fileStructure';
+import { FileNamingRule, ModuleHeaderRule, BlastRadiusGuardRule } from './rules/file-structure';
 import {
     ExcessiveNestingRule,
     VacuousWrapperRule,
     LossyPrecisionRoundingRule,
     UnboundedNumericConditionRule,
-} from './rules/codeLogic';
-import { TYPE_SYSTEM_GOVERNANCE_RULES } from './rules/typeSystem';
+} from './rules/code-logic';
+import { TYPE_SYSTEM_GOVERNANCE_RULES } from './rules/type-system';
 import {
     SwallowedExceptionRule,
     NakedUnwrapRule,
     SilentPseudoCatchRule,
-} from './rules/exceptionSafety';
-import { DiagnosticLeakRule } from './rules/debugLogging';
+} from './rules/exception-safety';
+import { DiagnosticLeakRule } from './rules/debug-logging';
 import {
     LoopInvariantRule,
     InLoopLinearSearchRule,
@@ -58,7 +58,7 @@ import {
     SingleLineMultiSemanticRule,
     CallbackDepthRule,
     CognitiveDensityRule,
-} from './rules/compressionBounds';
+} from './rules/compression-bounds';
 
 /**
  * Ordered list of every built-in governance rule, grouped by the eight evaluation

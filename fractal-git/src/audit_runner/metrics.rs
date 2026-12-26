@@ -6,13 +6,12 @@
 //! Responsibilities: Compute per-file SQALE minutes and feed aggregate inputs cleanly.
 //! Exit Semantics & Design Rationale: Bundles return values in [`PerFileBatchEval`] to stay crisp.
 
-use std::collections::BTreeMap;
-
 use fg_algorithms::scoring::{
     evaluate_file_quality, evaluate_polyglot_balance, resolve_issue_remediation_minutes,
     EvaluatedQualityScore, FileMetricSummary, FindingSeverity, LanguageStackMeasurement,
     PolyglotBalanceReport, ProjectArchetype, QualityCurveConfig, ScoringFinding, StackLanguage,
 };
+use fg_core::{FastFxBuildHasher, FastFxMap};
 use fg_gate::audit_engine::{AuditFinding, AuditSeverity, SnapshotAuditBundle, SourceLanguage};
 
 pub(super) struct PerFileScoreRecord<'a> {
@@ -26,6 +25,9 @@ pub(super) struct PerFileBatchEval<'a> {
     pub(super) total_eloc: usize,
     pub(super) all_complexities: Vec<f64>,
     pub(super) min_large_entropy: Option<f64>,
+    pub(super) max_trampoline_functions_per_file: usize,
+    pub(super) total_trampoline_lines: usize,
+    pub(super) max_trampoline_chain_depth: usize,
     pub(super) records: Vec<PerFileScoreRecord<'a>>,
 }
 
@@ -34,15 +36,31 @@ pub(super) fn evaluate_per_file_scores<'a>(
     archetype: ProjectArchetype,
     curve: &QualityCurveConfig,
 ) -> PerFileBatchEval<'a> {
-    let mut all_findings =
-        Vec::with_capacity(bundle.file_outcomes.len() + bundle.cross_file_findings.len());
+    let finding_cap: usize = bundle
+        .file_outcomes
+        .iter()
+        .map(|o| o.findings.len())
+        .sum::<usize>()
+        + bundle.cross_file_findings.len();
+    let mut all_findings = Vec::with_capacity(finding_cap);
     let mut all_complexities = Vec::with_capacity(64);
     let mut total_eloc = 0usize;
     let mut min_large_entropy: Option<f64> = None;
+    let mut max_trampoline_functions_per_file = 0usize;
+    let mut total_trampoline_lines = 0usize;
+    let mut max_trampoline_chain_depth = 0usize;
     let mut records = Vec::with_capacity(bundle.file_outcomes.len());
+    let mut local_scoring = Vec::with_capacity(16);
 
     for outcome in &bundle.file_outcomes {
         total_eloc += outcome.eloc.max(1);
+        if outcome.trivial_forwarders > max_trampoline_functions_per_file {
+            max_trampoline_functions_per_file = outcome.trivial_forwarders;
+        }
+        total_trampoline_lines += outcome.trampoline_lines;
+        if outcome.max_trampoline_chain_depth > max_trampoline_chain_depth {
+            max_trampoline_chain_depth = outcome.max_trampoline_chain_depth;
+        }
         for cc in &outcome.function_complexities {
             all_complexities.push(*cc);
         }
@@ -60,8 +78,10 @@ pub(super) fn evaluate_per_file_scores<'a>(
             max_nesting_depth: outcome.max_nesting_depth,
             exported_symbols: outcome.exported_symbols,
             function_complexities: outcome.function_complexities.as_slice(),
+            trampoline_count: outcome.trivial_forwarders,
+            trampoline_lines: outcome.trampoline_lines,
         };
-        let mut local_scoring = Vec::with_capacity(outcome.findings.len());
+        local_scoring.clear();
         let mut debt_minutes = 0.0_f64;
         for finding in &outcome.findings {
             all_findings.push(finding.clone());
@@ -86,6 +106,9 @@ pub(super) fn evaluate_per_file_scores<'a>(
         total_eloc,
         all_complexities,
         min_large_entropy,
+        max_trampoline_functions_per_file,
+        total_trampoline_lines,
+        max_trampoline_chain_depth,
         records,
     }
 }
@@ -105,7 +128,8 @@ pub(super) fn to_scoring_finding<'a>(finding: &'a AuditFinding) -> ScoringFindin
 }
 
 pub(super) fn count_rule_families(findings: &[AuditFinding]) -> Vec<usize> {
-    let mut map: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut map: FastFxMap<&str, usize> =
+        FastFxMap::with_capacity_and_hasher(16, FastFxBuildHasher::default());
     for finding in findings {
         let prefix = finding
             .rule_id

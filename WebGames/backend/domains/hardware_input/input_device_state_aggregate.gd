@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/hardware_input/input_device_state_aggregate.gd
 # 架构定位: Domain Entity / Aggregate Root
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/hardware_input.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/hardware_input.json | 信号: EventBus 领域广播
 # 职责说明: 监听键盘/鼠标/手柄/触屏输入状态、死区滤波配置与动作重映射表
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
@@ -41,6 +42,7 @@ var action_mappings: Dictionary = {
 # Tab 双击组合检测器（聊天命令智能补全联动，窗口期配置驱动）
 var tab_double_tap: TabDoubleTapDetector = TabDoubleTapDetector.new()
 
+## 合并键鼠配置键与既有手柄 Joypad_* 按键绑定，防止配置覆盖丢失手柄映射
 static func _merge_joypad_keys(raw_keys: Array, existing: Array) -> Array:
 	var merged: Array = raw_keys.duplicate()
 	for binding_key in existing:

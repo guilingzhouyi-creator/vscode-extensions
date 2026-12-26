@@ -16,16 +16,14 @@ use fractal_git::{IpcCodec, IpcMessage};
 
 use super::{read_daemon_meta, DaemonRuntimeMeta};
 
-const IO_TIMEOUT_SECS: u64 = 15;
-const PROBE_TIMEOUT_MS: u64 = 250;
-
 /// Sends a single authenticated IPC request to the active daemon advertised in `.taxis/daemon.json`.
 ///
 /// # Errors
 ///
 /// Returns an error if no daemon is running, authentication fails, or transport framing fails.
 pub fn send_daemon_ipc_request(git_dir: &Path, request: &IpcMessage) -> FractalResult<IpcMessage> {
-    send_daemon_ipc_request_with_timeout(git_dir, request, Duration::from_secs(IO_TIMEOUT_SECS))
+    let timeout_ms = fg_core::constants::DaemonRuntimeLimits::from_env().ipc_timeout_ms;
+    send_daemon_ipc_request_with_timeout(git_dir, request, Duration::from_millis(timeout_ms))
 }
 
 /// Sends a single authenticated IPC request using an explicit connect and socket I/O timeout.
@@ -46,7 +44,7 @@ pub fn send_daemon_ipc_request_with_timeout(
     };
     #[cfg(unix)]
     if meta.transport == "unix" {
-        return send_unix_request(&meta.endpoint, request, timeout);
+        return send_unix_request(&meta.endpoint, &meta.token_hex, request, timeout);
     }
     send_tcp_request(&meta.endpoint, &meta.token_hex, request, timeout)
 }
@@ -55,7 +53,8 @@ pub fn send_daemon_ipc_request_with_timeout(
 #[must_use]
 pub fn probe_daemon_alive(git_dir: &Path) -> Option<DaemonRuntimeMeta> {
     let meta = read_daemon_meta(git_dir)?;
-    let probe_timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
+    let probe_timeout =
+        Duration::from_millis(fg_core::constants::DaemonRuntimeLimits::from_env().probe_timeout_ms);
     let reply =
         send_daemon_ipc_request_with_timeout(git_dir, &IpcMessage::QueryAuditStatus, probe_timeout);
     match reply {
@@ -76,23 +75,21 @@ pub fn notify_daemon_async_audit(git_dir: &Path, target_ref: Option<&str>) {
     let _ = send_daemon_ipc_request_with_timeout(
         git_dir,
         &request,
-        Duration::from_millis(PROBE_TIMEOUT_MS),
+        Duration::from_millis(fg_core::constants::DaemonRuntimeLimits::from_env().probe_timeout_ms),
     );
 }
 
 #[cfg(unix)]
 fn send_unix_request(
     sock_path: &str,
+    token_hex: &str,
     request: &IpcMessage,
     timeout: Duration,
 ) -> FractalResult<IpcMessage> {
     let mut stream = std::os::unix::net::UnixStream::connect(sock_path)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let frame = IpcCodec::encode(request)?;
-    stream.write_all(&frame)?;
-    stream.flush()?;
-    read_single_response_frame(&mut stream)
+    send_authenticated_frame(&mut stream, token_hex, request)
 }
 
 fn send_tcp_request(
@@ -108,6 +105,14 @@ fn send_tcp_request(
     };
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
+    send_authenticated_frame(&mut stream, token_hex, request)
+}
+
+fn send_authenticated_frame<S: Read + Write>(
+    stream: &mut S,
+    token_hex: &str,
+    request: &IpcMessage,
+) -> FractalResult<IpcMessage> {
     let hello_frame = IpcCodec::encode(&IpcMessage::HelloAuth {
         token: token_hex.to_owned(),
     })?;
@@ -115,21 +120,14 @@ fn send_tcp_request(
     stream.write_all(&hello_frame)?;
     stream.write_all(&req_frame)?;
     stream.flush()?;
-    read_single_response_frame(&mut stream)
+    read_single_response_frame(stream)
 }
 
 fn read_single_response_frame<S: Read>(stream: &mut S) -> FractalResult<IpcMessage> {
     let mut buffer = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 4096];
-    loop {
-        if let Ok(Some((msg, _))) = IpcCodec::decode(&buffer) {
-            return Ok(msg);
-        }
-        let read_count = stream.read(&mut chunk)?;
-        if read_count == 0 {
-            return Err(err_closed_before_response());
-        }
-        buffer.extend_from_slice(&chunk[..read_count]);
+    match IpcCodec::read_bounded_frame(stream, &mut buffer)? {
+        Some(msg) => Ok(msg),
+        None => Err(err_closed_before_response()),
     }
 }
 

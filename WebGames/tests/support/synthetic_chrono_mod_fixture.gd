@@ -2,7 +2,8 @@
 # 模块归属: 测试支撑 (Tests · Support Fixtures)
 # 文件路径: res://tests/support/synthetic_chrono_mod_fixture.gd
 # 架构定位: Test Fixture Helper / Synthetic Non-Kalar MOD Stack Generator
-# 依赖与触发: 上游: TestPluginModCompositionAndIsolation | 下游: AssetPathResolver, TestCase, TestTier3ContentOverrideHelper | 配置: 无
+# 依赖与触发: 上游: TestPluginModCompositionAndIsolation | 下游: AssetPathResolver, TestCase,
+# TestTier3ContentOverrideHelper | 配置: 无
 # 职责说明: 在临时沙盒目录构建完全脱离卡拉尔设定的合成异世界 TotalConversion + ContentAddon MOD 叠层，并提供隔离清理夹具。
 # 退出语义与设计依据: 测试夹具共享与沙盒隔离契约
 # ==============================================================================
@@ -23,8 +24,8 @@ static func cleanup_sandbox() -> void:
 
 ## 构造非卡拉尔 TotalConversion(mod_chrono_spire) + ContentAddon(mod_chrono_relics) 双层 MOD 目录树
 static func write_synthetic_chrono_stack() -> void:
-    var base_dir := SANDBOX_MODS_ROOT.path_join("mod_chrono_spire")
-    TestTier3ContentOverrideHelper.write_json_file(base_dir.path_join("pack.json"), {
+    var base_directory := SANDBOX_MODS_ROOT.path_join("mod_chrono_spire")
+    TestTier3ContentOverrideHelper.write_json_file(base_directory.path_join("pack.json"), {
         "pack_id": "mod_chrono_spire",
         "pack_name": "Chrono Spire Total Conversion",
         "version": "1.0.0",
@@ -80,7 +81,7 @@ static func write_synthetic_chrono_stack() -> void:
             "narrative.chrono.completed": "【齿轮起航】{PLAYER_NAME}带着晶体钥匙踏入星晷长廊，序章结束！"
         }
     })
-    TestTier3ContentOverrideHelper.write_json_file(base_dir.path_join("dag_graphs/DAG_CHRONO_AWAKEN.json"), {
+    TestTier3ContentOverrideHelper.write_json_file(base_directory.path_join("dag_graphs/DAG_CHRONO_AWAKEN.json"), {
         "dag_id": "DAG_CHRONO_AWAKEN",
         "entry_node_id": "NODE_CHRONO_BOOT",
         "terminal_node_id": "NODE_CHRONO_DEPART",
@@ -95,7 +96,7 @@ static func write_synthetic_chrono_stack() -> void:
         },
         "edges": [{"from_node_id": "NODE_CHRONO_BOOT", "to_node_id": "NODE_CHRONO_DEPART"}]
     })
-    TestTier3ContentOverrideHelper.write_json_file(base_dir.path_join("content/items/chrono_items.json"), {
+    TestTier3ContentOverrideHelper.write_json_file(base_directory.path_join("content/items/chrono_items.json"), {
         "override_mode": "MERGE",
         "items": [
             {
@@ -111,7 +112,7 @@ static func write_synthetic_chrono_stack() -> void:
             }
         ]
     })
-    TestTier3ContentOverrideHelper.write_json_file(base_dir.path_join("content/world/chrono_world.json"), {
+    TestTier3ContentOverrideHelper.write_json_file(base_directory.path_join("content/world/chrono_world.json"), {
         "override_mode": "MERGE",
         "worlds_catalog": {
             "WORLD_CHRONO_SP_01": {
@@ -123,8 +124,8 @@ static func write_synthetic_chrono_stack() -> void:
         }
     })
 
-    var addon_dir := SANDBOX_MODS_ROOT.path_join("mod_chrono_relics")
-    TestTier3ContentOverrideHelper.write_json_file(addon_dir.path_join("pack.json"), {
+    var addon_directory := SANDBOX_MODS_ROOT.path_join("mod_chrono_relics")
+    TestTier3ContentOverrideHelper.write_json_file(addon_directory.path_join("pack.json"), {
         "pack_id": "mod_chrono_relics",
         "pack_name": "Chrono Relics Addon",
         "version": "1.0.0",
@@ -134,7 +135,7 @@ static func write_synthetic_chrono_stack() -> void:
         "dependencies": ["mod_chrono_spire"],
         "is_active": true
     })
-    TestTier3ContentOverrideHelper.write_json_file(addon_dir.path_join("content/items/addon_items.json"), {
+    TestTier3ContentOverrideHelper.write_json_file(addon_directory.path_join("content/items/addon_items.json"), {
         "override_mode": "MERGE",
         "items": [
             {

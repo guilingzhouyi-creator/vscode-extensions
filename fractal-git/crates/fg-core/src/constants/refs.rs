@@ -12,9 +12,6 @@ pub const REF_FRACTAL_TRUNK: &str = "refs/fractal/trunk";
 /// Canonical path for the standard Git system trunk (Layer 0).
 pub const REF_SYSTEM_TRUNK: &str = "refs/heads/main";
 
-/// Historical integration trunk reference name for backward compatibility.
-pub const REF_FRACTAL_INTEGRATION: &str = "refs/fractal/integration";
-
 /// Path segment identifying cell namespace.
 pub const PATH_SEGMENT_CELL: &str = "cell";
 
@@ -68,3 +65,9 @@ pub const REF_AUDIT_PREFIX: &str = "refs/fractal/audit/";
 
 /// Canonical trunk ref for the worktree-free fractal audit tree.
 pub const REF_AUDIT_TRUNK: &str = "refs/fractal/audit/trunk";
+
+/// Path segment separating MCTS/trial-and-error ephemeral checkpoint refs.
+pub const PATH_SEGMENT_EPHEMERAL: &str = "ephemeral";
+
+/// Canonical prefix for ephemeral MCTS checkpoint refs (`refs/fractal/ephemeral/`).
+pub const REF_EPHEMERAL_PREFIX: &str = "refs/fractal/ephemeral/";

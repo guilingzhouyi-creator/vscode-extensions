@@ -61,6 +61,9 @@ const MS_PER_SECOND = 1000;
 /** Maximum worker count advertised to clients in the hello_ack capabilities. */
 const DAEMON_MAX_WORKERS = 8;
 
+/** Default maximum number of admitted scans across connections. */
+const DEFAULT_MAX_PENDING_SCANS = DAEMON_MAX_WORKERS * 4;
+
 /** Default logging verbosity level. */
 const DEFAULT_LOG_LEVEL = 'info';
 
@@ -251,13 +254,14 @@ export class DaemonServer {
     private shuttingDown = false;
     private shutdownTask?: Promise<void>;
     private idleTimer: NodeJS.Timeout | null = null;
-    private pending: Map<string, PendingScan> = new Map();
+    private readonly pending = new Set<PendingScan>();
     private readonly activeScans = new Set<Promise<void>>();
     private nextId = 0;
     private onSigTerm?: () => void;
     private onSigInt?: () => void;
     private readonly maxFrameBytes: number;
     private readonly maxBufferBytes: number;
+    private readonly maxPendingScans: number;
     private readonly observedCaches = new Set<CacheStore>();
     private readonly writers = new Set<QueuedWriter>();
 
@@ -269,6 +273,7 @@ export class DaemonServer {
             logFile?: string;
             maxFrameBytes?: number;
             maxBufferBytes?: number;
+            maxPendingScans?: number;
         } = {},
     ) {
         this.root = path.resolve(root);
@@ -279,6 +284,10 @@ export class DaemonServer {
         this.keepAlive = opts.keepAlive === true;
         this.maxFrameBytes = opts.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
         this.maxBufferBytes = opts.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
+        this.maxPendingScans = opts.maxPendingScans ?? DEFAULT_MAX_PENDING_SCANS;
+        if (!Number.isSafeInteger(this.maxPendingScans) || this.maxPendingScans < 1) {
+            throw new RangeError('maxPendingScans must be a positive safe integer');
+        }
         this.ctx = createDaemonContext();
         const origGetCache = this.ctx.getCache.bind(this.ctx);
         this.ctx.getCache = (cacheRoot: string, cacheDir?: string): CacheStore => {
@@ -316,9 +325,13 @@ export class DaemonServer {
         };
     }
 
-    /** Returns the map of currently pending scan requests. */
+    /** Returns pending scans indexed by their wire request IDs for diagnostics. */
     public getPendingScans(): ReadonlyMap<string, PendingScan> {
-        return this.pending;
+        const byRequestId = new Map<string, PendingScan>();
+        for (const scan of this.pending) {
+            byRequestId.set(scan.requestId, scan);
+        }
+        return byRequestId;
     }
 
     /** Start listening (net or stdio) + register. Resolves once bound. */
@@ -498,19 +511,31 @@ export class DaemonServer {
     }
 
     private abortSocketPending(socket: net.Socket): void {
-        for (const [requestId, scan] of this.pending.entries()) {
+        for (const scan of this.pending) {
             if (scan.socket === socket) {
                 try {
                     scan.abortController.abort();
                 } catch {
                     /* ignore */
                 }
-                this.pending.delete(requestId);
             }
         }
     }
 
     private handleHello(msg: HelloMessage, transportIo: TransportIo): void {
+        if (msg.protocol !== PROTOCOL_VERSION || msg.version !== PROTOCOL_SOFTWARE_VERSION) {
+            transportIo.write({
+                v: PROTOCOL_VERSION,
+                id: msg.id,
+                type: MESSAGE_TYPE_ERROR,
+                code: 'VERSION_DRIFT',
+                message:
+                    `Client ${msg.version}/p${msg.protocol} does not match daemon ` +
+                    `${PROTOCOL_SOFTWARE_VERSION}/p${PROTOCOL_VERSION}`,
+            });
+            return;
+        }
+
         const ack: HelloAckMessage = {
             v: 1,
             id: msg.id,
@@ -524,6 +549,7 @@ export class DaemonServer {
                 diff: true,
                 snapshot: true,
                 slice: true,
+                asymmetric: true,
             },
         };
         transportIo.write(ack);
@@ -625,59 +651,17 @@ export class DaemonServer {
     }
 
     private async runScan(task: ScanTask): Promise<void> {
-        const { id: taskId, requestId, configJson, options, socket } = task;
-        const config = configJson as unknown as ScanConfig;
-        const abortController = new AbortController();
-        this.pending.set(requestId, {
-            requestId,
-            id: taskId,
-            kind: MSG_TYPE_SCAN,
-            socket,
-            startedAt: Date.now(),
-            abortController,
-        });
-
-        try {
-            const { report, stats } = await handleScan(this.ctx, config, {
-                ...options,
-                signal: abortController.signal,
-            });
-            abortController.signal.throwIfAborted();
-            this.handleScanSuccess(task, report, stats);
-        } catch (error) {
-            this.handleScanError(task, error);
-        } finally {
-            this.pending.delete(requestId);
-            if (!this.shuttingDown) this.ctx.pools.rssGuard();
-        }
+        const config = task.configJson as unknown as ScanConfig;
+        await this.runTrackedTask({ ...task, kind: MSG_TYPE_SCAN }, (signal) =>
+            handleScan(this.ctx, config, { ...task.options, signal }),
+        );
     }
 
     private async runScanDiff(task: ScanDiffTask): Promise<void> {
-        const { id: taskId, requestId, configJson, diffs, options, socket } = task;
-        const config = configJson as unknown as ScanConfig;
-        const abortController = new AbortController();
-        this.pending.set(requestId, {
-            requestId,
-            id: taskId,
-            kind: MSG_TYPE_SCAN_DIFF,
-            socket,
-            startedAt: Date.now(),
-            abortController,
-        });
-
-        try {
-            const { report, stats } = await handleScanDiff(this.ctx, config, diffs, {
-                ...options,
-                signal: abortController.signal,
-            });
-            abortController.signal.throwIfAborted();
-            this.handleScanSuccess(task, report, stats);
-        } catch (error) {
-            this.handleScanError(task, error);
-        } finally {
-            this.pending.delete(requestId);
-            if (!this.shuttingDown) this.ctx.pools.rssGuard();
-        }
+        const config = task.configJson as unknown as ScanConfig;
+        await this.runTrackedTask({ ...task, kind: MSG_TYPE_SCAN_DIFF }, (signal) =>
+            handleScanDiff(this.ctx, config, task.diffs, { ...task.options, signal }),
+        );
     }
 
     private dispatchExtendedScan(
@@ -701,7 +685,24 @@ export class DaemonServer {
                     signal.throwIfAborted();
                     return {
                         report: {
-                            fastVerdict: result.fastVerdict,
+                            fastVerdict: {
+                                ...result.fastVerdict,
+                                sparseRouting: Object.fromEntries(
+                                    Object.entries(result.fastVerdict.sparseRouting).map(
+                                        ([file, route]) => [
+                                            file,
+                                            {
+                                                ...route,
+                                                activeAnalyzers: [...route.activeAnalyzers],
+                                                skippedAnalyzers: [...route.skippedAnalyzers],
+                                                overflowAnalyzers: [
+                                                    ...(route.overflowAnalyzers ?? []),
+                                                ],
+                                            },
+                                        ],
+                                    ),
+                                ),
+                            },
                             deepStatus: result.deepStatus,
                             deepIssuesCount: result.deepIssuesCount,
                         },
@@ -737,18 +738,32 @@ export class DaemonServer {
             io: { write: (message: DaemonMessage) => void };
             socket?: net.Socket;
             kind: PendingScan['kind'];
+            configJson?: Record<string, unknown>;
+            options?: BaseScanTaskOptions;
         },
         executor: (signal: AbortSignal) => Promise<{ report: unknown; stats: unknown }>,
     ): Promise<void> {
+        if (this.pending.size >= this.maxPendingScans) {
+            meta.io.write({
+                v: PROTOCOL_VERSION,
+                id: meta.id,
+                type: MESSAGE_TYPE_ERROR,
+                requestId: meta.requestId,
+                code: 'SERVER_BUSY',
+                message: 'Daemon scan capacity is exhausted',
+            });
+            return;
+        }
         const abortController = new AbortController();
-        this.pending.set(meta.requestId, {
+        const pendingScan: PendingScan = {
             requestId: meta.requestId,
             id: meta.id,
             kind: meta.kind,
             socket: meta.socket,
             startedAt: Date.now(),
             abortController,
-        });
+        };
+        this.pending.add(pendingScan);
         try {
             const { report, stats } = await executor(abortController.signal);
             abortController.signal.throwIfAborted();
@@ -756,7 +771,7 @@ export class DaemonServer {
         } catch (error) {
             this.handleScanError(meta, error);
         } finally {
-            this.pending.delete(meta.requestId);
+            this.pending.delete(pendingScan);
             if (!this.shuttingDown) this.ctx.pools.rssGuard();
         }
     }

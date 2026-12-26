@@ -1,17 +1,20 @@
 /**
  * Module: Core Intelligence — 3-gram Semantic Vector & SWAR SimHash Engine
  * File Path: src/core/intelligence/semantic-vector.ts
- * Architecture Role: High-performance vector feature extractor, bit-parallel SimHash calculator,
- *   and orphan inlining utility evaluator.
- * Dependencies & Triggers: Pure native algorithmic operator; zero external dependencies;
+ * Architecture Role: High-level semantic similarity facade delegating SimHash-64 and
+ *   token-array trigram cosine similarity to nativeCore while providing local Map-based
+ *   3-gram extraction and orphan inlining utility scoring.
+ * Dependencies & Triggers: Delegates to ../native/native-bridge;
  *   utilized by semantic similarity analyzers and refactoring recommendation engines.
- * Responsibilities: Extract 3-gram sparse token frequency vectors; compute trigram cosine
- *   similarity; compute 64-bit SimHash fingerprints with SWAR bitwise popcount Hamming
- *   similarity; calculate single-use orphan function inlining payoff utility.
- * Exit Semantics & Design Rationale: Constant-time bitwise operations and single-pass algorithms;
- *   never throws on empty or zero vectors; enforces zero heap allocation across hash hot paths;
- *   strictly conforms to algebraic inlining utility specification.
+ * Responsibilities: Extract 3-gram frequency vectors; delegate SimHash-64, Hamming similarity,
+ *   and token-array trigram cosine similarity to nativeCore; evaluate single-use orphan function
+ *   inlining payoff utility.
+ * Exit Semantics & Design Rationale: Zero shim dependencies while preserving BigInt SimHash
+ *   and Map-based trigram APIs; never throws on empty inputs; strictly conforms to algebraic
+ *   inlining utility specification.
  */
+
+import { nativeCore } from '../native/native-bridge';
 
 /**
  * Parameters for calculating orphan inline utility payoff.
@@ -23,74 +26,53 @@ export interface InliningUtilityParams {
     readonly childParamCount: number;
 }
 
-/** 64-bit FNV-1a offset basis constant. */
-const FNV_OFFSET_BASIS = 0xcbf29ce484222325n;
-
-/** 64-bit FNV-1a prime constant. */
-const FNV_PRIME = 0x100000001b3n;
-
 /** 64-bit bitmask. */
 const MASK_64 = 0xffffffffffffffffn;
+const HEX_WIDTH_64 = 16;
 
-/**
- * 64-bit FNV-1a hash function for strings.
- *
- * @param str The string to hash.
- * @returns 64-bit unsigned BigInt hash.
- */
-function fnv1a64(str: string): bigint {
-    let hash = FNV_OFFSET_BASIS;
-    const len = str.length;
-    for (let i = 0; i < len; i++) {
-        hash = ((hash ^ BigInt(str.charCodeAt(i))) * FNV_PRIME) & MASK_64;
-    }
-    return hash;
+function formatSimHash64Hex(hash: bigint): string {
+    return `0x${(hash & MASK_64).toString(16).padStart(HEX_WIDTH_64, '0')}`;
 }
 
 /**
- * Branch-free SWAR (SIMD Within A Register) popcount for 32-bit unsigned integers.
+ * Populate an existing 3-gram frequency map from a token array after clearing it.
  *
- * @param value32 - 32-bit unsigned integer.
- * @returns Number of set bits.
- */
-function popcount32(value32: number): number {
-    let accumulatedBits = value32 - ((value32 >>> 1) & 0x55555555);
-    accumulatedBits = (accumulatedBits & 0x33333333) + ((accumulatedBits >>> 2) & 0x33333333);
-    return (((accumulatedBits + (accumulatedBits >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
-
-/**
- * Extract 3-gram sparse token frequency feature vector.
+ * Emits the exact same `"t0 t1 t2"` string keys and insertion order as `extractTokenTrigrams`.
  *
- * @param tokens Ordered array of token strings.
- * @returns Map of trigram string keys to occurrences count.
+ * @param tokens - Ordered array of token strings.
+ * @param targetMap - Destination map to clear and populate.
+ * @returns The populated `targetMap`.
  */
-export function extractTokenTrigrams(tokens: readonly string[]): Map<string, number> {
-    const trigramMap = new Map<string, number>();
+export function extractTokenTrigramsInto(
+    tokens: readonly string[],
+    targetMap: Map<string, number>,
+): Map<string, number> {
+    targetMap.clear();
     const len = tokens.length;
     if (len < 3) {
-        return trigramMap;
+        return targetMap;
     }
 
     const bound = len - 2;
     for (let i = 0; i < bound; i++) {
         const key = `${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`;
-        trigramMap.set(key, (trigramMap.get(key) ?? 0) + 1);
+        targetMap.set(key, (targetMap.get(key) ?? 0) + 1);
     }
 
-    return trigramMap;
+    return targetMap;
 }
 
 /**
- * Calculate cosine similarity between two 3-gram frequency vectors.
+ * Extract 3-gram sparse token frequency feature vector.
  *
- * CosSim(A, B) = (A \cdot B) / (||A|| * ||B||)
- *
- * @param vecA First frequency vector.
- * @param vecB Second frequency vector.
- * @returns Cosine similarity in [0.0, 1.0].
+ * @param tokens - Ordered array of token strings.
+ * @returns Map of trigram string keys to occurrences count.
  */
-export function calculateTrigramCosineSimilarity(
+export function extractTokenTrigrams(tokens: readonly string[]): Map<string, number> {
+    return extractTokenTrigramsInto(tokens, new Map<string, number>());
+}
+
+function calculateTrigramMapCosineSimilarity(
     vecA: ReadonlyMap<string, number>,
     vecB: ReadonlyMap<string, number>,
 ): number {
@@ -98,7 +80,8 @@ export function calculateTrigramCosineSimilarity(
         return 0;
     }
 
-    const [smaller, larger] = vecA.size <= vecB.size ? [vecA, vecB] : [vecB, vecA];
+    const smaller = vecA.size <= vecB.size ? vecA : vecB;
+    const larger = smaller === vecA ? vecB : vecA;
 
     let dotProduct = 0;
     for (const [key, countA] of smaller.entries()) {
@@ -132,39 +115,64 @@ export function calculateTrigramCosineSimilarity(
 }
 
 /**
- * Compute 64-bit branch-free bit-parallel SimHash fingerprint from tokens.
+ * Calculate cosine similarity between two 3-gram frequency vectors or token sequences.
+ *
+ * CosSim(A, B) = (A \cdot B) / (||A|| * ||B||)
+ *
+ * @param vecA First frequency vector or token sequence.
+ * @param vecB Second frequency vector or token sequence.
+ * @returns Cosine similarity in [0.0, 1.0].
+ */
+export function calculateTrigramCosineSimilarity(
+    vecA: ReadonlyMap<string, number>,
+    vecB: ReadonlyMap<string, number>,
+): number;
+/**
+ * Calculate cosine similarity between two 3-gram token sequences.
+ *
+ * @param tokensA First token sequence.
+ * @param tokensB Second token sequence.
+ * @returns Cosine similarity in [0.0, 1.0].
+ */
+export function calculateTrigramCosineSimilarity(
+    tokensA: readonly string[],
+    tokensB: readonly string[],
+): number;
+/**
+ * Calculate cosine similarity between two 3-gram frequency vectors or token sequences.
+ *
+ * @param inputA First frequency vector or token sequence.
+ * @param inputB Second frequency vector or token sequence.
+ * @returns Cosine similarity in [0.0, 1.0].
+ */
+export function calculateTrigramCosineSimilarity(
+    inputA: ReadonlyMap<string, number> | readonly string[],
+    inputB: ReadonlyMap<string, number> | readonly string[],
+): number {
+    if (Array.isArray(inputA) && Array.isArray(inputB)) {
+        return nativeCore.calculateTrigramCosineSimilarity(inputA, inputB);
+    }
+    return calculateTrigramMapCosineSimilarity(
+        inputA as ReadonlyMap<string, number>,
+        inputB as ReadonlyMap<string, number>,
+    );
+}
+
+/**
+ * Compute 64-bit SimHash fingerprint from tokens via nativeCore.
  *
  * @param tokens Array of token strings.
  * @returns 64-bit BigInt SimHash fingerprint.
  */
 export function computeSimHash64(tokens: readonly string[]): bigint {
-    const len = tokens.length;
-    if (len === 0) {
+    if (tokens.length === 0) {
         return 0n;
     }
-
-    const weights = new Int32Array(64);
-
-    for (let i = 0; i < len; i++) {
-        const tokenHash = fnv1a64(tokens[i]);
-        for (let bitIdx = 0; bitIdx < 64; bitIdx++) {
-            const bit = (tokenHash >> BigInt(bitIdx)) & 1n;
-            weights[bitIdx] += bit === 1n ? 1 : -1;
-        }
-    }
-
-    let fingerprint = 0n;
-    for (let bitIdx = 0; bitIdx < 64; bitIdx++) {
-        if (weights[bitIdx] > 0) {
-            fingerprint |= 1n << BigInt(bitIdx);
-        }
-    }
-
-    return fingerprint;
+    return BigInt(`0x${nativeCore.computeSimHash64(tokens)}`);
 }
 
 /**
- * Calculate SimHash Hamming similarity via 64-bit SWAR popcount.
+ * Calculate SimHash Hamming similarity via nativeCore.
  *
  * Similarity = 1.0 - popcount(hashA ^ hashB) / 64.0
  *
@@ -173,17 +181,13 @@ export function computeSimHash64(tokens: readonly string[]): bigint {
  * @returns Hamming similarity score in [0.0, 1.0].
  */
 export function calculateSimHashHammingSimilarity(hashA: bigint, hashB: bigint): number {
-    const diff = (hashA ^ hashB) & MASK_64;
-    if (diff === 0n) {
+    if (((hashA ^ hashB) & MASK_64) === 0n) {
         return 1.0;
     }
-
-    const low32 = Number(diff & 0xffffffffn) >>> 0;
-    const high32 = Number((diff >> 32n) & 0xffffffffn) >>> 0;
-    const distance = popcount32(low32) + popcount32(high32);
-
-    const sim = 1.0 - distance / 64.0;
-    return Math.round(Math.min(1.0, Math.max(0.0, sim)) * 1e6) / 1e6;
+    return nativeCore.calculateSimHashHammingSimilarity(
+        formatSimHash64Hex(hashA),
+        formatSimHash64Hex(hashB),
+    );
 }
 
 /**

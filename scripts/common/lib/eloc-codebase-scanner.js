@@ -10,13 +10,14 @@
  *   2. Classify source paths into canonical project buckets;
  *   3. Aggregate per-project and repository-wide live ELOC and weighted TSPR.
  * Exit Semantics & Design Rationale: Read-only filesystem scanner with shallow nesting and
- *   symbolic-link exclusion (`GUARD-SYMLINK-001`).
+ *   symbolic-link exclusion.
  */
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const { createIgnoredDirSet } = require('../workspace-walker');
+const { readJsonSafe: safeReadJson } = require('./fs-json-utils');
 const { evaluateCodeMetrics, isAuditableCodeFile } = require('../evaluate-eloc-budget');
 
 const RUST_EXT = '.rs';
@@ -35,15 +36,6 @@ function roundTwo(val) {
   return Math.round(Number(val || 0) * 100) / 100;
 }
 
-function safeReadJson(filePath) {
-  try {
-    if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
 function readNdjsonRecords(filePath) {
   try {
     if (!fs.existsSync(filePath)) return [];
@@ -55,8 +47,12 @@ function readNdjsonRecords(filePath) {
     for (const line of lines) {
       try {
         parsed.push(JSON.parse(line));
-      } catch {
-        // Skip corrupt lines without discarding intact ledger records.
+      } catch (err) {
+        if (err && !(err instanceof SyntaxError)) {
+          process.stderr.write(`[eloc-scanner] ledger parse error: ${err.message}\n`);
+        } else {
+          continue;
+        }
       }
     }
     return parsed;

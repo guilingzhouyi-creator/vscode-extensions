@@ -22,19 +22,28 @@
 //! - FGT-STO-001: Storage layer crash safety guard
 
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use fg_core::models::{GitSignature, Oid, RebaseItem, RebasePlan};
+use fg_core::models::{GitSignature, Oid, RebaseItem};
+use fg_index::IndexEntry;
+use fg_native::sections::refs::RefRecord;
+use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use serde::{Deserialize, Serialize};
 
+use super::checkout_refs::build_checkout_patch;
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext, EXIT_REJECTED};
-use super::rebase::{project_worktree, record_rebase_op, ReplaySession};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+};
+use super::rebase::{
+    materialize_rebase_worktree, project_worktree, record_rebase_lineage, ReplaySession,
+};
 use super::repo_view::RepoView;
-
-/// Directory under the git directory that carries an in-progress rebase.
-const REBASE_STATE_DIR: &str = "rebase-merge";
+use super::repo_view_locate::is_linked_worktree;
+use super::workflow_state::{
+    assert_native_container_or_reject, load_wkfl_section, mutate_wkfl_section,
+};
 
 /// Committer display name used when the environment supplies none.
 const DEFAULT_COMMITTER_NAME: &str = "Taxis Operator";
@@ -89,83 +98,69 @@ pub(crate) struct RebaseOutcomeContext {
     pub(crate) branch: Option<String>,
 }
 
-/// Path of the rebase state directory.
-pub(crate) fn rebase_state_dir(git_dir: &Path) -> PathBuf {
-    git_dir.join(REBASE_STATE_DIR)
-}
-
-/// Writes the Git-shaped state files and the authoritative resume record.
-pub(crate) fn persist_state(git_dir: &Path, state: &RebaseState) {
-    let dir = rebase_state_dir(git_dir);
-    if let Err(err) = fs::create_dir_all(&dir) {
-        fail_io("create rebase state directory", err);
-    }
-
-    let head_name = match &state.head_name {
-        Some(branch) => format!("refs/heads/{branch}"),
-        None => "detached HEAD".to_string(),
-    };
-    write_state_file(&dir.join("head-name"), &format!("{head_name}\n"));
-    write_state_file(
-        &dir.join("orig-head"),
-        &format!("{}\n", state.orig_head.to_hex()),
-    );
-    write_state_file(&dir.join("onto"), &format!("{}\n", state.upstream.to_hex()));
-    let todo = RebasePlan::new(state.upstream, state.remaining.clone()).format_todo_text();
-    write_state_file(&dir.join("git-rebase-todo"), &todo);
-    let done = RebasePlan::new(state.upstream, state.done.clone()).format_instruction_lines();
-    write_state_file(&dir.join("done"), &done);
-    if let Some(stopped_sha) = state.stopped_sha {
-        write_state_file(
-            &dir.join("stopped-sha"),
-            &format!("{}\n", stopped_sha.to_hex()),
-        );
-    }
-    if let Some(message) = &state.stopped_message {
-        write_state_file(&dir.join("message"), message);
-    }
-    match serde_json::to_string_pretty(state) {
-        Ok(json) => write_state_file(&dir.join("taxi-state.json"), &json),
+/// Persists initial `ORIG_HEAD` and rebase state atomically into native `REFS` + `WKFL` before replay begins.
+pub(crate) fn persist_initial_rebase_state(git_dir: &Path, orig_head: Oid, state: &RebaseState) {
+    assert_native_container_or_reject(git_dir, "rebase");
+    let is_linked = is_linked_worktree(git_dir);
+    let state_bytes = match serde_json::to_vec(state) {
+        Ok(bytes) => bytes,
         Err(err) => fail_io("encode rebase state", err),
-    }
-}
-
-/// Writes one state file, failing fatally on an I/O error.
-fn write_state_file(path: &Path, content: &str) {
-    if let Err(err) = fs::write(path, content) {
-        fail_io(format!("write '{}'", path.display()), err);
-    }
-}
-
-/// Reads the authoritative resume record, distinguishing absence from corruption.
-fn load_rebase_state(git_dir: &Path) -> Result<Option<RebaseState>, String> {
-    let dir = rebase_state_dir(git_dir);
-    if !dir.is_dir() {
-        return Ok(None);
-    }
-    let path = dir.join("taxi-state.json");
-    let content =
-        fs::read_to_string(&path).map_err(|err| format!("read '{}': {err}", path.display()))?;
-    serde_json::from_str(&content)
-        .map(Some)
-        .map_err(|err| format!("parse '{}': {err}", path.display()))
-}
-
-/// Removes the rebase state directory after a completion or abort.
-fn clear_state(git_dir: &Path) {
-    let dir = rebase_state_dir(git_dir);
-    if let Err(err) = fs::remove_dir_all(&dir) {
-        if dir.exists() {
-            fail_io("remove rebase state directory", err);
+    };
+    if let Err(err) = run_container_txn(git_dir, |txn| {
+        txn.refs_mut()?.upsert(RefRecord {
+            name: "ORIG_HEAD".to_owned(),
+            oid: orig_head,
+            peeled: None,
+        })?;
+        if !is_linked {
+            txn.wkfl_mut()?.rebase_state = Some(state_bytes);
         }
+        Ok(MutationOutcome::Commit(Ok(())))
+    }) {
+        fail_io("persist initial rebase state", err);
+    }
+    if is_linked {
+        persist_state(git_dir, state);
     }
 }
 
-/// Records the original tip so an abort can restore it and tools can diff against it.
-pub(crate) fn write_orig_head(git_dir: &Path, oid: Oid) {
-    if let Err(err) = fs::write(git_dir.join("ORIG_HEAD"), format!("{}\n", oid.to_hex())) {
-        fail_io("write ORIG_HEAD", err);
+/// Writes the authoritative resume record into native `WKFL` (`workflow.txw` or `repo.txc`).
+pub(crate) fn persist_state(git_dir: &Path, state: &RebaseState) {
+    assert_native_container_or_reject(git_dir, "rebase");
+    let state_bytes = match serde_json::to_vec(state) {
+        Ok(bytes) => bytes,
+        Err(err) => fail_io("encode rebase state", err),
+    };
+    if let Err(err) = mutate_wkfl_section(git_dir, |wkfl| {
+        wkfl.rebase_state = Some(state_bytes);
+        true
+    }) {
+        fail_io("persist rebase state in WKFL", err);
     }
+}
+
+/// Reads the authoritative resume record from native `WKFL`, distinguishing absence from corruption.
+fn load_rebase_state(git_dir: &Path) -> Result<Option<RebaseState>, String> {
+    let Some(wkfl) = load_wkfl_section(git_dir)? else {
+        return Ok(None);
+    };
+    match wkfl.rebase_state {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|err| format!("parse WKFL rebase state: {err}")),
+        None => Ok(None),
+    }
+}
+
+/// Removes persisted rebase state after completion or abort.
+fn clear_state(git_dir: &Path) {
+    let _ = mutate_wkfl_section(git_dir, |wkfl| {
+        let has_rebase = wkfl.rebase_state.is_some() || wkfl.rebase_head.is_some();
+        if has_rebase {
+            wkfl.clear_rebase();
+        }
+        has_rebase
+    });
 }
 
 /// Builds the committer signature from GIT_COMMITTER_NAME/EMAIL/DATE, falling back to the internal
@@ -238,6 +233,8 @@ pub(crate) fn handle_rebase_continue(ctx: &CliContext) {
         Err(detail) => fail_io("read rebase state", detail),
     };
 
+    super::blackboard::assert_blackboard_full_permitted(view.git_dir());
+
     // HEAD carries an amended stop commit when the operator rewrote it; the recorded tip only covers
     // the case where the reference was not advanced.
     let tip = match view.effective_head_commit() {
@@ -299,15 +296,39 @@ pub(crate) fn handle_rebase_abort(ctx: &CliContext) {
         Ok(Some((_, oid))) => oid,
         _ => state.current_tip,
     };
-    project_worktree(
-        &view,
-        from_commit,
+    let index_entries: Vec<IndexEntry> =
+        materialize_rebase_worktree(&view, from_commit, state.orig_head);
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        view.git_dir(),
         state.orig_head,
         state.head_name.as_deref(),
+        Some(&index_entries),
+        &mut compat_cell,
     );
-    write_orig_head(view.git_dir(), state.orig_head);
-    let _ = fs::remove_file(view.git_dir().join("REBASE_HEAD"));
-    clear_state(view.git_dir());
+    let is_linked = checkout_patch.linked_worktree;
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        if let Err(detail) = apply_checkout_in_txn(txn, &checkout_patch) {
+            return Ok(MutationOutcome::Unchanged(Err(detail)));
+        }
+        txn.refs_mut()?.upsert(RefRecord {
+            name: "ORIG_HEAD".to_owned(),
+            oid: state.orig_head,
+            peeled: None,
+        })?;
+        if !is_linked {
+            txn.wkfl_mut()?.clear_rebase();
+        }
+        Ok(MutationOutcome::Commit(Ok(())))
+    }) {
+        fail_io("abort rebase container transaction", err);
+    }
+    if is_linked {
+        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+            fail_io("sync linked rebase abort state", err);
+        }
+        clear_state(view.git_dir());
+    }
     println!("Rebase aborted.");
 }
 
@@ -321,21 +342,46 @@ pub(crate) fn conclude_rebase(
 ) -> bool {
     match outcome {
         ReplayOutcome::Completed => {
-            project_worktree(
-                view,
-                context.from_commit,
-                state.current_tip,
+            let _ = rewritten_pairs;
+            let index_entries =
+                materialize_rebase_worktree(view, context.from_commit, state.current_tip);
+            let desc = format!("rebase onto {}", context.upstream_label);
+            let new_tip = state.current_tip;
+            let mut compat_cell = None;
+            let checkout_patch = build_checkout_patch(
+                view.git_dir(),
+                new_tip,
                 context.branch.as_deref(),
+                Some(&index_entries),
+                &mut compat_cell,
             );
-            let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-            super::git_hooks::run_post_rewrite(&hook_runner, "rebase", rewritten_pairs);
-            record_rebase_op(
+            let is_linked = checkout_patch.linked_worktree;
+            if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+                let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
+                    record_op_in_txn(txn, new_tip, "operator", "rebase", desc).map(|_| ())
+                });
+                if let Err(detail) = outcome {
+                    return Ok(MutationOutcome::Unchanged(Err(detail)));
+                }
+                if !is_linked {
+                    txn.wkfl_mut()?.clear_rebase();
+                }
+                Ok(MutationOutcome::Commit(Ok(())))
+            }) {
+                fail_io("conclude rebase container transaction", err);
+            }
+            if is_linked {
+                if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+                    fail_io("sync linked rebase conclude state", err);
+                }
+                clear_state(view.git_dir());
+            }
+            record_rebase_lineage(
                 view,
                 state.current_tip,
                 &context.upstream_label,
                 context.branch.as_deref(),
             );
-            clear_state(view.git_dir());
             true
         }
         ReplayOutcome::Stopped {

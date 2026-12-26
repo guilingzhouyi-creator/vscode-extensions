@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/dto/narrative_pack_manifest_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: ModPackageDiscoverySolver, WorldModAffinityManager | 下游: GameConfig | 配置: config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: ModPackageDiscoverySolver, WorldModAffinityManager | 下游: GameConfig | 配置:
+# config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
 # 职责说明: 封装剧情 MOD 扩展包清单元数据契约（标识、版本、依赖拓扑、优先级与语义标签）
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -56,6 +57,7 @@ func reset_state() -> void:
 
 ## 序列化为传输字典
 func to_dto() -> Dictionary:
+    # 复制数组字段以避免外部修改内部状态
     var dependencies_copy: Array[String] = []
     dependencies_copy.assign(dependencies.duplicate())
 
@@ -68,6 +70,7 @@ func to_dto() -> Dictionary:
     var domains_copy: Array[String] = []
     domains_copy.assign(provided_domains.duplicate())
 
+    # 组装传输字典快照
     return {
         "pack_id": pack_id,
         "pack_name": pack_name,
@@ -96,6 +99,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativePackManifestDTO
     if serialized_payload == null or serialized_payload.is_empty():
         return manifest
 
+    # 提取基础标量属性并归一化 profile 与信任层级
     manifest.pack_id = String(serialized_payload.get("pack_id", ""))
     manifest.pack_name = String(serialized_payload.get("pack_name", ""))
     manifest.version = String(serialized_payload.get("version", ""))
@@ -113,6 +117,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativePackManifestDTO
     manifest.root_path = String(serialized_payload.get("root_path", ""))
     manifest.is_active = bool(serialized_payload.get("is_active", true))
 
+    # 逐项解析字符串数组字段
     var raw_domains: Variant = serialized_payload.get("provided_domains", [])
     if raw_domains is Array:
         for domain_id in raw_domains:

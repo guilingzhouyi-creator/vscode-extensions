@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a reproducible defect in auto-refactor, workspace-timing, WebGames, fractal-git, or gates.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Subproject
+      options:
+        - auto-refactor
+        - workspace-timing
+        - WebGames
+        - fractal-git
+        - governance / CI
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary & Expected Behavior
+      description: State what happened vs what should happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps & Command
+      description: Paste minimal sanitized command/output (no secrets, emails, or personal paths).
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "Windows 11 / Ubuntu 24.04, Node v22, Rust stable"
+    validations:
+      required: true

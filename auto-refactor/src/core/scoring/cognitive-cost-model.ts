@@ -13,7 +13,7 @@
 
 import type { Issue } from '../types';
 import { SEVERITY_WARNING } from '../types';
-import { ANALYZER_COMPLEXITY, RULE_CPX_HOP_001 } from './dimensionLiterals';
+import { ANALYZER_COMPLEXITY, RULE_CPX_HOP_001 } from './dimension-literals';
 
 /** Context role for business workflow orchestration, which tolerates shallow nesting widest. */
 export const ROLE_BUSINESS = 'business' as const;

@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/chat_command/gm_command_index_solver.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/chat_command.json | 信号: EventBus 领域广播
-# 职责说明: 维护 GM 命令最近使用索引（MRU 窗口，默认仅最近 20 条）、分页滚动 （页缓冲池回收复用，内存有界）与「最近适配补全」解析 参数由 config/domains/chat_command.json 的 gm_index 段驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/chat_command.json | 信号: EventBus 领域广播
+# 职责说明: 维护 GM 命令最近使用索引（MRU 窗口，默认仅最近 20 条）、分页滚动 （页缓冲池回收复用，内存有界）与「最近适配补全」解析 参数由
+# config/domains/chat_command.json 的 gm_index 段驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -12,7 +14,7 @@ class_name GmCommandIndexSolver
 extends RefCounted
 
 # ==============================================================================
-# 配置读取（零硬编码：数值一律经 GameConfig，代码值仅作防御回退）
+# 配置读取（全配置驱动：数值一律经 GameConfig，代码值仅作防御回退）
 # ==============================================================================
 
 ## MRU 窗口大小（gm_index/window_size 配置，默认 20）
@@ -111,6 +113,7 @@ func apply_recent_completion(prefix: String) -> Dictionary:
 # 内部实现
 # ==============================================================================
 
+## 规范化命令名：去除空白、统一小写并剥离可选 "/" 前缀
 static func _normalize(raw_command: String) -> String:
 	var name := raw_command.strip_edges().to_lower()
 	if name.begins_with("/"):

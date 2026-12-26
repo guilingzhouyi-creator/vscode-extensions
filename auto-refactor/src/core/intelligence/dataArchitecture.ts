@@ -45,7 +45,7 @@ export function isOfflineOrMigrationContext(filePath: string, symbol: string): b
 }
 
 import type { Issue, SemanticEvidenceStep, SemanticReviewDetail } from '../types';
-import { isToolOrTestScript } from '../governance/pathScope';
+import { isToolOrTestScript } from '../governance/path-scope';
 import type { SemanticGraph } from '../semantic/semanticGraph';
 import type { SemanticNode } from '../semantic/types';
 import {

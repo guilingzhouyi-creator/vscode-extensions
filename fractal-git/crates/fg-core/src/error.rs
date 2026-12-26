@@ -203,7 +203,7 @@ impl FractalError {
                             .map(|v| format!("  - {v}"))
                             .collect::<Vec<_>>()
                             .join("\n");
-                        format!("commit message does not meet repository conventions:\n{items}")
+                        format!("operation rejected by governance policy:\n{items}")
                     }
                 }
             }

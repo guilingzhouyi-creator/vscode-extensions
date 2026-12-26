@@ -25,46 +25,47 @@ use fg_algorithms::merge::{ConflictEntry, TextThreeWayMerge};
 use fg_core::constants::git::OBJ_BLOB;
 use fg_core::models::{ConflictPresentationMode, FileMode, IndexStage, Oid};
 use fg_core::traits::OdbStore;
-use fg_index::{GitIndex, IndexEntry};
+use fg_index::IndexEntry;
+use fg_native::sections::refs::RefRecord;
+use fg_native::MutationOutcome;
 use fg_storage::LooseOdb;
 use fg_topology::conflict_tree::ConflictTreeManager;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskRefStore;
 
-use super::checkout::{
-    materialize_files, preflight_worktree_paths, remove_stale_files, update_dirc_index,
-};
+use super::checkout::{materialize_files, preflight_worktree_paths, remove_stale_files};
 use super::cherry_pick::{DeltaTransplantSpec, TransplantTrees};
 use super::commit_walk::CommitRecord;
 use super::common::{fail_io, print_json, reject, CliContext};
-use super::config::RepoConfig;
+use super::container_transaction::run_container_txn;
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
+use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
+use super::workflow_state::{
+    assert_native_container_or_reject, clear_transplant_wkfl, persist_index_and_wkfl,
+    read_transplant_head, set_transplant_wkfl,
+};
 
 /// Aborts an in-progress cherry-pick or revert, restoring worktree and index to `ORIG_HEAD`.
 pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSpec) {
     let view = RepoView::open_or_exit(ctx);
-    let head_marker_name = if spec.invert_delta {
-        "REVERT_HEAD"
-    } else {
-        "CHERRY_PICK_HEAD"
+    assert_native_container_or_reject(view.git_dir(), spec.operation);
+    let pending_oid = match read_transplant_head(view.git_dir(), spec.invert_delta) {
+        Ok(Some(oid)) => oid,
+        Ok(None) => {
+            eprintln!("{} fatal: no {} in progress", CliTag::ERROR, spec.operation);
+            std::process::exit(1);
+        }
+        Err(detail) => reject(CliTag::ERROR, detail),
     };
-    let head_marker_path = view.git_dir().join(head_marker_name);
-    if !head_marker_path.is_file() {
-        eprintln!("{} fatal: no {} in progress", CliTag::ERROR, spec.operation);
-        std::process::exit(1);
-    }
-
-    let pending_oid = fs::read_to_string(&head_marker_path)
-        .ok()
-        .and_then(|text| Oid::from_hex(text.trim()).ok());
     let orig_oid = read_abort_restore_oid(&view);
     let orig_files = orig_oid
         .and_then(|oid| flatten_commit_tree(&view, &oid).ok())
         .unwrap_or_default();
 
     let mut stale_candidates = BTreeMap::new();
-    if let Ok(current_index) = GitIndex::load(view.git_dir().join("index")) {
+    if let Ok(Some(current_index)) = view.index() {
         for entry in current_index.entries() {
             stale_candidates
                 .entry(entry.path.clone())
@@ -74,11 +75,9 @@ pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSp
                 });
         }
     }
-    if let Some(p_oid) = pending_oid {
-        if let Ok(pending_files) = flatten_commit_tree(&view, &p_oid) {
-            for (path, te) in pending_files {
-                stale_candidates.entry(path).or_insert(te);
-            }
+    if let Ok(pending_files) = flatten_commit_tree(&view, &pending_oid) {
+        for (path, te) in pending_files {
+            stale_candidates.entry(path).or_insert(te);
         }
     }
 
@@ -87,12 +86,20 @@ pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSp
     {
         reject(CliTag::ERROR, detail);
     }
+    let abort_paths: Vec<&str> = stale_candidates
+        .keys()
+        .chain(orig_files.keys())
+        .map(String::as_str)
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &abort_paths);
     remove_stale_files(view.work_root(), &stale_candidates, &orig_files);
     let restored_entries = materialize_files(&view, &orig_files);
-    update_dirc_index(view.git_dir(), &restored_entries);
-
-    let _ = fs::remove_file(&head_marker_path);
-    let _ = fs::remove_file(view.git_dir().join("MERGE_MSG"));
+    if let Err(err) = persist_index_and_wkfl(view.git_dir(), Some(&restored_entries), |wkfl| {
+        clear_transplant_wkfl(wkfl, spec.invert_delta);
+        true
+    }) {
+        fail_io("abort transplant container transaction", err);
+    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -106,10 +113,11 @@ pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSp
 
 /// Reads `ORIG_HEAD` (falling back to effective `HEAD`) as the commit state to restore on `--abort`.
 fn read_abort_restore_oid(view: &RepoView) -> Option<Oid> {
-    if let Ok(raw) = fs::read_to_string(view.git_dir().join("ORIG_HEAD")) {
-        if let Ok(oid) = Oid::from_hex(raw.trim()) {
-            return Some(oid);
-        }
+    if let Ok(Some(oid)) = <DiskRefStore as fractal_git::RefStore>::get_ref(
+        &DiskRefStore::new(view.git_dir()),
+        "ORIG_HEAD",
+    ) {
+        return Some(oid);
     }
     view.effective_head_commit()
         .ok()
@@ -157,7 +165,7 @@ pub(crate) fn try_text_auto_merge_conflict(
     odb.write_object(OBJ_BLOB, &text_res.content).ok()
 }
 
-/// Materializes clean merged files, writes conflict markers, populates multi-stage DIRC index, and exits 1.
+/// Materializes clean merged files, writes conflict markers, populates multi-stage staging index, and exits 1.
 pub(crate) fn persist_conflicted_transplant_state(
     view: &RepoView,
     trees: &TransplantTrees,
@@ -168,28 +176,13 @@ pub(crate) fn persist_conflicted_transplant_state(
     ctx: &CliContext,
 ) -> ! {
     let (merged_tree, conflicts, target_label) = conflict_bundle;
-    if let Err(err) = DiskRefStore::new(view.git_dir()).write_orig_head(&ours_commit) {
-        fail_io("write ORIG_HEAD", err);
-    }
-    let head_marker = if spec.invert_delta {
-        "REVERT_HEAD"
-    } else {
-        "CHERRY_PICK_HEAD"
-    };
-    if let Err(err) = fs::write(
-        view.git_dir().join(head_marker),
-        format!("{}\n", target_record.oid.to_hex()),
-    ) {
-        fail_io(format!("write {head_marker}"), err);
-    }
-
     let conflict_paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
     let merge_msg = format!(
         "{}\n\n# Conflicts:\n#\t{}\n",
         target_record.message.trim_end(),
         conflict_paths.join("\n#\t")
     );
-    let _ = fs::write(view.git_dir().join("MERGE_MSG"), merge_msg);
+    assert_native_container_or_reject(view.git_dir(), spec.operation);
 
     let mut clean_files = BTreeMap::new();
     for (path, oid) in merged_tree {
@@ -217,7 +210,7 @@ pub(crate) fn persist_conflicted_transplant_state(
     remove_stale_files(view.work_root(), &trees.ours_files, &keep_on_disk);
     let mut index_entries = materialize_files(view, &clean_files);
 
-    let mode = RepoConfig::load(view.git_dir()).conflict_mode();
+    let mode = super::config::load_repo_config(view.git_dir()).conflict_mode();
     for conflict in conflicts {
         write_conflicted_transplant_entry(
             view,
@@ -227,7 +220,38 @@ pub(crate) fn persist_conflicted_transplant_state(
             &mut index_entries,
         );
     }
-    update_dirc_index(view.git_dir(), &index_entries);
+    let is_linked = is_linked_worktree(view.git_dir());
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        txn.refs_mut()?.upsert(RefRecord {
+            name: "ORIG_HEAD".to_owned(),
+            oid: ours_commit,
+            peeled: None,
+        })?;
+        if !is_linked {
+            let section = match StagingIndex::to_native_section(&index_entries) {
+                Ok(s) => s,
+                Err(detail) => return Ok(MutationOutcome::Unchanged(Err(detail.to_string()))),
+            };
+            *txn.indx_mut()? = section;
+            set_transplant_wkfl(
+                txn.wkfl_mut()?,
+                spec.invert_delta,
+                target_record.oid,
+                &merge_msg,
+            );
+        }
+        Ok(MutationOutcome::Commit(Ok(())))
+    }) {
+        fail_io("persist conflicted transplant state", err);
+    }
+    if is_linked {
+        if let Err(err) = persist_index_and_wkfl(view.git_dir(), Some(&index_entries), |wkfl| {
+            set_transplant_wkfl(wkfl, spec.invert_delta, target_record.oid, &merge_msg);
+            true
+        }) {
+            fail_io("persist linked conflicted transplant state", err);
+        }
+    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -281,6 +305,10 @@ fn write_conflicted_transplant_entry(
                 size: 0,
                 mtime_seconds: 0,
                 mtime_nanos: 0,
+                ctime_seconds: 0,
+                ctime_nanos: 0,
+                dev: 0,
+                ino: 0,
                 assume_valid: false,
                 skip_worktree: false,
                 intent_to_add: false,

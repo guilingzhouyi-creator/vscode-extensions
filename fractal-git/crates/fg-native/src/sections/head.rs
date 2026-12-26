@@ -78,7 +78,7 @@ impl HeadState {
             }
             Self::Detached { oid } => {
                 writer.write_u8(KIND_DETACHED);
-                writer.write_oid(oid);
+                writer.write_oid(oid)?;
             }
         }
         Ok(writer.finish())

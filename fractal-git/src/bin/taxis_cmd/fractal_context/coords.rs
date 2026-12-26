@@ -58,7 +58,7 @@ impl ActiveFractalCoordinates {
         let head_ref = head_short_branch.as_deref().and_then(FractalRef::parse);
         let (head_cell, head_card, head_agent) = extract_ref_coordinates(head_ref.as_ref());
 
-        let explicit_cell = read_flag_or_env(args, "--cell", "TAXIS_CELL_ID")
+        let explicit_cell = read_flag_or_env(args, "--cell", fg_core::constants::env::ENV_CELL_ID)
             .map(|c| floor.spec.normalize_cell(&c).to_owned());
         if let (Some(ref exp), Some(ref hc)) = (&explicit_cell, &head_cell) {
             if exp != hc {
@@ -69,7 +69,7 @@ impl ActiveFractalCoordinates {
             }
         }
 
-        let explicit_card = read_flag_or_env(args, "--card", "TAXIS_CARD_ID");
+        let explicit_card = read_flag_or_env(args, "--card", fg_core::constants::env::ENV_CARD_ID);
         if floor.tier == BranchEnforcementTier::Strict {
             if let (Some(ref exp_card), Some(ref hc)) = (&explicit_card, &head_card) {
                 if exp_card != hc {
@@ -80,19 +80,20 @@ impl ActiveFractalCoordinates {
             }
         }
 
-        let explicit_agent = read_flag_or_env(args, "--agent", "TAXIS_AGENT_ID");
+        let explicit_agent =
+            read_flag_or_env(args, "--agent", fg_core::constants::env::ENV_AGENT_ID);
         let (cell_id, is_legacy_default_cell) = match explicit_cell.or(head_cell) {
             Some(cell) => {
                 if floor.tier == BranchEnforcementTier::Strict
-                    && !floor
-                        .spec
-                        .recognized_cells
-                        .iter()
-                        .any(|allowed| allowed == &cell)
+                    && !floor.spec.is_recognized_cell(&cell)
                 {
-                    return Err(format!(
-                        "FGT-TOP-001: unrecognized domain cell '{cell}'; register via 'taxis policy add-cell {cell}' or checkout a recognized cell branch (allowed: {})",
+                    let allowed_hint = if floor.spec.recognized_cells.is_empty() {
+                        "any valid kebab-case cell".to_owned()
+                    } else {
                         floor.spec.recognized_cells.join(", ")
+                    };
+                    return Err(format!(
+                        "FGT-TOP-001: unrecognized domain cell '{cell}'; register via 'taxis policy add-cell {cell}' or checkout a recognized cell branch (allowed: {allowed_hint})"
                     ));
                 }
                 (cell, false)

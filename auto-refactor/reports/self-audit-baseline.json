@@ -1,18 +1,18 @@
 {
-  "snapshotId": "snapshot-v0.4.0-1794142425485",
-  "timestamp": "2026-11-08T12:53:52.750Z",
-  "cai": 88.54,
+  "snapshotId": "snapshot-v0.4.0-1795155634167",
+  "timestamp": "2026-11-20T06:20:37.105Z",
+  "cai": 88.94,
   "autonomy": {
-    "compositeAutonomyIndex": 88.54,
+    "compositeAutonomyIndex": 88.94,
     "grade": "L4_HIGH_AUTONOMY",
     "gradeDescription": "High autonomy: Business logic and domain kernel are fully proprietary, integrating standard open-source ecosystems reasonably",
     "dimensions": {
-      "effectiveLocAutonomy": 97.85,
-      "symbolCallAutonomy": 98.19,
-      "domainKernelDensity": 64.18,
-      "codeOriginality": 91.03,
+      "effectiveLocAutonomy": 97.88,
+      "symbolCallAutonomy": 98.31,
+      "domainKernelDensity": 65.44,
+      "codeOriginality": 91.02,
       "supplyChainResilience": 77.27,
-      "criticalPathAutonomy": 95
+      "criticalPathAutonomy": 96.15
     },
     "weights": {
       "effectiveLoc": 0.3,
@@ -24,9 +24,9 @@
     },
     "confidence": {
       "sampleSufficiency": 1,
-      "lowerBound": 87.65,
-      "upperBound": 89.39,
-      "credibleScore": 88.53,
+      "lowerBound": 88.19,
+      "upperBound": 89.66,
+      "credibleScore": 88.93,
       "isLowConfidence": false
     },
     "supplyChain": {
@@ -40,8 +40,8 @@
     "externalSdkInventory": [
       {
         "name": "typescript",
-        "callCount": 43,
-        "fileCount": 43
+        "callCount": 44,
+        "fileCount": 44
       },
       {
         "name": "oxc-parser",
@@ -60,25 +60,25 @@
       }
     ],
     "stats": {
-      "totalFiles": 845,
-      "proprietaryFiles": 838,
+      "totalFiles": 871,
+      "proprietaryFiles": 864,
       "vendorFiles": 0,
       "generatedFiles": 7,
-      "totalEffectiveLoc": 259174,
-      "proprietaryEffectiveLoc": 253607,
+      "totalEffectiveLoc": 262974,
+      "proprietaryEffectiveLoc": 257407,
       "vendorEffectiveLoc": 0,
       "generatedEffectiveLoc": 5567,
-      "internalSymbolCalls": 2600,
-      "externalSdkCalls": 48,
-      "stdlibCalls": 686,
-      "criticalPathFiles": 24,
-      "criticalPathInternalCalls": 38,
+      "internalSymbolCalls": 2851,
+      "externalSdkCalls": 49,
+      "stdlibCalls": 671,
+      "criticalPathFiles": 25,
+      "criticalPathInternalCalls": 50,
       "criticalPathExternalCalls": 2
     }
   },
   "polyglotGeneralization": {
-    "index": 96.52,
-    "meanScore": 96.52,
+    "index": 96.47,
+    "meanScore": 96.47,
     "dispersionPenalty": 1,
     "standardDeviation": 0,
     "languageCount": 1
@@ -90,25 +90,25 @@
     "languageAdapterVersion": "adapters-v1.0",
     "scoringVersion": "scoring-v1.0"
   },
-  "rulesDigest": "c61a40650be2d9b01d35afc55302706dcbb43a68a38bbd5b578b11181d26dc2a",
+  "rulesDigest": "6435a9657896c4ac41feb399caf2d568ff4153f4fde941e9d48ca0bb88ec7c42",
   "configDigest": "04a1b8446ff3624c6496a9e8c9b405b03d47eda22fb414a869442bfb51978d19",
   "scope": {
     "root": "C:\\CODE_game-development\\vscode-extensions\\auto-refactor",
-    "filesScanned": 845,
-    "durationMs": 6504
+    "filesScanned": 871,
+    "durationMs": 2058
   },
   "metrics": {
-    "compositeScore": 99.16,
+    "compositeScore": 98.99,
     "grade": "A+",
-    "autonomyRate": 88.54,
+    "autonomyRate": 88.94,
     "sqale": {
-      "tdr": 0.0035,
-      "remediationMinutes": 26939,
+      "tdr": 0.0038,
+      "remediationMinutes": 30137,
       "grade": "A"
     },
     "polyglotGeneralization": {
-      "index": 96.52,
-      "meanScore": 96.52,
+      "index": 96.47,
+      "meanScore": 96.47,
       "dispersionPenalty": 1,
       "standardDeviation": 0,
       "languageCount": 1
@@ -116,40 +116,40 @@
     "effectiveCodeDensity": 0.95,
     "densityTensorSummary": {
       "compositeDensity": 0.8,
-      "averageTspr": 0.918,
-      "averagePor": 0.082,
-      "averageColumnDensity": 0.873,
-      "averageSpatialDensity": 0.454,
-      "averageMahalanobisDistance": 4.524,
-      "averageFisherSimplexDistance": 0.093
+      "averageTspr": 0.919,
+      "averagePor": 0.081,
+      "averageColumnDensity": 0.879,
+      "averageSpatialDensity": 0.452,
+      "averageMahalanobisDistance": 4.561,
+      "averageFisherSimplexDistance": 0.094
     },
-    "totalIssues": 3853,
-    "suppressedIssues": 13,
-    "unsuppressedIssues": 3840,
+    "totalIssues": 4120,
+    "suppressedIssues": 11,
+    "unsuppressedIssues": 4109,
     "bySeverity": {
-      "info": 444,
-      "warning": 3419,
+      "info": 468,
+      "warning": 3662,
       "error": 0
     },
     "byDebtTier": {
       "critical": 0,
-      "high": 0,
-      "medium": 649,
-      "low": 3204
+      "high": 42,
+      "medium": 672,
+      "low": 3406
     }
   },
   "eightPillars": {
     "pillars": {
-      "architecture": 99.52,
-      "maintainability": 98.15,
-      "performance": 99.78,
-      "data": 98.61,
-      "testing": 99.78,
-      "reliability": 99.77,
-      "security": 99.82,
-      "extensibility": 97.81
+      "architecture": 99.29,
+      "maintainability": 97.82,
+      "performance": 99.48,
+      "data": 98.91,
+      "testing": 99.55,
+      "reliability": 99.54,
+      "security": 99.64,
+      "extensibility": 97.58
     },
-    "compositeScore": 99.16,
+    "compositeScore": 98.99,
     "weights": {
       "architecture": 0.15,
       "maintainability": 0.15,
@@ -163,34 +163,97 @@
     "ceilingsApplied": []
   },
   "tenDimensions": {
-    "architectureConsistency": 99.52,
-    "semanticPurity": 99.63,
-    "codeSecurity": 99.75,
-    "performanceEfficiency": 99.75,
-    "standardization": 95.93,
-    "modernity": 99.75,
-    "maintainability": 98.15,
-    "commentQuality": 99.75,
-    "duplication": 97.59,
-    "techDebtRisk": 99.75
+    "architectureConsistency": 99.29,
+    "semanticPurity": 99.44,
+    "codeSecurity": 99.64,
+    "performanceEfficiency": 99.48,
+    "standardization": 96,
+    "modernity": 99.55,
+    "maintainability": 97.82,
+    "commentQuality": 99.7,
+    "duplication": 97.06,
+    "techDebtRisk": 99.64
   },
   "topHotspots": [
+    {
+      "filePath": "src/analyzers/naming.ts",
+      "domain": "analyzers",
+      "totalIssues": 36,
+      "criticalCount": 0,
+      "highCount": 4,
+      "compositeScore": 94.85,
+      "effectiveDensity": 0.93
+    },
     {
       "filePath": "src/analyzers/gdscript-modern.ts",
       "domain": "analyzers",
       "totalIssues": 31,
       "criticalCount": 0,
       "highCount": 0,
-      "compositeScore": 96.65,
+      "compositeScore": 97.14,
       "effectiveDensity": 0.96
+    },
+    {
+      "filePath": "src/core/praxis/praxis-review-client.ts",
+      "domain": "praxis",
+      "totalIssues": 28,
+      "criticalCount": 0,
+      "highCount": 0,
+      "compositeScore": 97.18,
+      "effectiveDensity": 0.93
+    },
+    {
+      "filePath": "src/core/praxis/client/workspace-execution.ts",
+      "domain": "client",
+      "totalIssues": 26,
+      "criticalCount": 0,
+      "highCount": 0,
+      "compositeScore": 98.81,
+      "effectiveDensity": 0.96
+    },
+    {
+      "filePath": "src/core/review/execution-coverage.ts",
+      "domain": "review",
+      "totalIssues": 26,
+      "criticalCount": 0,
+      "highCount": 0,
+      "compositeScore": 98,
+      "effectiveDensity": 0.92
     },
     {
       "filePath": "src/core/cache-arc2.ts",
       "domain": "core",
+      "totalIssues": 24,
+      "criticalCount": 0,
+      "highCount": 0,
+      "compositeScore": 96.66,
+      "effectiveDensity": 0.96
+    },
+    {
+      "filePath": "src/core/scoring/diff-bounds-governor.ts",
+      "domain": "scoring",
       "totalIssues": 23,
       "criticalCount": 0,
       "highCount": 0,
-      "compositeScore": 96.71,
+      "compositeScore": 96.47,
+      "effectiveDensity": 0.96
+    },
+    {
+      "filePath": "src/core/trajectory/patch-arbiter.ts",
+      "domain": "trajectory",
+      "totalIssues": 23,
+      "criticalCount": 0,
+      "highCount": 1,
+      "compositeScore": 97.18,
+      "effectiveDensity": 0.94
+    },
+    {
+      "filePath": "src/core/review/review-executor.ts",
+      "domain": "review",
+      "totalIssues": 22,
+      "criticalCount": 0,
+      "highCount": 0,
+      "compositeScore": 97.98,
       "effectiveDensity": 0.96
     },
     {
@@ -199,1012 +262,1328 @@
       "totalIssues": 22,
       "criticalCount": 0,
       "highCount": 0,
-      "compositeScore": 95.99,
+      "compositeScore": 96.34,
       "effectiveDensity": 0.95
-    },
-    {
-      "filePath": "src/core/cache-l1-journal.ts",
-      "domain": "core",
-      "totalIssues": 21,
-      "criticalCount": 0,
-      "highCount": 0,
-      "compositeScore": 97.4,
-      "effectiveDensity": 0.94
-    },
-    {
-      "filePath": "src/core/native/native-bridge.ts",
-      "domain": "native",
-      "totalIssues": 19,
-      "criticalCount": 0,
-      "highCount": 0,
-      "compositeScore": 98.67,
-      "effectiveDensity": 0.95
-    },
-    {
-      "filePath": "scripts/test-parallel.js",
-      "domain": "scripts",
-      "totalIssues": 18,
-      "criticalCount": 0,
-      "highCount": 0,
-      "compositeScore": 98.26,
-      "effectiveDensity": 0.93
-    },
-    {
-      "filePath": "scripts/validate-redos-security.js",
-      "domain": "scripts",
-      "totalIssues": 18,
-      "criticalCount": 0,
-      "highCount": 0,
-      "compositeScore": 98.62,
-      "effectiveDensity": 0.99
-    },
-    {
-      "filePath": "src/analyzers/dependency-layout.ts",
-      "domain": "analyzers",
-      "totalIssues": 18,
-      "criticalCount": 0,
-      "highCount": 0,
-      "compositeScore": 96.91,
-      "effectiveDensity": 0.94
-    },
-    {
-      "filePath": "src/analyzers/production-hygiene.ts",
-      "domain": "analyzers",
-      "totalIssues": 18,
-      "criticalCount": 0,
-      "highCount": 0,
-      "compositeScore": 98.18,
-      "effectiveDensity": 0.94
-    },
-    {
-      "filePath": "src/core/scheduler/worker-pool-manager.ts",
-      "domain": "scheduler",
-      "totalIssues": 18,
-      "criticalCount": 0,
-      "highCount": 0,
-      "compositeScore": 96.47,
-      "effectiveDensity": 0.91
     }
   ],
   "technicalDebtLedger": {
     "summary": {
       "critical": 0,
-      "high": 0,
-      "medium": 649,
-      "low": 3204
+      "high": 42,
+      "medium": 672,
+      "low": 3406
     },
     "criticalItems": [],
-    "highItems": []
+    "highItems": [
+      {
+        "id": "complexity:high-complexity:src/analyzers/comments.ts:304",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/comments.ts",
+        "line": 304,
+        "message": "Function \"CommentAnalyzer.analyze\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/comments.ts:371",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/comments.ts",
+        "line": 371,
+        "message": "Function \"CommentAnalyzer.auditLinesSinglePass\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/hygiene.ts:224",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/hygiene.ts",
+        "line": 224,
+        "message": "Function \"HygieneAnalyzer.auditShellFunctionNaming\" has cyclomatic complexity 14 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/large-file.ts:449",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/large-file.ts",
+        "line": 449,
+        "message": "Function \"resolveLineCounts\" has cyclomatic complexity 15 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/naming.ts:229",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/naming.ts",
+        "line": 229,
+        "message": "Function \"mayExceedDecouplingBounds\" has cyclomatic complexity 15 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/naming.ts:257",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/naming.ts",
+        "line": 257,
+        "message": "Function \"hasAllAstChecksDisabled\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/naming.ts:728",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/naming.ts",
+        "line": 728,
+        "message": "Function \"NamingAnalyzer.auditFunctionParameter\" has cyclomatic complexity 14 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/naming.ts:865",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/naming.ts",
+        "line": 865,
+        "message": "Function \"NamingAnalyzer.dispatchAstNode\" has cyclomatic complexity 14 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/simplify-linecheck.ts:158",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify-linecheck.ts",
+        "line": 158,
+        "message": "Function \"auditRedundantElseBrace\" has cyclomatic complexity 13 (threshold 12)."
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify-linecheck.ts:161",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify-linecheck.ts",
+        "line": 161,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify-linecheck.ts:447",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify-linecheck.ts",
+        "line": 447,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify-linecheck.ts:527",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify-linecheck.ts",
+        "line": 527,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify-linecheck.ts:626",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify-linecheck.ts",
+        "line": 626,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify-linecheck.ts:664",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify-linecheck.ts",
+        "line": 664,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify-linecheck.ts:770",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify-linecheck.ts",
+        "line": 770,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify.ts:232",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify.ts",
+        "line": 232,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/simplify.ts:235",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify.ts",
+        "line": 235,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 2) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/simplify.ts:655",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify.ts",
+        "line": 655,
+        "message": "Function \"SimplifyAnalyzer.dispatchSourceAudits\" has cyclomatic complexity 14 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/simplify.ts:785",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/simplify.ts",
+        "line": 785,
+        "message": "Function \"SimplifyAnalyzer.detectCommentedOutCode\" has cyclomatic complexity 14 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/test-modernity.ts:238",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/test-modernity.ts",
+        "line": 238,
+        "message": "Function \"TestModernityAnalyzer.analyze\" has cyclomatic complexity 14 (threshold 12)."
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/ts-modern.ts:277",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/ts-modern.ts",
+        "line": 277,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/ts-modern.ts:320",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/ts-modern.ts",
+        "line": 320,
+        "message": "Function \"TsModernAnalyzer.reportTypeOnlyImports\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/ts-modern.ts:329",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/ts-modern.ts",
+        "line": 329,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/analyzers/ts-modern.ts:382",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/ts-modern.ts",
+        "line": 382,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'includes()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "complexity:high-complexity:src/analyzers/ts-modern.ts:420",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/analyzers/ts-modern.ts",
+        "line": 420,
+        "message": "Function \"countTypeContextHits\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/cli/fix-cmd.ts:437",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/cli/fix-cmd.ts",
+        "line": 437,
+        "message": "Function \"recordCodemodTrajectory\" has cyclomatic complexity 13 (threshold 12)."
+      },
+      {
+        "id": "complexity:CPX-NEST-001:src/cli/self-gate-cmd.ts:126",
+        "rule": "CPX-NEST-001",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/cli/self-gate-cmd.ts",
+        "line": 126,
+        "message": "Unbounded control-flow nesting: function 'parseSelfGateArgs' has nesting depth 9 exceeding elastic budget 5 for context 'ast-parser'."
+      },
+      {
+        "id": "complexity:high-complexity:src/cli/self-gate-cmd.ts:126",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/cli/self-gate-cmd.ts",
+        "line": 126,
+        "message": "Function \"parseSelfGateArgs\" has cyclomatic complexity 16 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/cli/self-gate-cmd.ts:279",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/cli/self-gate-cmd.ts",
+        "line": 279,
+        "message": "Function \"runSelfRatchetGate\" has cyclomatic complexity 18 (threshold 12)."
+      },
+      {
+        "id": "complexity:CPX-NEST-001:src/cli/self-gate-slice-helper.ts:167",
+        "rule": "CPX-NEST-001",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/cli/self-gate-slice-helper.ts",
+        "line": 167,
+        "message": "Unbounded control-flow nesting: function 'getGitChangedFiles' has nesting depth 4 exceeding elastic budget 3 for context 'general-business'."
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/core/ast/go-adapter-parser.ts:727",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/ast/go-adapter-parser.ts",
+        "line": 727,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'indexOf()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "complexity:high-complexity:src/core/ast/go-line-masker.ts:102",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/ast/go-line-masker.ts",
+        "line": 102,
+        "message": "Function \"maskGoLine\" has cyclomatic complexity 13 (threshold 12)."
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/core/ast/go-line-masker.ts:114",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/ast/go-line-masker.ts",
+        "line": 114,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'indexOf()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "complexity:high-complexity:src/core/ast/traverse.ts:562",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/ast/traverse.ts",
+        "line": 562,
+        "message": "Function \"visitRaw\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/core/codemod/transforms/constant-anchor-scanner.ts:90",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/codemod/transforms/constant-anchor-scanner.ts",
+        "line": 90,
+        "message": "Function \"advanceHeaderScanLine\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/core/codemod/transforms/extract-constant-guards.ts:420",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/codemod/transforms/extract-constant-guards.ts",
+        "line": 420,
+        "message": "Function \"checkLoopOrBlockShadow\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/core/codemod/transforms/extract-constant.ts:149",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/codemod/transforms/extract-constant.ts",
+        "line": 149,
+        "message": "Function \"resolveSafeConstantExtraction\" has cyclomatic complexity 18 (exceeds relaxed threshold 18 for shallow structure)."
+      },
+      {
+        "id": "complexity:CPX-SPACE-001:src/core/governance/terminology-engine.ts:758",
+        "rule": "CPX-SPACE-001",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/governance/terminology-engine.ts",
+        "line": 758,
+        "message": "Unbounded transient allocation: heap memory allocated repeatedly in loop over 'dynamicCollection'."
+      },
+      {
+        "id": "complexity:high-complexity:src/core/router/slice-extractor.ts:94",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/router/slice-extractor.ts",
+        "line": 94,
+        "message": "Function \"skipCommentOrString\" has cyclomatic complexity 15 (threshold 12)."
+      },
+      {
+        "id": "complexity:high-complexity:src/core/scanner/file-preflight-gate.ts:155",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/scanner/file-preflight-gate.ts",
+        "line": 155,
+        "message": "Function \"applyContentTriggerMask\" has cyclomatic complexity 12 (threshold 12)."
+      },
+      {
+        "id": "performance:PRF-ALG-002:src/core/trajectory/patch-arbiter.ts:235",
+        "rule": "PRF-ALG-002",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/trajectory/patch-arbiter.ts",
+        "line": 235,
+        "message": "Nested collection linear lookup anti-pattern: Calling 'some()' inside loop (depth 1) causes O(N*M) polynomial complexity"
+      },
+      {
+        "id": "complexity:high-complexity:src/core/trajectory/recipe-extractor.ts:169",
+        "rule": "high-complexity",
+        "tier": "high",
+        "severity": "warning",
+        "file": "src/core/trajectory/recipe-extractor.ts",
+        "line": 169,
+        "message": "Function \"compileTagPredicate\" has cyclomatic complexity 13 (threshold 12)."
+      }
+    ]
   },
   "hierarchicalBreakdown": {
     "domains": [
       {
         "domainName": "scripts",
-        "compositeScore": 99.39,
+        "compositeScore": 99.17,
         "pillars": {
-          "architecture": 99.24,
-          "maintainability": 98.62,
-          "performance": 99.9,
-          "data": 99.71,
-          "testing": 99.95,
-          "reliability": 99.9,
-          "security": 99.87,
-          "extensibility": 97.93
+          "architecture": 98.98,
+          "maintainability": 98.46,
+          "performance": 99.64,
+          "data": 99.55,
+          "testing": 99.7,
+          "reliability": 99.63,
+          "security": 99.65,
+          "extensibility": 97.81
         },
         "moduleCount": 1
       },
       {
         "domainName": "analyzers",
-        "compositeScore": 98.69,
+        "compositeScore": 98.5,
         "pillars": {
-          "architecture": 99.6,
-          "maintainability": 96.52,
-          "performance": 99.67,
-          "data": 97.35,
-          "testing": 99.67,
-          "reliability": 99.53,
-          "security": 99.71,
-          "extensibility": 97.29
+          "architecture": 99.32,
+          "maintainability": 95.96,
+          "performance": 99.27,
+          "data": 98.69,
+          "testing": 99.33,
+          "reliability": 99.31,
+          "security": 99.61,
+          "extensibility": 96.76
         },
         "moduleCount": 1
       },
       {
         "domainName": "src",
-        "compositeScore": 99.3,
+        "compositeScore": 99.03,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 97,
-          "performance": 100,
-          "data": 99.25,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.8,
-          "extensibility": 98.5
+          "architecture": 99.65,
+          "maintainability": 96.65,
+          "performance": 99.65,
+          "data": 99.65,
+          "testing": 99.65,
+          "reliability": 99.65,
+          "security": 99.57,
+          "extensibility": 98.15
         },
         "moduleCount": 1
       },
       {
         "domainName": "cli",
-        "compositeScore": 99.42,
+        "compositeScore": 98.68,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 98.5,
-          "performance": 100,
-          "data": 98.96,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.85,
-          "extensibility": 97.73
+          "architecture": 99.69,
+          "maintainability": 96,
+          "performance": 99.69,
+          "data": 99.12,
+          "testing": 99.69,
+          "reliability": 99.32,
+          "security": 99.6,
+          "extensibility": 96.43
         },
         "moduleCount": 1
       },
       {
         "domainName": "algorithms",
-        "compositeScore": 99.83,
+        "compositeScore": 99.56,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 99.86,
-          "performance": 99.93,
-          "data": 100,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.94,
-          "extensibility": 98.67
+          "architecture": 99.73,
+          "maintainability": 99.59,
+          "performance": 99.66,
+          "data": 99.73,
+          "testing": 99.73,
+          "reliability": 99.73,
+          "security": 99.69,
+          "extensibility": 98.4
         },
         "moduleCount": 1
       },
       {
         "domainName": "core",
-        "compositeScore": 98.74,
+        "compositeScore": 98.56,
         "pillars": {
-          "architecture": 99.14,
-          "maintainability": 97.46,
-          "performance": 99.39,
-          "data": 97.88,
-          "testing": 99.58,
-          "reliability": 99.68,
-          "security": 99.77,
-          "extensibility": 96.89
+          "architecture": 98.93,
+          "maintainability": 96.7,
+          "performance": 99.11,
+          "data": 98.53,
+          "testing": 99.56,
+          "reliability": 99.55,
+          "security": 99.61,
+          "extensibility": 96.68
         },
         "moduleCount": 1
       },
       {
         "domainName": "architecture",
-        "compositeScore": 99.35,
+        "compositeScore": 99.27,
         "pillars": {
-          "architecture": 99.72,
-          "maintainability": 98.39,
-          "performance": 99.92,
-          "data": 98.52,
-          "testing": 99.92,
-          "reliability": 99.92,
-          "security": 99.81,
-          "extensibility": 98.47
+          "architecture": 99.5,
+          "maintainability": 98.38,
+          "performance": 99.7,
+          "data": 99.1,
+          "testing": 99.7,
+          "reliability": 99.7,
+          "security": 99.64,
+          "extensibility": 98.39
         },
         "moduleCount": 1
       },
       {
         "domainName": "ast-pattern",
-        "compositeScore": 99.5,
+        "compositeScore": 99.41,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 99,
-          "performance": 100,
-          "data": 98.02,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.9,
-          "extensibility": 98.68
+          "architecture": 99.7,
+          "maintainability": 98.7,
+          "performance": 99.7,
+          "data": 99.7,
+          "testing": 99.7,
+          "reliability": 99.7,
+          "security": 99.65,
+          "extensibility": 98.38
         },
         "moduleCount": 1
       },
       {
         "domainName": "ast",
-        "compositeScore": 98.99,
+        "compositeScore": 98.86,
         "pillars": {
-          "architecture": 99.89,
-          "maintainability": 97.57,
-          "performance": 99.89,
-          "data": 98.32,
+          "architecture": 99.7,
+          "maintainability": 97.26,
+          "performance": 99.53,
+          "data": 98.93,
           "testing": 99.04,
-          "reliability": 99.71,
-          "security": 99.78,
-          "extensibility": 97.68
+          "reliability": 99.54,
+          "security": 99.64,
+          "extensibility": 97.39
         },
         "moduleCount": 1
       },
       {
         "domainName": "cfg",
-        "compositeScore": 99.69,
+        "compositeScore": 99.23,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 99.4,
-          "performance": 100,
-          "data": 98.98,
-          "testing": 100,
-          "reliability": 99.7,
-          "security": 99.91,
-          "extensibility": 99.23
+          "architecture": 99.72,
+          "maintainability": 98.08,
+          "performance": 99.72,
+          "data": 98.69,
+          "testing": 99.72,
+          "reliability": 99.42,
+          "security": 99.67,
+          "extensibility": 98.75
         },
         "moduleCount": 1
       },
       {
         "domainName": "codemod",
-        "compositeScore": 99.64,
+        "compositeScore": 99.41,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 100,
-          "performance": 99.15,
-          "data": 99.18,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.93,
-          "extensibility": 98.57
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "transforms",
-        "compositeScore": 99.85,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 100,
-          "performance": 100,
-          "data": 99.1,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.96,
-          "extensibility": 99.4
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "comments",
-        "compositeScore": 99.21,
-        "pillars": {
-          "architecture": 99.96,
-          "maintainability": 98.78,
-          "performance": 99.96,
-          "data": 97.39,
-          "testing": 99.96,
-          "reliability": 99.96,
-          "security": 99.87,
-          "extensibility": 97.01
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "config",
-        "compositeScore": 99.17,
-        "pillars": {
-          "architecture": 99.92,
-          "maintainability": 96.79,
-          "performance": 99.92,
-          "data": 99.54,
-          "testing": 99.92,
-          "reliability": 99.92,
-          "security": 99.79,
-          "extensibility": 97.73
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "constants",
-        "compositeScore": 99.72,
-        "pillars": {
-          "architecture": 99.75,
-          "maintainability": 99.35,
-          "performance": 99.9,
-          "data": 99.63,
-          "testing": 100,
-          "reliability": 99.98,
-          "security": 99.9,
-          "extensibility": 99.17
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "data-structures",
-        "compositeScore": 99.01,
-        "pillars": {
-          "architecture": 99.93,
-          "maintainability": 99.81,
-          "performance": 99.93,
-          "data": 97.35,
-          "testing": 99.18,
-          "reliability": 98.63,
-          "security": 99.88,
-          "extensibility": 96.05
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "diff",
-        "compositeScore": 99.38,
-        "pillars": {
-          "architecture": 99.96,
-          "maintainability": 97.74,
-          "performance": 99.96,
-          "data": 99.05,
-          "testing": 99.96,
-          "reliability": 99.81,
-          "security": 99.84,
-          "extensibility": 98.81
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "domain-matcher",
-        "compositeScore": 99.05,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 97.35,
-          "performance": 100,
-          "data": 97.43,
-          "testing": 99.83,
-          "reliability": 99,
-          "security": 99.9,
-          "extensibility": 98.56
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "dynamic",
-        "compositeScore": 99.89,
-        "pillars": {
-          "architecture": 99.93,
-          "maintainability": 99.93,
-          "performance": 99.93,
-          "data": 99.93,
-          "testing": 99.93,
-          "reliability": 99.93,
-          "security": 99.85,
-          "extensibility": 99.68
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "evolution",
-        "compositeScore": 99.11,
-        "pillars": {
-          "architecture": 99.58,
-          "maintainability": 98.32,
-          "performance": 99.58,
-          "data": 98.01,
-          "testing": 99.93,
-          "reliability": 99.75,
-          "security": 99.83,
-          "extensibility": 97.58
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "catalog",
-        "compositeScore": 99.02,
-        "pillars": {
-          "architecture": 99.69,
-          "maintainability": 97.69,
-          "performance": 99.69,
-          "data": 98.19,
-          "testing": 99.69,
-          "reliability": 99.69,
-          "security": 99.58,
-          "extensibility": 97.69
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "experts",
-        "compositeScore": 99.52,
-        "pillars": {
-          "architecture": 99.88,
-          "maintainability": 99.45,
-          "performance": 99.88,
-          "data": 98.63,
-          "testing": 99.88,
-          "reliability": 99.58,
-          "security": 99.82,
-          "extensibility": 98.56
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "governance",
-        "compositeScore": 99.42,
-        "pillars": {
-          "architecture": 99.96,
-          "maintainability": 98.48,
-          "performance": 99.64,
-          "data": 98.91,
-          "testing": 99.96,
-          "reliability": 99.81,
-          "security": 99.85,
-          "extensibility": 98.68
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "rules",
-        "compositeScore": 99.04,
-        "pillars": {
-          "architecture": 99.5,
-          "maintainability": 97.58,
-          "performance": 99.83,
-          "data": 99.06,
-          "testing": 99.38,
-          "reliability": 99.48,
-          "security": 99.73,
-          "extensibility": 97.78
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "guidance",
-        "compositeScore": 98.98,
-        "pillars": {
-          "architecture": 99.87,
-          "maintainability": 96.62,
-          "performance": 99.87,
-          "data": 98.2,
-          "testing": 99.87,
-          "reliability": 99.87,
-          "security": 99.76,
-          "extensibility": 97.76
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "intelligence",
-        "compositeScore": 99.11,
-        "pillars": {
-          "architecture": 99.66,
-          "maintainability": 98.54,
-          "performance": 99.93,
-          "data": 97.37,
-          "testing": 99.93,
-          "reliability": 99.82,
-          "security": 99.82,
-          "extensibility": 97.1
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "math",
-        "compositeScore": 99.72,
-        "pillars": {
-          "architecture": 99.39,
-          "maintainability": 100,
-          "performance": 100,
-          "data": 99.51,
+          "architecture": 99.73,
+          "maintainability": 99.13,
+          "performance": 98.88,
+          "data": 99.73,
           "testing": 99.73,
-          "reliability": 99.78,
-          "security": 99.93,
-          "extensibility": 99.31
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "memory",
-        "compositeScore": 98.88,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 98.5,
-          "performance": 98.05,
-          "data": 97.47,
-          "testing": 100,
-          "reliability": 99.7,
-          "security": 99.89,
-          "extensibility": 97.1
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "messages",
-        "compositeScore": 99.62,
-        "pillars": {
-          "architecture": 99.86,
-          "maintainability": 99.18,
-          "performance": 99.86,
-          "data": 99.6,
-          "testing": 99.86,
-          "reliability": 99.86,
-          "security": 99.8,
+          "reliability": 99.73,
+          "security": 99.68,
           "extensibility": 98.76
         },
         "moduleCount": 1
       },
       {
-        "domainName": "naming",
-        "compositeScore": 99.6,
+        "domainName": "transforms",
+        "compositeScore": 99,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 99.71,
-          "performance": 100,
-          "data": 98.79,
-          "testing": 99,
-          "reliability": 100,
-          "security": 99.94,
-          "extensibility": 99.2
+          "architecture": 99.73,
+          "maintainability": 96.87,
+          "performance": 99.73,
+          "data": 98.87,
+          "testing": 99.73,
+          "reliability": 99.54,
+          "security": 99.68,
+          "extensibility": 97.92
         },
         "moduleCount": 1
       },
       {
-        "domainName": "native",
-        "compositeScore": 98.67,
+        "domainName": "comments",
+        "compositeScore": 98.97,
         "pillars": {
-          "architecture": 98.94,
-          "maintainability": 95.44,
-          "performance": 99.94,
-          "data": 98.9,
-          "testing": 99.44,
-          "reliability": 99.4,
-          "security": 99.79,
-          "extensibility": 98.26
+          "architecture": 99.72,
+          "maintainability": 98.55,
+          "performance": 99.72,
+          "data": 97.15,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.66,
+          "extensibility": 96.78
         },
         "moduleCount": 1
       },
       {
-        "domainName": "pipeline",
-        "compositeScore": 99.18,
+        "domainName": "config",
+        "compositeScore": 98.99,
         "pillars": {
-          "architecture": 99.94,
-          "maintainability": 97.45,
-          "performance": 99.94,
-          "data": 98.79,
-          "testing": 99.94,
-          "reliability": 99.65,
-          "security": 99.83,
-          "extensibility": 97.75
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "policy",
-        "compositeScore": 98.67,
-        "pillars": {
-          "architecture": 99.87,
-          "maintainability": 98.87,
-          "performance": 98.46,
-          "data": 97.29,
-          "testing": 98.87,
-          "reliability": 99.87,
-          "security": 99.81,
-          "extensibility": 95.77
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "praxis",
-        "compositeScore": 98.72,
-        "pillars": {
-          "architecture": 97.78,
-          "maintainability": 98.71,
-          "performance": 99.77,
-          "data": 97.23,
-          "testing": 99.24,
-          "reliability": 99.6,
-          "security": 99.84,
-          "extensibility": 97.43
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "client",
-        "compositeScore": 99.75,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 99,
-          "performance": 100,
-          "data": 99.5,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.88,
-          "extensibility": 99.67
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "mcts",
-        "compositeScore": 99.23,
-        "pillars": {
-          "architecture": 99.95,
-          "maintainability": 99.35,
-          "performance": 99.95,
-          "data": 97.22,
-          "testing": 99.95,
-          "reliability": 99.95,
-          "security": 99.86,
-          "extensibility": 96.64
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "dictionaries",
-        "compositeScore": 99.95,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 100,
-          "performance": 100,
-          "data": 100,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.95,
-          "extensibility": 99.5
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "zh-cn",
-        "compositeScore": 99.87,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 99.42,
-          "performance": 100,
-          "data": 100,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.89,
-          "extensibility": 99.67
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "presentation",
-        "compositeScore": 99.38,
-        "pillars": {
-          "architecture": 98.95,
-          "maintainability": 99.2,
-          "performance": 99.95,
-          "data": 98.69,
-          "testing": 99.95,
-          "reliability": 99.7,
-          "security": 99.88,
-          "extensibility": 98.54
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "vfs",
-        "compositeScore": 99.37,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 98.54,
-          "performance": 100,
-          "data": 98.45,
-          "testing": 100,
-          "reliability": 99.79,
-          "security": 99.9,
-          "extensibility": 97.8
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "projection",
-        "compositeScore": 99.72,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 99.25,
-          "performance": 100,
-          "data": 99.25,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.93,
-          "extensibility": 99.15
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "preflight",
-        "compositeScore": 98.93,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 98.67,
-          "performance": 99.54,
-          "data": 95.8,
-          "testing": 100,
-          "reliability": 99.64,
-          "security": 99.89,
-          "extensibility": 96.88
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "profiler",
-        "compositeScore": 99.67,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 99.22,
-          "performance": 100,
-          "data": 99.5,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.88,
-          "extensibility": 98.5
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "reporters",
-        "compositeScore": 98.82,
-        "pillars": {
-          "architecture": 98.95,
-          "maintainability": 97.9,
-          "performance": 99.9,
-          "data": 98.33,
-          "testing": 98.17,
-          "reliability": 98.33,
-          "security": 99.75,
-          "extensibility": 99.51
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "reporting",
-        "compositeScore": 99.01,
-        "pillars": {
-          "architecture": 99.89,
-          "maintainability": 98.16,
-          "performance": 99.41,
-          "data": 97.94,
+          "architecture": 99.69,
+          "maintainability": 96.57,
+          "performance": 99.69,
+          "data": 99.69,
           "testing": 99.69,
-          "reliability": 99.64,
-          "security": 99.78,
-          "extensibility": 97.16
+          "reliability": 99.69,
+          "security": 99.61,
+          "extensibility": 97.51
         },
         "moduleCount": 1
       },
       {
-        "domainName": "review",
-        "compositeScore": 99.6,
+        "domainName": "constants",
+        "compositeScore": 99.43,
         "pillars": {
-          "architecture": 99.83,
-          "maintainability": 99.83,
-          "performance": 99.83,
-          "data": 99.41,
-          "testing": 99.83,
-          "reliability": 99.83,
-          "security": 99.78,
-          "extensibility": 98.02
+          "architecture": 99.45,
+          "maintainability": 99.05,
+          "performance": 99.6,
+          "data": 99.32,
+          "testing": 99.7,
+          "reliability": 99.67,
+          "security": 99.65,
+          "extensibility": 98.95
         },
         "moduleCount": 1
       },
       {
-        "domainName": "router",
-        "compositeScore": 99.18,
+        "domainName": "data-structures",
+        "compositeScore": 98.81,
+        "pillars": {
+          "architecture": 99.73,
+          "maintainability": 99.6,
+          "performance": 99.73,
+          "data": 97.15,
+          "testing": 98.98,
+          "reliability": 98.43,
+          "security": 99.69,
+          "extensibility": 95.85
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "diff",
+        "compositeScore": 99.14,
+        "pillars": {
+          "architecture": 99.71,
+          "maintainability": 97.49,
+          "performance": 99.71,
+          "data": 98.8,
+          "testing": 99.71,
+          "reliability": 99.55,
+          "security": 99.63,
+          "extensibility": 98.56
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "domain-matcher",
+        "compositeScore": 98.98,
+        "pillars": {
+          "architecture": 99.71,
+          "maintainability": 97.06,
+          "performance": 99.71,
+          "data": 98.71,
+          "testing": 99.54,
+          "reliability": 99.21,
+          "security": 99.66,
+          "extensibility": 98.27
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "dynamic",
+        "compositeScore": 99.69,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 99.72,
+          "performance": 99.72,
+          "data": 99.72,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.66,
+          "extensibility": 99.47
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "evolution",
+        "compositeScore": 98.96,
         "pillars": {
           "architecture": 99.35,
-          "maintainability": 98.93,
-          "performance": 99.96,
-          "data": 97.94,
-          "testing": 99.96,
-          "reliability": 99.75,
-          "security": 99.85,
-          "extensibility": 97.04
+          "maintainability": 98.1,
+          "performance": 99.35,
+          "data": 97.96,
+          "testing": 99.71,
+          "reliability": 99.62,
+          "security": 99.65,
+          "extensibility": 97.73
         },
         "moduleCount": 1
       },
       {
-        "domainName": "entries",
-        "compositeScore": 99.18,
+        "domainName": "catalog",
+        "compositeScore": 99.25,
         "pillars": {
-          "architecture": 99.87,
-          "maintainability": 96.91,
-          "performance": 99.87,
-          "data": 98.8,
-          "testing": 99.87,
-          "reliability": 99.87,
-          "security": 99.77,
-          "extensibility": 98.73
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "universal-hierarchy",
-        "compositeScore": 99.64,
-        "pillars": {
-          "architecture": 99.92,
-          "maintainability": 99.17,
-          "performance": 99.17,
-          "data": 99.92,
-          "testing": 99.92,
-          "reliability": 99.92,
-          "security": 99.84,
-          "extensibility": 99.42
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "scanner",
-        "compositeScore": 98.9,
-        "pillars": {
-          "architecture": 99.5,
-          "maintainability": 97.61,
-          "performance": 99.88,
-          "data": 98.11,
-          "testing": 98.88,
-          "reliability": 99.74,
-          "security": 99.79,
-          "extensibility": 97.65
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "scheduler",
-        "compositeScore": 98.93,
-        "pillars": {
-          "architecture": 99.96,
-          "maintainability": 98.85,
-          "performance": 99.61,
-          "data": 96.55,
-          "testing": 99.36,
-          "reliability": 99.44,
-          "security": 99.86,
-          "extensibility": 96.97
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "resilience",
-        "compositeScore": 99.56,
-        "pillars": {
-          "architecture": 100,
-          "maintainability": 100,
-          "performance": 100,
-          "data": 98,
-          "testing": 99.83,
-          "reliability": 100,
-          "security": 99.93,
-          "extensibility": 98
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "scoring",
-        "compositeScore": 99.09,
-        "pillars": {
-          "architecture": 99.38,
-          "maintainability": 97.51,
-          "performance": 99.56,
-          "data": 99,
-          "testing": 99.88,
-          "reliability": 99.73,
-          "security": 99.76,
-          "extensibility": 98.01
-        },
-        "moduleCount": 1
-      },
-      {
-        "domainName": "adapters",
-        "compositeScore": 99.32,
-        "pillars": {
-          "architecture": 99.96,
-          "maintainability": 98.11,
-          "performance": 99.96,
-          "data": 98.41,
-          "testing": 99.75,
-          "reliability": 99.96,
-          "security": 99.9,
+          "architecture": 99.69,
+          "maintainability": 97.69,
+          "performance": 99.69,
+          "data": 99.69,
+          "testing": 99.69,
+          "reliability": 99.69,
+          "security": 99.62,
           "extensibility": 98.36
         },
         "moduleCount": 1
       },
       {
-        "domainName": "semantic",
-        "compositeScore": 99.43,
+        "domainName": "experts",
+        "compositeScore": 99.36,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 99,
-          "performance": 100,
-          "data": 98.09,
-          "testing": 100,
-          "reliability": 99.29,
-          "security": 99.92,
-          "extensibility": 98.53
+          "architecture": 99.72,
+          "maintainability": 99.29,
+          "performance": 99.72,
+          "data": 98.47,
+          "testing": 99.72,
+          "reliability": 99.42,
+          "security": 99.68,
+          "extensibility": 98.41
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "governance",
+        "compositeScore": 99.21,
+        "pillars": {
+          "architecture": 99.7,
+          "maintainability": 98.23,
+          "performance": 99.25,
+          "data": 99.08,
+          "testing": 99.7,
+          "reliability": 99.52,
+          "security": 99.64,
+          "extensibility": 98.63
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "rules",
+        "compositeScore": 98.91,
+        "pillars": {
+          "architecture": 99.37,
+          "maintainability": 97.23,
+          "performance": 99.7,
+          "data": 99.05,
+          "testing": 99.25,
+          "reliability": 99.33,
+          "security": 99.63,
+          "extensibility": 97.91
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "guidance",
+        "compositeScore": 98.8,
+        "pillars": {
+          "architecture": 99.69,
+          "maintainability": 96.44,
+          "performance": 99.69,
+          "data": 98.01,
+          "testing": 99.69,
+          "reliability": 99.69,
+          "security": 99.63,
+          "extensibility": 97.57
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "intelligence",
+        "compositeScore": 99.05,
+        "pillars": {
+          "architecture": 99.43,
+          "maintainability": 98.31,
+          "performance": 99.7,
+          "data": 98.43,
+          "testing": 99.7,
+          "reliability": 99.62,
+          "security": 99.63,
+          "extensibility": 97.23
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "math",
+        "compositeScore": 99.46,
+        "pillars": {
+          "architecture": 99.12,
+          "maintainability": 99.73,
+          "performance": 99.73,
+          "data": 99.38,
+          "testing": 99.45,
+          "reliability": 99.51,
+          "security": 99.68,
+          "extensibility": 99.04
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "memory",
+        "compositeScore": 98.77,
+        "pillars": {
+          "architecture": 99.71,
+          "maintainability": 98.21,
+          "performance": 97.76,
+          "data": 98.59,
+          "testing": 99.71,
+          "reliability": 99.41,
+          "security": 99.64,
+          "extensibility": 97.14
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "messages",
+        "compositeScore": 99.48,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 99.05,
+          "performance": 99.72,
+          "data": 99.47,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.68,
+          "extensibility": 98.61
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "naming",
+        "compositeScore": 99.33,
+        "pillars": {
+          "architecture": 99.73,
+          "maintainability": 99.44,
+          "performance": 99.73,
+          "data": 98.52,
+          "testing": 98.73,
+          "reliability": 99.73,
+          "security": 99.69,
+          "extensibility": 98.93
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "native",
+        "compositeScore": 98.69,
+        "pillars": {
+          "architecture": 98.67,
+          "maintainability": 96.17,
+          "performance": 99.67,
+          "data": 99.59,
+          "testing": 99.17,
+          "reliability": 99.63,
+          "security": 99.61,
+          "extensibility": 97.74
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "pipeline",
+        "compositeScore": 99.02,
+        "pillars": {
+          "architecture": 99.7,
+          "maintainability": 97.57,
+          "performance": 99.7,
+          "data": 98.72,
+          "testing": 99.7,
+          "reliability": 99.45,
+          "security": 99.64,
+          "extensibility": 97.44
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "policy",
+        "compositeScore": 98.66,
+        "pillars": {
+          "architecture": 99.69,
+          "maintainability": 98.69,
+          "performance": 98.28,
+          "data": 99.19,
+          "testing": 98.69,
+          "reliability": 99.69,
+          "security": 99.65,
+          "extensibility": 95.21
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "praxis",
+        "compositeScore": 98.71,
+        "pillars": {
+          "architecture": 97.66,
+          "maintainability": 98.54,
+          "performance": 99.41,
+          "data": 98.88,
+          "testing": 99.2,
+          "reliability": 99.46,
+          "security": 99.64,
+          "extensibility": 97.02
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "client",
+        "compositeScore": 99.3,
+        "pillars": {
+          "architecture": 99.71,
+          "maintainability": 98.96,
+          "performance": 99.71,
+          "data": 99.33,
+          "testing": 99.71,
+          "reliability": 99.71,
+          "security": 99.64,
+          "extensibility": 97.28
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "mcts",
+        "compositeScore": 99.16,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 98.79,
+          "performance": 99.72,
+          "data": 98.73,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.67,
+          "extensibility": 96.64
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "zh-cn",
+        "compositeScore": 99.61,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 99.22,
+          "performance": 99.72,
+          "data": 99.72,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.65,
+          "extensibility": 99.49
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "presentation",
+        "compositeScore": 99.25,
+        "pillars": {
+          "architecture": 98.72,
+          "maintainability": 98.97,
+          "performance": 99.72,
+          "data": 99.07,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.68,
+          "extensibility": 98.38
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "vfs",
+        "compositeScore": 99.03,
+        "pillars": {
+          "architecture": 99.13,
+          "maintainability": 98.25,
+          "performance": 99.28,
+          "data": 99.28,
+          "testing": 99.71,
+          "reliability": 99.49,
+          "security": 99.65,
+          "extensibility": 97.42
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "projection",
+        "compositeScore": 99.55,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 99.72,
+          "performance": 99.72,
+          "data": 99.35,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.68,
+          "extensibility": 98.43
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "preflight",
+        "compositeScore": 98.65,
+        "pillars": {
+          "architecture": 99.71,
+          "maintainability": 98.38,
+          "performance": 99.25,
+          "data": 95.51,
+          "testing": 99.71,
+          "reliability": 99.35,
+          "security": 99.64,
+          "extensibility": 96.59
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "profiler",
+        "compositeScore": 99.47,
+        "pillars": {
+          "architecture": 99.7,
+          "maintainability": 98.92,
+          "performance": 99.7,
+          "data": 99.45,
+          "testing": 99.7,
+          "reliability": 99.7,
+          "security": 99.64,
+          "extensibility": 98.87
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "reporters",
+        "compositeScore": 98.33,
+        "pillars": {
+          "architecture": 98.74,
+          "maintainability": 96.69,
+          "performance": 99.69,
+          "data": 96.54,
+          "testing": 97.96,
+          "reliability": 98.12,
+          "security": 99.6,
+          "extensibility": 99.63
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "reporting",
+        "compositeScore": 99.03,
+        "pillars": {
+          "architecture": 99.71,
+          "maintainability": 98.17,
+          "performance": 99.3,
+          "data": 98.6,
+          "testing": 99.57,
+          "reliability": 99.53,
+          "security": 99.64,
+          "extensibility": 97.53
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "review",
+        "compositeScore": 99.07,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 99.66,
+          "performance": 99.72,
+          "data": 97.41,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.67,
+          "extensibility": 95.86
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "router",
+        "compositeScore": 98.89,
+        "pillars": {
+          "architecture": 99.1,
+          "maintainability": 97.82,
+          "performance": 99.7,
+          "data": 98.63,
+          "testing": 99.7,
+          "reliability": 99.59,
+          "security": 99.63,
+          "extensibility": 96.72
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "entries",
+        "compositeScore": 99.1,
+        "pillars": {
+          "architecture": 99.7,
+          "maintainability": 96.71,
+          "performance": 99.7,
+          "data": 99.6,
+          "testing": 99.7,
+          "reliability": 99.7,
+          "security": 99.64,
+          "extensibility": 98.46
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "universal-hierarchy",
+        "compositeScore": 99.44,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 98.97,
+          "performance": 98.97,
+          "data": 99.72,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.66,
+          "extensibility": 99.22
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "scanner",
+        "compositeScore": 98.77,
+        "pillars": {
+          "architecture": 99.32,
+          "maintainability": 97.2,
+          "performance": 99.7,
+          "data": 98.82,
+          "testing": 98.7,
+          "reliability": 99.51,
+          "security": 99.64,
+          "extensibility": 97.43
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "scheduler",
+        "compositeScore": 98.68,
+        "pillars": {
+          "architecture": 99.71,
+          "maintainability": 98.6,
+          "performance": 99.37,
+          "data": 96.31,
+          "testing": 99.11,
+          "reliability": 99.19,
+          "security": 99.65,
+          "extensibility": 96.62
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "resilience",
+        "compositeScore": 99.29,
+        "pillars": {
+          "architecture": 99.73,
+          "maintainability": 99.73,
+          "performance": 99.73,
+          "data": 97.73,
+          "testing": 99.56,
+          "reliability": 99.73,
+          "security": 99.68,
+          "extensibility": 97.73
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "scoring",
+        "compositeScore": 98.91,
+        "pillars": {
+          "architecture": 99.06,
+          "maintainability": 97.34,
+          "performance": 99.25,
+          "data": 99.07,
+          "testing": 99.69,
+          "reliability": 99.55,
+          "security": 99.62,
+          "extensibility": 98.03
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "adapters",
+        "compositeScore": 99.26,
+        "pillars": {
+          "architecture": 99.73,
+          "maintainability": 98.35,
+          "performance": 99.73,
+          "data": 99.02,
+          "testing": 99.51,
+          "reliability": 99.73,
+          "security": 99.69,
+          "extensibility": 98.2
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "semantic",
+        "compositeScore": 99.17,
+        "pillars": {
+          "architecture": 99.72,
+          "maintainability": 99.12,
+          "performance": 99.72,
+          "data": 98.06,
+          "testing": 99.72,
+          "reliability": 99.3,
+          "security": 99.67,
+          "extensibility": 97.3
         },
         "moduleCount": 1
       },
       {
         "domainName": "snapshot",
-        "compositeScore": 98.25,
+        "compositeScore": 98.37,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 100,
-          "performance": 92.68,
-          "data": 97,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.88,
-          "extensibility": 97
+          "architecture": 99.71,
+          "maintainability": 99.71,
+          "performance": 92.39,
+          "data": 99.71,
+          "testing": 99.71,
+          "reliability": 99.71,
+          "security": 99.64,
+          "extensibility": 97.71
         },
         "moduleCount": 1
       },
       {
         "domainName": "telemetry",
-        "compositeScore": 99.25,
+        "compositeScore": 98.75,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 98,
-          "performance": 100,
-          "data": 99,
-          "testing": 100,
-          "reliability": 99.5,
-          "security": 99.86,
-          "extensibility": 97.26
+          "architecture": 99.69,
+          "maintainability": 97.69,
+          "performance": 99.69,
+          "data": 98.69,
+          "testing": 99.69,
+          "reliability": 99.19,
+          "security": 99.62,
+          "extensibility": 95
         },
         "moduleCount": 1
       },
       {
         "domainName": "trajectory",
-        "compositeScore": 99.2,
+        "compositeScore": 98.91,
         "pillars": {
-          "architecture": 99.56,
-          "maintainability": 98.2,
-          "performance": 99.97,
-          "data": 98.14,
-          "testing": 99.84,
-          "reliability": 99.95,
-          "security": 99.86,
-          "extensibility": 97.84
+          "architecture": 99.29,
+          "maintainability": 97.52,
+          "performance": 99.37,
+          "data": 98.77,
+          "testing": 99.56,
+          "reliability": 99.58,
+          "security": 99.63,
+          "extensibility": 97.61
         },
         "moduleCount": 1
       },
       {
         "domainName": "daemon",
-        "compositeScore": 98.92,
+        "compositeScore": 98.89,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 98.21,
-          "performance": 98.78,
-          "data": 97.9,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.86,
-          "extensibility": 96.13
+          "architecture": 99.7,
+          "maintainability": 98.31,
+          "performance": 98.42,
+          "data": 99.53,
+          "testing": 99.7,
+          "reliability": 99.58,
+          "security": 99.64,
+          "extensibility": 96.18
         },
         "moduleCount": 1
       },
       {
         "domainName": "utils",
-        "compositeScore": 99.64,
+        "compositeScore": 99.37,
         "pillars": {
-          "architecture": 99.4,
-          "maintainability": 99.9,
-          "performance": 100,
-          "data": 99.18,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.94,
-          "extensibility": 98.37
+          "architecture": 99.13,
+          "maintainability": 99.63,
+          "performance": 99.73,
+          "data": 98.91,
+          "testing": 99.73,
+          "reliability": 99.73,
+          "security": 99.69,
+          "extensibility": 98.1
         },
         "moduleCount": 1
       },
       {
         "domainName": "path",
-        "compositeScore": 99.99,
+        "compositeScore": 99.69,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 100,
-          "performance": 100,
-          "data": 100,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.86,
-          "extensibility": 100
+          "architecture": 99.7,
+          "maintainability": 99.7,
+          "performance": 99.7,
+          "data": 99.7,
+          "testing": 99.7,
+          "reliability": 99.7,
+          "security": 99.61,
+          "extensibility": 99.7
+        },
+        "moduleCount": 1
+      },
+      {
+        "domainName": "dictionaries",
+        "compositeScore": 99.74,
+        "pillars": {
+          "architecture": 99.74,
+          "maintainability": 99.74,
+          "performance": 99.74,
+          "data": 99.74,
+          "testing": 99.74,
+          "reliability": 99.74,
+          "security": 99.71,
+          "extensibility": 99.74
         },
         "moduleCount": 1
       },
       {
         "domainName": "protocol",
-        "compositeScore": 99.99,
+        "compositeScore": 99.71,
         "pillars": {
-          "architecture": 100,
-          "maintainability": 100,
-          "performance": 100,
-          "data": 100,
-          "testing": 100,
-          "reliability": 100,
-          "security": 99.91,
-          "extensibility": 100
+          "architecture": 99.72,
+          "maintainability": 99.72,
+          "performance": 99.72,
+          "data": 99.72,
+          "testing": 99.72,
+          "reliability": 99.72,
+          "security": 99.66,
+          "extensibility": 99.72
         },
         "moduleCount": 1
       }
@@ -1212,43 +1591,43 @@
   },
   "trajectory": {
     "runEloc": {
-      "processed": 201868,
-      "unique": 160259,
-      "changed": 33,
-      "semantic": 26,
+      "processed": 205447,
+      "unique": 164261,
+      "changed": 15546,
+      "semantic": 12064,
       "relocated": 0,
       "cosmetic": 0,
       "boilerplate": 0,
-      "added": 31,
-      "deleted": 2,
-      "modified": 2
+      "added": 3031,
+      "deleted": 12515,
+      "modified": 3031
     },
     "lifetime": {
       "weekId": "LIFETIME",
       "startMs": 1791102755050,
-      "endMs": 1794142425483,
-      "totalRuns": 477,
+      "endMs": 1795155634164,
+      "totalRuns": 479,
       "eloc": {
-        "processedTotal": 73745837,
-        "uniqueTotal": 160259,
-        "changedTotal": 1559747,
-        "semanticTotal": 1188831
+        "processedTotal": 74156731,
+        "uniqueTotal": 164261,
+        "changedTotal": 1590839,
+        "semanticTotal": 1212959
       },
       "qed": {
-        "mean": -0.043668,
+        "mean": -0.043486,
         "min": -3.5,
         "max": 0.18,
-        "kMean": -43.668
+        "kMean": -43.486
       },
       "debt": {
-        "totalAdded": 3621,
-        "totalResolved": 10020,
-        "totalRegressions": 124,
-        "netYield": 5.38,
-        "densityYield": 39.93
+        "totalAdded": 3861,
+        "totalResolved": 10111,
+        "totalRegressions": 166,
+        "netYield": 5.15,
+        "densityYield": 38.05
       },
       "meanCompositeScore": 98.93,
-      "gatePassRate": 92.46
+      "gatePassRate": 92.28
     },
     "isFirstBaseline": false
   }

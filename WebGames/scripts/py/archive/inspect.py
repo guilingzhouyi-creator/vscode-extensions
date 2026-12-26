@@ -134,6 +134,8 @@ def _check_archive_index_pointers(text: str) -> list[str]:
         issues.append("全宗归档索引缺失【02 前端施工档案卷 (DEV-FE)】聚合指针！")
     if cat_counts.get("DEV-ST", 0) > 0 and "03 短期施工档案卷" not in arch_section:
         issues.append("全宗归档索引缺失【03 短期施工档案卷 (DEV-ST)】聚合指针！")
+    if cat_counts.get("DEV-EV", 0) > 0 and "04 长期演进档案卷" not in arch_section:
+        issues.append("全宗归档索引缺失【04 长期演进档案卷 (DEV-EV)】聚合指针！")
     return issues
 
 
@@ -156,6 +158,7 @@ def _print_archived_inventory_summary(cat_counts: dict, st_cycles: list[Path]) -
     print(f"  · 01_施工路线图档案卷 (DEV-RM): {cat_counts.get('DEV-RM', 0)} 卷 ({cat_counts.get('DEV-RM', 0)*4} 阶段已封存)")
     print(f"  · 02_前端施工档案卷   (DEV-FE): {cat_counts.get('DEV-FE', 0)} 卷 ({cat_counts.get('DEV-FE', 0)*4} 阶段已封存)")
     print(f"  · 03_短期施工档案卷   (DEV-ST): {len(st_cycles)} 个周期已归档 (共 {cat_counts.get('DEV-ST', 0)} 卷)")
+    print(f"  · 04_长期演进档案卷   (DEV-EV): {cat_counts.get('DEV-EV', 0)} 卷")
     for c in st_cycles:
         vols_in_cycle = list(c.glob(GLOB_PHASE_DIR))
         print(f"    - {c.name}: {len(vols_in_cycle)} 卷")

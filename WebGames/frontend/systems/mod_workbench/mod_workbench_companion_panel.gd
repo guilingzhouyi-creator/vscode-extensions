@@ -2,7 +2,8 @@
 # 模块归属: Frontend / Systems (模组工坊系统 Mod Workbench)
 # 文件路径: res://frontend/systems/mod_workbench/mod_workbench_companion_panel.gd
 # 架构定位: Presentation Component / Companion Single-Step & Blackbox Dump Inspector
-# 依赖与触发: 上游: ModWorkbenchView | 下游: AgentPlaythroughSession, CompanionObserverBus, DesignTokens, UIIntermediary
+# 依赖与触发: 上游: ModWorkbenchView | 下游: AgentPlaythroughSession, CompanionObserverBus, DesignTokens,
+# UIIntermediary
 # 职责说明: 在工坊内部实时联动 AgentPlaythroughSession 进行单步推演与快照回滚，呈现 CompanionObserverBus 尾事件队列、黑匣子转储与热重载状态。
 # 退出语义与设计依据: 退出时自动注销 CompanionObserverBus 回调引用，避免跨生命周期悬挂信号
 # ==============================================================================

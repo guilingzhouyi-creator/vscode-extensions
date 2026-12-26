@@ -117,9 +117,32 @@ fn run_taxis(args: &[&str]) -> String {
 
 #[test]
 fn dispatch_decision_is_recorded_at_debug_but_not_at_the_default_level() {
-    // `bench` is used because it needs no repository and produces its decision record before any
-    // measurement, so the assertion does not depend on how long the machine takes.
-    let verbose = run_taxis(&["--log-level", "debug", "bench", "-m", "1", "--level", "1"]);
+    let verbose = run_taxis(&["--log-level", "debug", "version"]);
+    assert!(
+        verbose.contains("taxis[debug] taxis: dispatching 'version'"),
+        "a debug run must record which subcommand was dispatched, got:\n{verbose}"
+    );
+
+    let quiet = run_taxis(&["version"]);
+    assert!(
+        !quiet.contains("taxis[debug]") && !quiet.contains("taxis[info]"),
+        "the default level must stay quiet, otherwise every command leaks log noise into scripts, got:\n{quiet}"
+    );
+}
+
+#[cfg(feature = "dev-ops")]
+fn run_taxis_dev(args: &[&str]) -> String {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_taxis-dev"))
+        .args(args)
+        .output()
+        .expect("taxis-dev must be runnable");
+    String::from_utf8_lossy(&output.stderr).to_string()
+}
+
+#[cfg(feature = "dev-ops")]
+#[test]
+fn bench_dispatch_emits_measured_metric_at_debug_level() {
+    let verbose = run_taxis_dev(&["--log-level", "debug", "bench", "-m", "1", "--level", "1"]);
     assert!(
         verbose.contains("taxis[debug] taxis: dispatching 'bench'"),
         "a debug run must record which subcommand was dispatched, got:\n{verbose}"
@@ -128,28 +151,20 @@ fn dispatch_decision_is_recorded_at_debug_but_not_at_the_default_level() {
         verbose.contains("taxis[info] bench: measured"),
         "the measured-metric record must appear at debug, got:\n{verbose}"
     );
-
-    let quiet = run_taxis(&["bench", "-m", "1", "--level", "1"]);
-    assert!(
-        !quiet.contains("taxis[debug]") && !quiet.contains("taxis[info]"),
-        "the default level must stay quiet, otherwise every command leaks log noise into scripts, got:\n{quiet}"
-    );
 }
 
 #[test]
 fn log_level_flag_is_consumed_rather_than_dispatched_as_a_subcommand() {
-    // Before the flag was consumed, `--log-level debug bench` treated `debug` as the subcommand and
-    // the requested command never ran.
-    let stderr = run_taxis(&["--log-level", "debug", "bench", "-m", "1", "--level", "1"]);
+    let stderr = run_taxis(&["--log-level", "debug", "version"]);
     assert!(
-        stderr.contains("dispatching 'bench'"),
+        stderr.contains("dispatching 'version'"),
         "the command after --log-level must still be the one dispatched, got:\n{stderr}"
     );
 }
 
 #[test]
 fn off_silences_even_the_dispatch_record() {
-    let stderr = run_taxis(&["--log-level", "off", "bench", "-m", "1", "--level", "1"]);
+    let stderr = run_taxis(&["--log-level", "off", "version"]);
     assert!(
         !stderr.contains("taxis["),
         "--log-level off must suppress every record, got:\n{stderr}"

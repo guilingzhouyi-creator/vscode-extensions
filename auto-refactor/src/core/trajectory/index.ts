@@ -10,17 +10,17 @@
  */
 
 export * from './types';
-export * from './anomalyDetector';
+export * from './anomaly-detector';
 export * from './changeTrajectory';
-export * from './agentAttribution';
-export * from './agentCollisionDetector';
-export * from './intentConflictDetector';
-export * from './duplicateWorkAuditor';
-export * from './patchArbiter';
-export * from './multiAgentCoordinator';
-export * from './recipeTypes';
-export * from './recipeExtractor';
-export * from './regressionTrajectoryDetector';
+export * from './agent-attribution';
+export * from './agent-collision-detector';
+export * from './intent-conflict-detector';
+export * from './duplicate-work-auditor';
+export * from './patch-arbiter';
+export * from './multi-agent-coordinator';
+export * from './recipe-types';
+export * from './recipe-extractor';
+export * from './regression-trajectory-detector';
 export * from './eloc-types';
 export * from './block-fingerprint-cache';
 export * from './quality-efficiency-engine';

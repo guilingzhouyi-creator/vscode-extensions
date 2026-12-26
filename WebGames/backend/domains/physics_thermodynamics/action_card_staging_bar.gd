@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/action_card_staging_bar.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 维护参与者手牌待发栏（Staging Bar）队列、容量上限与满载溢出缓冲机制。 待发栏满载时第三时间轴绝不阻塞，依配置执行 DISCARD_OLDEST 或 CONVERT_AP。 配置由 config/domains/combat.json staging_bar 驱动，代码零硬编码。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
+# 职责说明: 维护参与者手牌待发栏（Staging Bar）队列、容量上限与满载溢出缓冲机制。 待发栏满载时第三时间轴绝不阻塞，依配置执行 DISCARD_OLDEST 或
+# CONVERT_AP。 配置由 config/domains/combat.json staging_bar 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -53,9 +55,11 @@ func enqueue_card(card: PhysicalVerbRegistry.CombatActionCardEntity) -> Dictiona
 	if card == null:
 		return {"success": false, "reason": "NULL_CARD"}
 
+	# 读取溢出处理策略并检查当前队列是否已达容量上限
 	var overflow_policy := GameConfig.get_string("domains.combat", "staging_bar/overflow_policy", "DISCARD_OLDEST")
 	var is_currently_full := cards.size() >= max_capacity
 
+	# 满载时按配置策略执行挤出或折算 AP，保障时间轴推进不阻塞
 	if is_currently_full:
 		total_overflow_count += 1
 		match overflow_policy:

@@ -33,7 +33,7 @@ pub fn print_reflog_help() {
 
 /// Dispatches `taxis reflog`.
 pub fn handle_reflog(ctx: &CliContext) {
-    let mut only_ref: Option<String> = None;
+    let mut only_ref_slice: Option<&str> = None;
     let mut limit = DEFAULT_REFLOG_LIMIT;
     let mut cursor = 0usize;
     while cursor < ctx.args.len() {
@@ -48,7 +48,7 @@ pub fn handle_reflog(ctx: &CliContext) {
                 let Some(value) = ctx.args.get(cursor) else {
                     fail_usage("reflog: --ref requires a reference name");
                 };
-                only_ref = Some(value.clone());
+                only_ref_slice = Some(value.as_str());
                 cursor += 1;
             }
             "-n" | "--max-count" => {
@@ -59,17 +59,18 @@ pub fn handle_reflog(ctx: &CliContext) {
                 cursor += 1;
             }
             other if other.starts_with("--ref=") => {
-                only_ref = Some(other["--ref=".len()..].to_string());
+                only_ref_slice = Some(&other["--ref=".len()..]);
             }
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("reflog: unknown option '{other}'"));
             }
             other if !other.is_empty() => {
-                only_ref = Some(other.to_string());
+                only_ref_slice = Some(other);
             }
             _ => {}
         }
     }
+    let only_ref: Option<String> = only_ref_slice.map(str::to_owned);
 
     let operations = match OperationGraph::load_or_init(&ctx.git_dir) {
         Ok(graph) => graph

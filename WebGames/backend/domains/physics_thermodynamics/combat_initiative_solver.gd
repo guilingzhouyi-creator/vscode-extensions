@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/combat_initiative_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 依据双方角色综合属性（敏捷/感知/等级加权 + 装备修正 + 状态增益 + 确定性抖动） 计算先手权与初始 AP 势能差值，并提供三级平局决胜（Tie-breaker）算法。 配置由 config/domains/combat.json initiative_model 驱动，代码零硬编码。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
+# 职责说明: 依据双方角色综合属性（敏捷/感知/等级加权 + 装备修正 + 状态增益 + 确定性抖动） 计算先手权与初始 AP 势能差值，并提供三级平局决胜（Tie-breaker）算法。
+# 配置由 config/domains/combat.json initiative_model 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -11,17 +13,27 @@
 class_name CombatInitiativeSolver
 extends RefCounted
 
+const DEFAULT_BASE_AGILITY: float = 10.0
+const DEFAULT_BASE_PERCEPTION: float = 10.0
+const DEFAULT_ZERO_FLOAT: float = 0.0
+const DEFAULT_WEIGHT_AGILITY: float = 1.0
+const DEFAULT_WEIGHT_PERCEPTION: float = 0.8
+const DEFAULT_WEIGHT_LEVEL: float = 0.5
+const DEFAULT_JITTER_MIN: int = -2
+const DEFAULT_JITTER_MAX: int = 2
+const DEFAULT_LEAD_ACTION_BONUS: int = 2
+
 ## ParticipantInitiativeSpec：参战者先攻规格参数模型
 class ParticipantInitiativeSpec extends RefCounted:
 	var participant_id: String = ""
 	var name: String = ""
 	var is_player: bool = true
-	var base_agility: float = 10.0
-	var base_perception: float = 10.0
+	var base_agility: float = DEFAULT_BASE_AGILITY
+	var base_perception: float = DEFAULT_BASE_PERCEPTION
 	var level: int = 1
-	var equip_speed_modifier: float = 0.0       # 装备重量/轻灵词缀加成
-	var temporary_buff_modifier: float = 0.0     # 状态栏速度/先手修正
-	var calculated_score: float = 0.0
+	var equip_speed_modifier: float = DEFAULT_ZERO_FLOAT       # 装备重量/轻灵词缀加成
+	var temporary_buff_modifier: float = DEFAULT_ZERO_FLOAT     # 状态栏速度/先手修正
+	var calculated_score: float = DEFAULT_ZERO_FLOAT
 	var initial_ap_bonus: int = 0
 	var is_first_mover: bool = false
 
@@ -47,12 +59,12 @@ class ParticipantInitiativeSpec extends RefCounted:
 		participant_initiative.participant_id = str(serialized_participant.get("participant_id", ""))
 		participant_initiative.name = str(serialized_participant.get("name", ""))
 		participant_initiative.is_player = bool(serialized_participant.get("is_player", true))
-		participant_initiative.base_agility = float(serialized_participant.get("base_agility", 10.0))
-		participant_initiative.base_perception = float(serialized_participant.get("base_perception", 10.0))
+		participant_initiative.base_agility = float(serialized_participant.get("base_agility", DEFAULT_BASE_AGILITY))
+		participant_initiative.base_perception = float(serialized_participant.get("base_perception", DEFAULT_BASE_PERCEPTION))
 		participant_initiative.level = int(serialized_participant.get("level", 1))
-		participant_initiative.equip_speed_modifier = float(serialized_participant.get("equip_speed_modifier", 0.0))
-		participant_initiative.temporary_buff_modifier = float(serialized_participant.get("temporary_buff_modifier", 0.0))
-		participant_initiative.calculated_score = float(serialized_participant.get("calculated_score", 0.0))
+		participant_initiative.equip_speed_modifier = float(serialized_participant.get("equip_speed_modifier", DEFAULT_ZERO_FLOAT))
+		participant_initiative.temporary_buff_modifier = float(serialized_participant.get("temporary_buff_modifier", DEFAULT_ZERO_FLOAT))
+		participant_initiative.calculated_score = float(serialized_participant.get("calculated_score", DEFAULT_ZERO_FLOAT))
 		participant_initiative.initial_ap_bonus = int(serialized_participant.get("initial_ap_bonus", 0))
 		participant_initiative.is_first_mover = bool(serialized_participant.get("is_first_mover", false))
 		return participant_initiative
@@ -91,12 +103,12 @@ static func evaluate_initiative(
 	initiative_result.seed_used = rng.get_state() if rng else 0
 	initiative_result.start_utc = int(Time.get_unix_time_from_system())
 
-	var agility_weight := GameConfig.get_float("domains.combat", "initiative_model/weight_agility", 1.0)
-	var perception_weight := GameConfig.get_float("domains.combat", "initiative_model/weight_perception", 0.8)
-	var level_weight := GameConfig.get_float("domains.combat", "initiative_model/weight_level", 0.5)
-	var jitter_min := GameConfig.get_int("domains.combat", "initiative_model/jitter_min", -2)
-	var jitter_max := GameConfig.get_int("domains.combat", "initiative_model/jitter_max", 2)
-	var action_points_lead_bonus := GameConfig.get_int("domains.combat", "initiative_model/lead_ap_bonus", 2)
+	var agility_weight := GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "initiative_model/weight_agility", DEFAULT_WEIGHT_AGILITY)
+	var perception_weight := GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "initiative_model/weight_perception", DEFAULT_WEIGHT_PERCEPTION)
+	var level_weight := GameConfig.get_float(GameConfigTables.DOMAINS_COMBAT, "initiative_model/weight_level", DEFAULT_WEIGHT_LEVEL)
+	var jitter_min := GameConfig.get_int(GameConfigTables.DOMAINS_COMBAT, "initiative_model/jitter_min", DEFAULT_JITTER_MIN)
+	var jitter_max := GameConfig.get_int(GameConfigTables.DOMAINS_COMBAT, "initiative_model/jitter_max", DEFAULT_JITTER_MAX)
+	var action_points_lead_bonus := GameConfig.get_int(GameConfigTables.DOMAINS_COMBAT, "initiative_model/lead_ap_bonus", DEFAULT_LEAD_ACTION_BONUS)
 
 	var player_base := player.base_agility * agility_weight + player.base_perception * perception_weight + float(player.level) * level_weight
 	var enemy_base := enemy.base_agility * agility_weight + enemy.base_perception * perception_weight + float(enemy.level) * level_weight

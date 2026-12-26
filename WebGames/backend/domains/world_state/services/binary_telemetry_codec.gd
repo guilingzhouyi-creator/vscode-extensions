@@ -2,9 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/binary_telemetry_codec.gd
 # 架构定位: Domain Service / Compact Binary Telemetry Codec
-# 依赖与触发: 上游: AgentHudSliceBridge, LLM Client | 下游: StreamPeerBuffer, Agent DTOs | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AgentHudSliceBridge, LLM Client | 下游: StreamPeerBuffer, Agent DTOs | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 面向 Agent 遥测数据包的高性能紧凑二进制编解码器。
-#           基于 Godot 4.7 原生 PackedByteArray 与 StreamPeerBuffer，将 2KB+ 字典压缩至 100 字节以内，实现 10x 编解码吞吐提升与双向无损 round-trip。
+# 基于 Godot 4.7 原生 PackedByteArray 与 StreamPeerBuffer，将 2KB+ 字典压缩至 100 字节以内，实现 10x 编解码吞吐提升与双向无损
+# round-trip。
 # 退出语义与设计依据: PackedByteArray 紧凑二进制编码契约 (Inv-BINARY-CODEC-EQUIVALENCE-6, Inv-BINARY-SIZE-BUDGET-4)
 # ==============================================================================
 
@@ -69,6 +71,7 @@ const CODE_TO_PHASE: Dictionary = {
 static var _scratch_encoder: StreamPeerBuffer = null
 static var _scratch_decoder: StreamPeerBuffer = null
 
+## 获取并复用小端序二进制编码器复用缓冲区
 static func _get_encoder() -> StreamPeerBuffer:
 	if _scratch_encoder == null:
 		_scratch_encoder = StreamPeerBuffer.new()
@@ -77,6 +80,7 @@ static func _get_encoder() -> StreamPeerBuffer:
 	_scratch_encoder.seek(0)
 	return _scratch_encoder
 
+## 获取并复用小端序二进制解码器复用缓冲区
 static func _get_decoder(bytes: PackedByteArray) -> StreamPeerBuffer:
 	if _scratch_decoder == null:
 		_scratch_decoder = StreamPeerBuffer.new()
@@ -227,6 +231,7 @@ static func decode_from_bytes(
 
 	return packet
 
+## 从二进制流解码单条因果差分条目（支持复用已有 DTO 实例）
 static func _decode_causal_delta_entry(stream_buffer: StreamPeerBuffer, reused_delta: HudCausalDeltaDTO = null) -> HudCausalDeltaDTO:
 	var field_code: int = stream_buffer.get_u8()
 	var delta_amount: float = stream_buffer.get_float()
@@ -235,6 +240,7 @@ static func _decode_causal_delta_entry(stream_buffer: StreamPeerBuffer, reused_d
 	delta.delta_amount = delta_amount
 	return delta
 
+## 从二进制流解码单条可执行行动指令条目（支持复用已有 DTO 实例）
 static func _decode_action_directive_entry(stream_buffer: StreamPeerBuffer, reused_directive: AgentActionDirectiveDTO = null) -> AgentActionDirectiveDTO:
 	var directive_code: int = stream_buffer.get_u8()
 	var executable_marker: int = stream_buffer.get_u8()

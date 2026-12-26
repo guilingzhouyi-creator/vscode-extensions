@@ -2,9 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/dto/character_creation_presentation_dto.gd
 # 架构定位: Data Transfer Object (DTO)
-# 依赖与触发: 上游: AuthoritativeReincarnationSolver / Orchestrator | 下游: Gateway / Client / UI | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: AuthoritativeReincarnationSolver / Orchestrator | 下游: Gateway / Client / UI
+#   配置: config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 角色创建完成与权威解算后的表现层传输对象；汇聚六维雷达、身世描述、种族名称、生理概况、钱包与新手装备展示数据。
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## CharacterCreationPresentationDTO：Data Transfer Object (DTO)
@@ -79,6 +80,7 @@ static func from_dto(serialized_presentation: Dictionary) -> CharacterCreationPr
 	var presentation_dto := CharacterCreationPresentationDTO.new()
 	if serialized_presentation.is_empty():
 		return presentation_dto
+	# 1. 还原角色身份、身世与种族标量展示字段
 	presentation_dto.character_id = str(serialized_presentation.get("character_id", ""))
 	presentation_dto.character_name = str(serialized_presentation.get("character_name", ""))
 	presentation_dto.origin_id = str(serialized_presentation.get("origin_id", ""))
@@ -88,6 +90,7 @@ static func from_dto(serialized_presentation: Dictionary) -> CharacterCreationPr
 	presentation_dto.race_name = str(serialized_presentation.get("race_name", ""))
 	presentation_dto.gender = str(serialized_presentation.get("gender", ""))
 
+	# 2. 深拷贝还原六维雷达、生理摘要、钱包与初始装备集合
 	var raw_attributes: Variant = serialized_presentation.get("attributes_radar", {})
 	if raw_attributes is Dictionary:
 		presentation_dto.attributes_radar = (raw_attributes as Dictionary).duplicate(true)

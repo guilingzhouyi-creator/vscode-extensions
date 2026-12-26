@@ -28,44 +28,33 @@ pub use fg_algorithms as algorithms;
 pub use fg_core as core;
 pub use fg_gate as gate;
 pub use fg_index as index;
+pub use fg_native as native;
 pub use fg_object as object;
 pub use fg_pools as pools;
 pub use fg_storage as storage;
 pub use fg_topology as fractal;
 pub use fg_transport as server;
 
-// Backwards-compatible modular namespaces
-pub mod cas {
-    pub use fg_algorithms::cdc::*;
-    pub use fg_storage::cas_backend::*;
-    pub use fg_storage::cas_bridge::*;
-}
-
-pub mod error {
-    pub use fg_core::error::*;
-}
-
-pub mod reclaimer {
-    pub use fg_core::traits::reclaimer::*;
-    pub use fg_gate::quota_governor::*;
-    pub use fg_pools::sandbox_pool::*;
-    pub use fg_pools::worktree_pool::*;
-}
-
 // Flat primary exports
-pub use fg_core::constants;
+pub use fg_core::constants::{
+    self, default_worker_concurrency, DaemonRuntimeLimits, HookBlobLimits,
+};
+pub use fg_core::diagnostics;
 pub use fg_core::error::{FractalError, FractalResult};
 pub use fg_core::models::{
     ActorIdentity, AgentCommitMeta, AgentPushContext, AuditHashChain, AuditIkceVerdict,
     AuditRecord, AuditScore, AuditTkcvVerdict, AuthorityTier, AutoQualityScoreEnvelope,
     BlackboardCollision, BlockProvenanceEntry, BlockProvenanceParams, BranchEnforcementTier,
     BranchPolicySpec, CardBlackboard, ChangeId, ConflictPresentationMode, DiffCoherenceMode,
-    ElevationAttestation, EnforcementTier, FileMode, FileUid, FractalSubLease, GitSignature,
-    IndexStage, IntentLease, LeaseStatus, MutationBudget, Oid, PraxisCardContext, ProjectLease,
-    ProjectLeaseCache, ProvenanceLedger, QuarantineRegistry, RegistrationOrigin, ReservationStatus,
-    ReservedFileToken, SealedPolicyPayload, SliceAuthorization, StagedPromotionRequest,
-    StagedPromotionStatus, SubAuthorizationZone, TaxisPolicy, UnsignedAuditRecordParams,
-    ValidatedCommitWitness, AUDIT_RECORD_BYTE_BUDGET, GENESIS_PREV_HASH,
+    ElevationAttestation, EnforcementTier, ExtensionRule, FileArtifactKind, FileMode,
+    FileTaxonomyPolicy, FileUid, FractalLimitOverrides, FractalSubLease, GitSignature,
+    GlobalQuotaOverride, IndexStage, IntentLease, LeaseStatus, MutationBudget, Oid,
+    PraxisCardContext, ProjectLease, ProjectLeaseCache, ProjectionBudgetPolicy, ProjectionScope,
+    ProjectionTier, ProvenanceLedger, QuarantineRegistry, RegistrationOrigin, ReservationStatus,
+    ReservedFileToken, ResolvedFilePolicy, SealedPolicyPayload, SliceAuthorization,
+    StagedPromotionRequest, StagedPromotionStatus, SubAuthorizationZone, TaxisPolicy,
+    TierBatchPolicy, TierLimitOverride, UnsignedAuditRecordParams, ValidatedCommitWitness,
+    AUDIT_RECORD_BYTE_BUDGET, GENESIS_PREV_HASH,
 };
 pub use fg_core::traits::{
     AgentWorktreeHandle, GateVerdict, GateVerifier, OdbStore, ReclamationAudit, RefStore,
@@ -96,6 +85,7 @@ pub use fg_algorithms::merge::{
     CanonicalMergeResult, ConflictEntry, FastPathMerge, TextMergeResult, TextThreeWayMerge,
     ThreeWayMerge, ThreeWayMergeResult, VirtualMergeBaseSynthesizer,
 };
+#[cfg(feature = "bench")]
 pub use fg_algorithms::synthetic::{
     generate_commit_chain, generate_diamond_dag, generate_monorepo_trees, SyntheticCommitChain,
     SyntheticDag, SyntheticMonorepo,
@@ -105,17 +95,12 @@ pub use fg_algorithms::traverse::{DagWalker, FastOidHasher, FastOidSet};
 // Pool exports
 pub use fg_pools::buffer_pool::{BufferSizeClass, PageBufferPool};
 pub use fg_pools::lru_cache::ByteLruCache;
-pub use fg_pools::object_pool::{RecyclePool, Resettable};
-pub use fg_pools::sandbox_pool::{SandboxPool, SandboxSlot};
-pub use fg_pools::worktree_pool::{WorktreeDescriptor, WorktreeMode, WorktreePool};
 
 // Storage exports
 pub use fg_storage::backends::{
     IdxWriter, MultiPackIndex, OdbRouter, PackFile, PackIndex, PackLocation, PackWriter,
     PackedObject,
 };
-pub use fg_storage::cas_backend::CasBackend;
-pub use fg_storage::cas_bridge::{CasFileDescriptor, CasToGitMaterializer, MaterializeRequest};
 pub use fg_storage::commit_graph::{CommitGraphEntry, CommitGraphReader, CommitGraphWriter};
 pub use fg_storage::commit_materializer::{
     materialize_commit, persist_commit_object, persist_index_tree, read_full_tree_entries,
@@ -135,10 +120,7 @@ pub use fg_topology::blackboard::{DiskBlackboardStore, BLACKBOARD_DIR};
 pub use fg_topology::conflict_tree::{
     AgentConflictSliceReport, ConflictSlice, ConflictTreeManager,
 };
-pub use fg_topology::history_rollup::{
-    CardMilestoneRecord, HierarchicalHistoryRollup, HierarchicalRollupFolder, MilestoneRollupEntry,
-    PyramidFolder,
-};
+pub use fg_topology::history_rollup::{HierarchicalHistoryRollup, MilestoneRollupEntry};
 pub use fg_topology::operation::{Operation, OperationGraph, OperationMetadata, RepoViewSnapshot};
 pub use fg_topology::project_store::{DiskProjectStore, PROJECTS_CACHE_FILE, PROJECTS_DIR};
 pub use fg_topology::promotion_ledger::{PromotionLedgerData, PromotionStagingLedger};
@@ -165,7 +147,6 @@ pub use fg_gate::branch_guard::{
 };
 pub use fg_gate::canary::{
     CanaryConfig, CanaryReport, KernelCanaryEngine, MutantDescriptor, MutationKind,
-    ShadowCanaryEngine,
 };
 pub use fg_gate::commit_guard::CommitMessageGuard;
 pub use fg_gate::conflict_guard::ConflictGuard;
@@ -173,8 +154,9 @@ pub use fg_gate::credit::{
     AgentCreditController, AgentCreditScore, QuarantineRecord, QuarantineRequestParams,
     QuarantineStatus,
 };
-pub use fg_gate::git_hook::{
-    hook_argument_path, GitHookOutcome, GitHookRunner, GitHookStatus, HookConfig,
+pub use fg_gate::diff_bounds::{
+    CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, EvaluatedArtifactEntry,
+    SingleFile5dBounds, TierBatchInput,
 };
 pub use fg_gate::hook::{
     CommitGovernanceHook, ElevationPromotionGateHook, FractalHook, HookContext, HookPipeline,
@@ -182,13 +164,19 @@ pub use fg_gate::hook::{
 };
 pub use fg_gate::policy_floor::{PolicyFloor, PolicyVaultHealth};
 pub use fg_gate::pre_receive::PreReceiveGuard;
+pub use fg_gate::projection_quota::{
+    ProjectionMaterializationMode, ProjectionQuotaRequest, ProjectionQuotaVerdict,
+};
 pub use fg_gate::quota_governor::QuotaGovernor;
 pub use fg_gate::verifier::{
     KernelAstVerifier, VerifierConfig, VerifierViolation, ViolationSeverity,
 };
+pub use fg_gate::worktree_scope_hook::{WorktreeScopeHook, WorktreeScopeInput};
 
 // Benchmark & Performance Ratchet exports
 pub mod audit_runner;
+#[cfg(feature = "bench")]
 pub mod bench;
 pub mod pathspec;
+#[cfg(feature = "bench")]
 pub use bench::{BaselineComparisonVerdict, BenchmarkLevel, BenchmarkMetric, TaxisBenchmarkSuite};

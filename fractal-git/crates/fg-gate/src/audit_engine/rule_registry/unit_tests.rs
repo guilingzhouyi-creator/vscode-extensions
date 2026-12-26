@@ -31,6 +31,13 @@ mod tests {
         assert!(is_test_code_path("benches/perf.rs"));
         assert!(is_test_code_path("src/app.spec.ts"));
         assert!(is_test_code_path("tests.rs"));
+        assert!(is_test_code_path(
+            "crates/fg-storage/src/backends/odb_router_tests.rs"
+        ));
+        assert!(is_test_code_path(
+            "crates/fg-algorithms/src/succinct/tests/succinct_json_test.rs"
+        ));
+        assert!(is_test_code_path("crates/fg-core/src/sample_test.rs"));
         assert!(is_test_or_fixture_path("fixtures/mock.json"));
         assert!(is_test_or_fixture_path(
             "src/fixtures/parity-mixed/unsafe-sample.ts"
@@ -40,6 +47,30 @@ mod tests {
         assert!(!is_test_or_fixture_path("src/engine.rs"));
         assert_eq!(SourceLanguage::detect("src/main.rs"), SourceLanguage::Rust);
         assert_eq!(SourceLanguage::detect("a.TSX"), SourceLanguage::TypeScript);
+        assert_eq!(
+            SourceLanguage::detect("mod.mts"),
+            SourceLanguage::TypeScript
+        );
+        assert_eq!(
+            SourceLanguage::detect("mod.cts"),
+            SourceLanguage::TypeScript
+        );
+        assert_eq!(
+            SourceLanguage::detect("scripts/bad.js"),
+            SourceLanguage::TypeScript
+        );
+        assert_eq!(
+            SourceLanguage::detect("scripts/bad.jsx"),
+            SourceLanguage::TypeScript
+        );
+        assert_eq!(
+            SourceLanguage::detect("scripts/bad.mjs"),
+            SourceLanguage::TypeScript
+        );
+        assert_eq!(
+            SourceLanguage::detect("scripts/bad.cjs"),
+            SourceLanguage::TypeScript
+        );
         assert_eq!(SourceLanguage::detect("helper.py"), SourceLanguage::Python);
         assert_eq!(SourceLanguage::detect("gate.ps1"), SourceLanguage::Shell);
         assert_eq!(SourceLanguage::detect("actor.gd"), SourceLanguage::GdScript);

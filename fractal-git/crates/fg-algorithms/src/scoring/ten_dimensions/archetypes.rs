@@ -61,7 +61,72 @@ impl ProjectArchetype {
     }
 }
 
-/// Tunes quality dimension weights with mass invariance matching `ArchetypeWeightTuner`.
+/// Normalizes a 10-element non-negative weight vector using Largest-Remainder (Hamilton)
+/// simplex allocation at 6-decimal (`1e-6`) resolution so the output sums to `target_mass`.
+#[must_use]
+pub fn normalize_simplex_weights(raw: [f64; 10], target_mass: f64) -> [f64; 10] {
+    const MICRO_SCALE: f64 = 1_000_000.0;
+    let safe_target = if target_mass.is_finite() && target_mass > 0.0 {
+        target_mass
+    } else {
+        1.0
+    };
+    let mut sum_raw = 0.0_f64;
+    let mut clean = [0.0_f64; 10];
+    for idx in 0..10 {
+        let v = if raw[idx].is_finite() && raw[idx] > 0.0 {
+            raw[idx]
+        } else {
+            0.0
+        };
+        clean[idx] = v;
+        sum_raw += v;
+    }
+    if sum_raw <= 0.0 {
+        return raw;
+    }
+
+    let target_micro = (safe_target * MICRO_SCALE).round() as i64;
+    let scale = (safe_target * MICRO_SCALE) / sum_raw;
+    let mut floors = [0_i64; 10];
+    let mut remainders = [(0usize, 0.0_f64); 10];
+    let mut allocated = 0_i64;
+    for idx in 0..10 {
+        let exact = clean[idx] * scale;
+        let base_unit = exact.floor();
+        floors[idx] = base_unit as i64;
+        remainders[idx] = (idx, exact - base_unit);
+        allocated += floors[idx];
+    }
+
+    let deficit = target_micro - allocated;
+    if deficit > 0 {
+        remainders.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &(orig_idx, _) in remainders.iter().take(deficit as usize) {
+            floors[orig_idx] += 1;
+        }
+    } else if deficit < 0 {
+        remainders.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut excess = (-deficit) as usize;
+        for &(orig_idx, _) in &remainders {
+            if excess == 0 {
+                break;
+            }
+            if floors[orig_idx] > 0 {
+                floors[orig_idx] -= 1;
+                excess -= 1;
+            }
+        }
+    }
+
+    let mut out = [0.0_f64; 10];
+    for idx in 0..10 {
+        out[idx] = (floors[idx] as f64) / MICRO_SCALE;
+    }
+    out
+}
+
+/// Tunes quality dimension weights with exact Hamilton simplex mass invariance.
 #[must_use]
 pub fn tune_archetype_weights(
     archetype: ProjectArchetype,
@@ -70,32 +135,16 @@ pub fn tune_archetype_weights(
     if archetype == ProjectArchetype::DefaultBalanced {
         return base;
     }
-    let round6 = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
     let muls = archetype.multipliers();
-    let (mut base_mass, mut unnorm_mass, mut unnorm) = (0.0, 0.0, [0.0_f64; 10]);
+    let mut base_mass = 0.0_f64;
+    let mut unnorm = [0.0_f64; 10];
     for idx in 0..10 {
         base_mass += base.values[idx];
         unnorm[idx] = base.values[idx] * muls[idx];
-        unnorm_mass += unnorm[idx];
     }
-    if unnorm_mass <= 0.0 {
-        return base;
+    QualityWeightVector {
+        values: normalize_simplex_weights(unnorm, base_mass),
     }
-    let scale = base_mass / unnorm_mass;
-    let (mut rounded, mut rounded_mass) = ([0.0_f64; 10], 0.0);
-    for idx in 0..10 {
-        rounded[idx] = round6(unnorm[idx] * scale);
-        rounded_mass += rounded[idx];
-    }
-    if rounded_mass <= 0.0 {
-        return base;
-    }
-    let corr = base_mass / rounded_mass;
-    let mut out = [0.0_f64; 10];
-    for idx in 0..10 {
-        out[idx] = round6(rounded[idx] * corr);
-    }
-    QualityWeightVector { values: out }
 }
 
 const EXACT_RULE_DIM: &[(&str, QualityDimension)] = &[

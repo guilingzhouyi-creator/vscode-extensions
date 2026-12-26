@@ -3,7 +3,7 @@
 > **所属层级**：L3 增量计算与向量化 Diff (`docs/03-incremental-and-diff/`)  
 > **代码真源**：  
 > - 环形缓冲与淘汰持久化：[`src/core/ring-buffer.ts`](../../src/core/ring-buffer.ts)  
-> - 语义富集器：[`src/core/praxis/semanticEnricher.ts`](../../src/core/praxis/semanticEnricher.ts)  
+> - 语义富集器：[`src/core/praxis/semantic-enricher.ts`](../../src/core/praxis/semantic-enricher.ts)  
 > - 差分治理门面：[`src/core/praxis/diffGovernance.ts`](../../src/core/praxis/diffGovernance.ts)  
 > - SPI 契约定义：[`src/core/praxis/contracts.ts`](../../src/core/praxis/contracts.ts)
 
@@ -95,7 +95,7 @@ private evictHunk(hunk: ReviewDiffHunk): void {
 
 ## 3. `SemanticPraxisContextEnricher` 语义富集机制
 
-位于 [`src/core/praxis/semanticEnricher.ts`](../../src/core/praxis/semanticEnricher.ts) 的富集器实现了 `IPraxisContextEnricher` 契约，对每个待审查的 `ReviewDiffHunk` 实施三步增强：
+位于 [`src/core/praxis/semantic-enricher.ts`](../../src/core/praxis/semantic-enricher.ts) 的富集器实现了 `IPraxisContextEnricher` 契约，对每个待审查的 `ReviewDiffHunk` 实施三步增强：
 
 ### 3.1 步骤一：外围符号锚定
 

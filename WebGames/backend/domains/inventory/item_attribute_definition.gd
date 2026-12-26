@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/inventory/item_attribute_definition.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/inventory.json | 信号: EventBus 领域广播
-# 职责说明: 定义解耦后的 Attribute UID、ABC 分类、计算类型、非负上下界及词缀互斥/协同标签。 分类/计算类型枚举双形态解析，value_min 非负钳制（Inv-VD-3 区间有序）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/inventory.json | 信号: EventBus 领域广播
+# 职责说明: 定义解耦后的 Attribute UID、ABC 分类、计算类型、非负上下界及词缀互斥/协同标签。 分类/计算类型枚举双形态解析，value_min 非负钳制（Inv-VD-3
+# 区间有序）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -57,6 +59,7 @@ static func from_dto(serialized_definition: Dictionary) -> ItemAttributeDefiniti
 	if serialized_definition == null:
 		return definition
 
+	# 1. 解析基础标识与 ABC 分类枚举
 	definition.attribute_uid = str(serialized_definition.get("attribute_uid", ""))
 	definition.canonical_id = str(serialized_definition.get("canonical_id", ""))
 
@@ -69,6 +72,7 @@ static func from_dto(serialized_definition: Dictionary) -> ItemAttributeDefiniti
 		_:
 			definition.category = AttributeCategory.INCREMENT
 
+	# 2. 解析目标属性与计算类型枚举
 	definition.target_stat = str(serialized_definition.get("target_stat", ""))
 
 	var calculation_text := str(serialized_definition.get("calculation_type", "FLAT_ADD")).to_upper()
@@ -82,6 +86,7 @@ static func from_dto(serialized_definition: Dictionary) -> ItemAttributeDefiniti
 		_:
 			definition.calculation_type = CalculationType.FLAT_ADD
 
+	# 3. 钳制非负下界与分数，并深拷贝条件和标签集合
 	definition.base_value = float(serialized_definition.get("base_value", 0.0))
 	definition.value_min = maxf(0.0, float(serialized_definition.get("value_min", 0.0)))
 	definition.value_max = float(serialized_definition.get("value_max", 99999.0))
@@ -94,6 +99,7 @@ static func from_dto(serialized_definition: Dictionary) -> ItemAttributeDefiniti
 
 ## 序列化属性定义为字典（枚举转字符串 + 数组深拷贝）
 func to_dto() -> Dictionary:
+	# 1. 将分类与计算类型枚举转换为字符串标签
 	var category_text := "INCREMENT"
 	match category:
 		AttributeCategory.DECREMENT:
@@ -110,6 +116,7 @@ func to_dto() -> Dictionary:
 		CalculationType.TAG_TRIGGER:
 			calculation_text = "TAG_TRIGGER"
 
+	# 2. 组装只读字典快照并深拷贝嵌套容器
 	return {
 		"attribute_uid": attribute_uid,
 		"canonical_id": canonical_id,

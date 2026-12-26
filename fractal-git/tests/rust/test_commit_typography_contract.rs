@@ -32,14 +32,14 @@ fn compliant_message() -> String {
 
 #[test]
 fn compliant_message_passes() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let result = CommitMessageGuard::parse_and_verify(&compliant_message(), &policy, None);
     assert!(result.is_ok(), "baseline must pass: {:?}", result.err());
 }
 
 #[test]
 fn fabricated_rule_identifier_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = compliant_message().replace("长期技术档案", "ABC-XYZ-999 无法解析的技术档案");
     let error = CommitMessageGuard::parse_and_verify(&message, &policy, None)
         .err()
@@ -53,7 +53,7 @@ fn fabricated_rule_identifier_is_rejected() {
 
 #[test]
 fn registered_rule_citation_survives() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = compliant_message().replace("长期技术档案", "FGT-MSG-002 规定的技术档案");
     let result = CommitMessageGuard::parse_and_verify(&message, &policy, None);
     assert!(
@@ -65,7 +65,7 @@ fn registered_rule_citation_survives() {
 
 #[test]
 fn external_standard_citation_survives() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = compliant_message().replace("长期技术档案", "RFC-3629 规定的技术档案");
     let result = CommitMessageGuard::parse_and_verify(&message, &policy, None);
     assert!(
@@ -77,7 +77,7 @@ fn external_standard_citation_survives() {
 
 #[test]
 fn decorative_emoji_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = compliant_message().replace("技术档案", "技术档案 🚀");
     let error = CommitMessageGuard::parse_and_verify(&message, &policy, None)
         .err()
@@ -91,7 +91,7 @@ fn decorative_emoji_is_rejected() {
 
 #[test]
 fn zero_width_character_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = compliant_message().replace("技术档案", "技术\u{200B}档案");
     let error = CommitMessageGuard::parse_and_verify(&message, &policy, None)
         .err()
@@ -106,7 +106,7 @@ fn zero_width_character_is_rejected() {
 #[test]
 fn inherited_rewrite_message_survives_the_light_contract() {
     let floor = PolicyFloor::governed_default();
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let inherited = "feat(core): 新增槽位解析\n\n[Project] fractal-git\n";
     let result = verify_rewrite_message(&policy, &floor, inherited, MessageOrigin::Inherited, None);
     assert!(
@@ -119,7 +119,7 @@ fn inherited_rewrite_message_survives_the_light_contract() {
 #[test]
 fn inherited_rewrite_message_with_marker_is_rejected() {
     let floor = PolicyFloor::governed_default();
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let inherited = "feat(core): 新增槽位解析 TODO 待补充\n";
     let result = verify_rewrite_message(&policy, &floor, inherited, MessageOrigin::Inherited, None);
     assert!(
@@ -131,7 +131,7 @@ fn inherited_rewrite_message_with_marker_is_rejected() {
 #[test]
 fn synthesized_stash_subject_is_not_rejected_for_containing_wip() {
     let floor = PolicyFloor::governed_default();
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let synthesized = "WIP on main: abc1234 feat(core): 新增槽位解析";
     let result = verify_rewrite_message(
         &policy,
@@ -173,7 +173,7 @@ fn downgrade_below_the_floor_is_refused() {
 
 #[test]
 fn registered_special_rules_survive_typography_check() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     for registered_rule in [
         "LAY-CYCLE",
         "HC-SECRET",
@@ -197,7 +197,7 @@ fn registered_special_rules_survive_typography_check() {
 
 #[test]
 fn external_standards_prefixes_survive() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     for standard in ["HTTP-2", "TLS-13", "AES-256", "UTF-8", "RFC-3629"] {
         let message = compliant_message().replace("RFC-3629", standard);
         let res = CommitMessageGuard::parse_and_verify(&message, &policy, None);
@@ -211,7 +211,7 @@ fn external_standards_prefixes_survive() {
 
 #[test]
 fn fabricated_lay_and_hc_and_l_rules_are_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     for fabricated in [
         "LAY-FAKE-CYCLE",
         "HC-NONEXISTENT",

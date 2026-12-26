@@ -25,8 +25,16 @@ use super::common::{fail_io, find_arg_value, print_json, CliContext};
 /// Directory holding the frozen baselines, relative to the crate root.
 const BASELINE_DIR: &str = "baselines";
 
+#[path = "bench_simd.rs"]
+mod bench_simd;
+
 /// Dispatches benchmark suite execution, baseline persistence, and regression verification.
 pub fn handle_bench(ctx: &CliContext) {
+    if ctx.args.iter().any(|arg| arg == "--simd") {
+        bench_simd::handle_simd_bench(ctx);
+        return;
+    }
+
     let level = parse_bench_level(&ctx.args);
     let is_e2e = level == BenchmarkLevel::Level4E2E
         || ctx.args.iter().any(|arg| {
@@ -35,6 +43,16 @@ pub fn handle_bench(ctx: &CliContext) {
 
     if is_e2e {
         super::bench_e2e::handle_e2e_bench(ctx);
+        return;
+    }
+
+    if ctx.args.iter().any(|arg| arg == "--cache") {
+        let report = fractal_git::bench::cache_bench::run_cache_benchmark_suite();
+        if ctx.json_mode {
+            print_json(&report);
+        } else {
+            fractal_git::bench::cache_bench::print_cache_bench_table(&report);
+        }
         return;
     }
 
@@ -98,7 +116,7 @@ fn save_bench_baseline(save_file: &Path, suite: &TaxisBenchmarkSuite) {
         Ok(serialized) => serialized,
         Err(json_err) => fail_io("serialize benchmark baseline", json_err),
     };
-    if let Err(write_err) = std::fs::write(save_file, json) {
+    if let Err(write_err) = std::fs::write(save_file, format!("{json}\n")) {
         fail_io(
             format!("save baseline to '{}'", save_file.display()),
             write_err,
@@ -274,14 +292,26 @@ fn render_bench_results(ctx: &CliContext, suite: &TaxisBenchmarkSuite) {
         "Benchmark Metric", "Iters", "Avg Latency", "Throughput"
     );
     println!("{}", "-".repeat(78));
+    let mut latency_str = String::with_capacity(24);
     for metric in &suite.metrics {
-        let latency_str = if metric.avg_latency_ns < 1000 {
-            format!("{} ns", metric.avg_latency_ns)
+        use std::fmt::Write as _;
+
+        latency_str.clear();
+        if metric.avg_latency_ns < 1000 {
+            let _ = write!(latency_str, "{} ns", metric.avg_latency_ns);
         } else if metric.avg_latency_ns < 1_000_000 {
-            format!("{:.2} us", metric.avg_latency_ns as f64 / 1000.0)
+            let _ = write!(
+                latency_str,
+                "{:.2} us",
+                metric.avg_latency_ns as f64 / 1000.0
+            );
         } else {
-            format!("{:.2} ms", metric.avg_latency_ns as f64 / 1_000_000.0)
-        };
+            let _ = write!(
+                latency_str,
+                "{:.2} ms",
+                metric.avg_latency_ns as f64 / 1_000_000.0
+            );
+        }
         println!(
             "{:<36} {:>8} {:>14} {:>14.0} op/s",
             metric.name, metric.iterations, latency_str, metric.ops_per_sec

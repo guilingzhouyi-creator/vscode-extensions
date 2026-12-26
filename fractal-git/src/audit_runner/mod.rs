@@ -11,6 +11,7 @@
 //!   unwrapped panic paths.
 
 mod binding;
+pub mod cache;
 mod cai_eval;
 mod eval;
 mod evidence;
@@ -18,10 +19,13 @@ mod hex_codec;
 mod metrics;
 mod report;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ast-gate"))]
 mod unit_tests;
 
-use fg_algorithms::scoring::ProjectArchetype;
+use fg_algorithms::scoring::{
+    DriftReport, ElasticDebtEvaluation, ProjectArchetype, QualityUncertaintyBreakdown,
+    TailRiskEnvelope,
+};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::quality_contracts::{
     AnalysisEvidence, ReceiptPayloadDecision, TrustedReviewReceipt,
@@ -30,7 +34,7 @@ use fg_core::models::quality_encoding::verify_canonical_review;
 use fg_core::models::{AuthoritySecret, Oid};
 use fg_gate::audit_engine::SnapshotFileSlice;
 
-pub use eval::evaluate_and_seal_snapshot;
+pub use eval::{evaluate_and_seal_snapshot, evaluate_and_seal_snapshot_with_mode};
 
 /// Default receipt validity TTL (1 hour in milliseconds).
 pub const DEFAULT_AUDIT_RECEIPT_TTL_MS: u64 = 3_600_000;
@@ -102,6 +106,14 @@ pub struct NativeAuditOutcome {
     pub info_count: usize,
     /// Total effective lines evaluated across candidate files.
     pub total_eloc: usize,
+    /// Calibrated 10-dimension & composite delta-method 95% credible intervals.
+    pub uncertainty: QualityUncertaintyBreakdown,
+    /// Cornish-Fisher & CVaR-95 tail risk envelope for score trajectories.
+    pub tail_risk: TailRiskEnvelope,
+    /// Online Page-Hinkley & EWMA drift report for historical composite scores.
+    pub drift_report: DriftReport,
+    /// Scale- and health-aware elastic technical debt budget evaluation.
+    pub elastic_debt: ElasticDebtEvaluation,
 }
 
 /// Verifies a sealed `TrustedReviewReceipt` for promotion gating against target tree & secret.
@@ -132,6 +144,23 @@ pub fn verify_sealed_receipt_for_promotion(
             "receipt snapshot tree '{}' does not match candidate tree '{}'",
             receipt.payload.binding.snapshot.tree.value,
             expected_tree_oid.to_hex()
+        )));
+    }
+    if !matches!(
+        receipt.payload.issuer.as_str(),
+        "taxis-kernel-native-audit" | "taxis-ring1-ingest"
+    ) {
+        return Err(FractalError::PolicyViolation(format!(
+            "untrusted review receipt issuer '{}'",
+            receipt.payload.issuer
+        )));
+    }
+    const MAX_CLOCK_SKEW_MS: u64 = 60_000;
+    if receipt.payload.issued_at_ms > now_ms.saturating_add(MAX_CLOCK_SKEW_MS)
+        || receipt.payload.issued_at_ms > receipt.payload.expires_at_ms
+    {
+        return Err(FractalError::PolicyViolation(String::from(
+            "trusted review receipt has invalid issuance timestamp window",
         )));
     }
     if now_ms > receipt.payload.expires_at_ms {

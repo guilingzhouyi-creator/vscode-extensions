@@ -1,7 +1,7 @@
 ---
 name: sparse-moe-and-ast-routing
 description: >-
-  【触发：route/mask/slow/stale/MoE/AST/tape/pool】Govern 5-tier Sparse MoE routing, uint32 bitmasks, LineFeatureTape, lazy AST/CFG projection, and analyzer pooling.
+  【触发：route/mask/slow/stale/MoE/AST/pool】5-tier Sparse MoE uint32 bitmasks, LineFeatureTape & lazy AST pooling.
 ---
 
 # sparse-moe-and-ast-routing — 5-Tier Sparse MoE Routing, `LineFeatureTape` & Lazy AST Projection
@@ -9,14 +9,8 @@ description: >-
 Governs 5-tier Sparse MoE routing, 32-bit `AnalyzerBit` dispatch, single-pass `LineFeatureTape` (`LINE_FLAG_*`), 8-lang `NormalizedNode` / `SemanticGraph` lazy CFG/DFG projection, and `resetState()` pooling in `auto-refactor/`.
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[auto-refactor-dev](../auto-refactor-dev/SKILL.md) → **本技能** → [praxis-vfs-and-trajectory-learning](../praxis-vfs-and-trajectory-learning/SKILL.md)；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：Auto-Refactor Engine（链上第 2 步）
-- **协作专员**：原型 `cli-engine`：`ar-construct`、`ar-review`、`ar-refactor`、`ar-explore`
-- **何时联动**：Add analyzer or rule and register SSOT metadata → `auto-refactor-dev` + `sparse-moe-and-ast-routing` + `rule-catalog-governance` + `test-benchmark-engineering`；Optimize 5-tier Sparse MoE routing and lazy AST projection → `sparse-moe-and-ast-routing` + `algorithmic-operator-engineering` + `tiered-cache-and-wal-persistence`
+- **联动**：[auto-refactor-dev](../auto-refactor-dev/SKILL.md) → **本技能** → [praxis-vfs-and-trajectory-learning](../praxis-vfs-and-trajectory-learning/SKILL.md)（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；Auto-Refactor Engine（链上第 2 步））
+- **专员**：原型 `cli-engine`：`ar-construct`、`ar-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Five-Tier Sparse MoE Routing Cascade
@@ -43,8 +37,8 @@ Preserve all 5 tiers to bypass 70%–90% redundant AST walks with zero recall lo
 - **Lazy Projection**: `CfgBuilder` constructs `CFG`, Cooper-Harvey-Kennedy dominators, `DFG`, and `CallGraph` only when Stage 2/3 analyzers request them.
 
 ```bash
-cd auto-refactor && npm run build && npm test && node scripts/bench-hot-paths.js
-node auto-refactor/scripts/validate-rules-registry.js
+cd auto-refactor && npm run build && npm test && npm run hotpath-bench
+npm --prefix auto-refactor run validate-rules-registry
 ```
 
 - [moe-5tier-routing-and-bitmask-spec.md](references/moe-5tier-routing-and-bitmask-spec.md): 5-tier MoE equations, Bit 31 duality proof & `LineFeatureTape` flags.

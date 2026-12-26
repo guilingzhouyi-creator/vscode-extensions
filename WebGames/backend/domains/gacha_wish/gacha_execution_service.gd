@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/gacha_wish/gacha_execution_service.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy, inventory | 配置: config/domains/gacha.json | 信号: EventBus 领域广播
-# 职责说明: 货币扣款结算、十连祈愿批处理与掉落物品实例化入包； 掉落物品走物品注册表三元组（掉落表 item_ids 为已登记 canonical_id， 原型属性为单一事实源，未登记/容量不足严格计入失败，不造临时物件）。 汇率与文案由 config/domains/currency.json、config/domains/gacha.json、 config/narratives/gacha.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: currency_economy, inventory | 配置:
+# config/domains/gacha.json | 信号: EventBus 领域广播
+# 职责说明: 货币扣款结算、十连祈愿批处理与掉落物品实例化入包； 掉落物品走物品注册表三元组（掉落表 item_ids 为已登记 canonical_id， 原型属性为单一事实源，
+# 未登记/容量不足严格计入失败，不造临时物件）。 汇率与文案由 config/domains/currency.json、config/domains/gacha.json、
+# config/narratives/gacha.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -38,12 +41,12 @@ static func execute_multi_pull(
 	var needed_copper: int = total_gold_cost * gold_rate
 
 	if total_copper_value < needed_copper:
-		var error_message := GameConfig.get_string("narratives.gacha", "insufficient_funds", "Insufficient funds for %d pulls.")
-		return {"success": false, "reason": error_message % pull_count}
+		var error_message := GameConfig.msg_fmt("gacha", "insufficient_funds", {"pull_count": pull_count})
+		return {"success": false, "reason": error_message}
 
 	var wallet_snapshot := wallet.to_dictionary()
 	var inventory_snapshot := inventory.snapshot()
-	var banner_snapshot := banner.snapshot_progress() # 保底进度随事务整面回滚（M1：失败退款不得保留已推进的保底）
+	var banner_snapshot := banner.snapshot_progress() # 失败回滚快照：事务失败时保底进度与资产须同步回退
 	if not CurrencySinksAndFaucetsFSM.apply_rigid_sink_transaction(wallet, needed_copper, "GACHA_WISH"):
 		return {"success": false, "error_code": "INSUFFICIENT_FUNDS"}
 
@@ -76,7 +79,7 @@ static func execute_multi_pull(
 		else:
 			grant_failed_count += 1
 	if grant_failed_count > 0:
-		banner.restore_progress(banner_snapshot) # M1：保底三字段随失败整面回滚，封堵零成本刷保底
+		banner.restore_progress(banner_snapshot) # 事务回滚：保底进度随失败整体复原，保证退款不保留已累计保底
 		inventory.restore(inventory_snapshot)
 		wallet.from_dictionary(wallet_snapshot)
 		return {"success": false, "error_code": "REWARD_COMMIT_FAILED", "grant_failed_count": grant_failed_count, "transaction_id": operation_id}

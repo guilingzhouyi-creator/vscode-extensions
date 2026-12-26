@@ -1,13 +1,13 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · Logging & Telemetry)
 # 文件路径: res://backend/infrastructure/log_query_dto.gd
-# 架构定位: Log Collector & Stream Processor
-# 依赖与触发: 上游: 全域业务模块与异常拦截器 | 下游: RingBuffer, FileAccess | 配置: config/infrastructure/log.json | 信号: FATAL/ERROR 级别告警信号
+# 架构定位: Log Query Criteria & Result DTO
+# 依赖与触发: 上游: LogQueryService, 日志检索调用方 | 下游: LogConstants | 配置: 无 | 信号: 无
 # 职责说明: 承载结构化日志多维检索入参与分页查询结果 DTO（Inv-LS-5 检索只读不变量）。
 # 退出语义与设计依据: 统一结构化日志规范 / 性能基准审计
 # ==============================================================================
 
-## LogQueryDTO：Log Collector & Stream Processor
+## LogQueryDTO：结构化日志多维检索条件与分页结果 DTO
 class_name LogQueryDTO extends RefCounted
 
 # ==============================================================================

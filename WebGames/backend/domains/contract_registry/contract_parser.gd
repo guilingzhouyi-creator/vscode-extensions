@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/contract_registry/contract_parser.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/contract_registry.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/contract_registry.json | 信号: EventBus 领域广播
 # 职责说明: 统一解析 DTO 字段映射、EventBus 事件订阅路由、UI 命令分发校验三核心算法
 # 退出语义与设计依据: 业务域第一性原理 / 契约映射与路由解析规范
 # ==============================================================================
@@ -64,6 +65,7 @@ static func _get_nested_field(source_dictionary: Dictionary, path: String) -> Va
 	return current_node
 
 
+## 将原始值安全转换为整数并按 clamp_min/clamp_max 区间钳制
 static func _cast_int_with_clamp(raw_value: Variant, transform_config: Dictionary) -> Variant:
 	if raw_value is String and not raw_value.is_valid_int():
 		return null
@@ -75,6 +77,7 @@ static func _cast_int_with_clamp(raw_value: Variant, transform_config: Dictionar
 	return parsed_integer
 
 
+## 按 transform_config.to 目标类型执行字段强类型转换
 static func _apply_cast_transform(raw_value: Variant, transform_config: Dictionary) -> Variant:
 	var target_type: String = String(transform_config.get("to", "string")).to_lower()
 	match target_type:
@@ -109,12 +112,14 @@ static func _matches_event_filter(filter: Dictionary, payload: Dictionary) -> bo
 	return true
 
 
+## 判定事件通道名是否匹配契约事件名（支持完全匹配、后缀段匹配与 "*" 通配）
 static func _is_channel_matching(channel: String, event_name: String) -> bool:
 	if event_name.is_empty():
 		return false
 	return channel == event_name or channel.ends_with("." + event_name) or event_name == "*"
 
 
+## 登记已分发事件 ID，超出 DISPATCH_MEMO_MAX 时按插入序逐出最旧键
 static func _record_dispatched_event_id(event_id: String) -> void:
 	if _dispatched_events.size() >= DISPATCH_MEMO_MAX:
 		var oldest_key: String = String(_dispatched_events.keys()[0])
@@ -127,6 +132,7 @@ static func route_domain_event(event: Dictionary) -> Dictionary:
 	if event == null or event.is_empty():
 		return {"matched_contract_ids": [], "signals_to_emit": []}
 
+	# 1. 生成或提取 event_id 并执行幂等去重检定
 	var event_id: String = String(event.get("event_id", ""))
 	if event_id.is_empty():
 		_dispatch_sequence += 1
@@ -137,6 +143,7 @@ static func route_domain_event(event: Dictionary) -> Dictionary:
 
 	_record_dispatched_event_id(event_id)
 
+	# 2. 遍历契约索引，筛选通道与前置过滤器均命中的订阅视图信号
 	var channel: String = String(event.get("channel", ""))
 	var payload: Dictionary = event.get("payload", {}) if event.get("payload", {}) is Dictionary else {}
 	var matched_ids: Array[String] = []

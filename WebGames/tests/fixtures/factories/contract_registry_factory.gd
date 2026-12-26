@@ -15,9 +15,9 @@ const EntryClass = preload("res://backend/domains/contract_registry/contract_reg
 
 
 ## 构造合法 DTO 契约
-static func create_valid_dto_entry(id: String = "CT-TEST-DTO-01") -> Resource:
+static func create_valid_dto_entry(contract_id: String = "CT-TEST-DTO-01") -> Resource:
 	var entry = EntryClass.new()
-	entry.contract_id = id
+	entry.contract_id = contract_id
 	entry.contract_version = 1
 	entry.domain_name = "character_creation"
 	entry.view_name = "account_entry"
@@ -34,9 +34,9 @@ static func create_valid_dto_entry(id: String = "CT-TEST-DTO-01") -> Resource:
 
 
 ## 构造合法 EVENT 契约
-static func create_valid_event_entry(id: String = "CT-TEST-EVT-01") -> Resource:
+static func create_valid_event_entry(contract_id: String = "CT-TEST-EVT-01") -> Resource:
 	var entry = EntryClass.new()
-	entry.contract_id = id
+	entry.contract_id = contract_id
 	entry.contract_version = 1
 	entry.domain_name = "character_creation"
 	entry.view_name = "account_entry"
@@ -50,9 +50,9 @@ static func create_valid_event_entry(id: String = "CT-TEST-EVT-01") -> Resource:
 
 
 ## 构造合法 COMMAND 契约
-static func create_valid_command_entry(id: String = "CT-TEST-CMD-01") -> Resource:
+static func create_valid_command_entry(contract_id: String = "CT-TEST-CMD-01") -> Resource:
 	var entry = EntryClass.new()
-	entry.contract_id = id
+	entry.contract_id = contract_id
 	entry.contract_version = 1
 	entry.domain_name = "character_creation"
 	entry.view_name = "account_entry"
@@ -71,7 +71,7 @@ static func create_valid_command_entry(id: String = "CT-TEST-CMD-01") -> Resourc
 
 ## 构造 5 类损坏配置场景
 static func create_corrupted_config(corruption_kind: String) -> Dictionary:
-	var base_data = {
+	var base_data: Dictionary = {
 		"$schema_version": 1,
 		"infra_domains": ["world_state"],
 		"entries": [
@@ -83,17 +83,17 @@ static func create_corrupted_config(corruption_kind: String) -> Dictionary:
 		"duplicate_id":
 			base_data["entries"].append(create_valid_dto_entry("CT-VALID-01").to_dto())
 		"unknown_domain":
-			var bad_entry = create_valid_dto_entry("CT-BAD-01").to_dto()
+			var bad_entry: Variant = create_valid_dto_entry("CT-BAD-01").to_dto()
 			bad_entry["domain_name"] = ""
 			base_data["entries"].append(bad_entry)
 		"version_mismatch":
 			base_data["$schema_version"] = 999
 		"missing_field":
-			var bad_entry = create_valid_dto_entry("CT-BAD-02").to_dto()
+			var bad_entry: Variant = create_valid_dto_entry("CT-BAD-02").to_dto()
 			bad_entry.erase("view_name")
 			base_data["entries"].append(bad_entry)
 		"infra_violation":
-			var bad_entry = create_valid_dto_entry("CT-BAD-03").to_dto()
+			var bad_entry: Variant = create_valid_dto_entry("CT-BAD-03").to_dto()
 			bad_entry["domain_name"] = "not_an_infra_domain"
 			bad_entry["infra_exempt"] = true
 			base_data["entries"].append(bad_entry)

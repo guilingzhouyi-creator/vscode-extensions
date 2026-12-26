@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 经济、交易与物流集群 (Economy & Trade))
 # 文件路径: res://backend/domains/trading_logistics/market_elasticity_and_trading_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/trading.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/trading.json | 信号: EventBus 领域广播
 # 职责说明: 局部集市供需价格弹性方程、大宗倾销砸盘与平抑物价冲击求解。 定价 clamp 边界与保底价由 config/trading.json 的 market 段驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -15,7 +16,7 @@ class_name MarketElasticityAndTradingSolver extends RefCounted
 ## （economy.json 配置参数只作规则与权重——最终结果由运行时状态与时间共同计算，
 ## 不读永久固定数值；world_tick 缺省 0 = 既有静态弹性路径，零回归）。
 static func calculate_market_price(commodity: TownMarketCommodity, world_tick: int = 0) -> int:
-	# L1（）：供需分母下限守卫（Inv-VD-1）——floor 与 supply 双 0 时 0/0 → inf/NaN 污染定价
+	# 供需分母下限守卫（Inv-VD-1）：安全供给下限 >= 1.0，防止除零产生 inf/NaN 污染定价
 	var safe_supply_floor := maxf(1.0, GameConfig.get_float("domains.trading", "market/safe_supply_floor", 1.0))
 	var price_multiplier_min := GameConfig.get_float("domains.trading", "market/price_mult_min", 0.2)
 	var price_multiplier_max := GameConfig.get_float("domains.trading", "market/price_mult_max", 5.0)

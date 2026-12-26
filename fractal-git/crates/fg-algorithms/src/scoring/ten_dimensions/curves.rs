@@ -7,13 +7,14 @@
 //! Exit Semantics & Design Rationale: Bit-accurate mirror of `scorer-formulas.ts` formulas.
 
 use super::ceilings::{
-    compute_epistemic_ceiling, compute_security_ceiling, round_two, QualityCurveConfig,
-    CONFIDENCE_FLOOR, CONFIDENCE_LINE_CAP, CONFIDENCE_LINE_SCALE, DEFAULT_DISPERSION_PENALTY_RATIO,
+    compute_epistemic_ceiling, compute_security_ceiling, QualityCurveConfig, CONFIDENCE_FLOOR,
+    CONFIDENCE_LINE_CAP, CONFIDENCE_LINE_SCALE, DEFAULT_DISPERSION_PENALTY_RATIO,
     DEFAULT_SCALE_REFERENCE_LINES, DIMENSION_MAX_SCORE, GRADE_A_MIN, GRADE_A_PLUS_MIN, GRADE_B_MIN,
     GRADE_C_MIN, GRADE_D_MIN, MIN_EPISTEMIC_GAP, POPOVICIU_MAX_SIGMA, PROJECT_SCALE_FACTOR,
     SCALE_FACTOR_PRECISION,
 };
 use super::taxonomy::{FileMetricSummary, QualityDimension, QualityWeightVector};
+use crate::scoring::round_two;
 
 fn round_four(val: f64) -> f64 {
     (val * SCALE_FACTOR_PRECISION).round() / SCALE_FACTOR_PRECISION
@@ -70,6 +71,35 @@ fn evaluate_dimension_score(
     }
 }
 
+/// Applies concave ceiling compression to architecture, semantic purity, and maintainability
+/// when pass-through trampoline jump functions or lines are present.
+#[must_use]
+pub fn apply_trampoline_ceiling_compression(
+    dim: QualityDimension,
+    base_ceiling: f64,
+    metric: Option<&FileMetricSummary<'_>>,
+) -> f64 {
+    if !matches!(
+        dim,
+        QualityDimension::ArchitectureConsistency
+            | QualityDimension::SemanticPurity
+            | QualityDimension::Maintainability
+    ) {
+        return base_ceiling;
+    }
+    let Some(file_metric) = metric else {
+        return base_ceiling;
+    };
+    if file_metric.trampoline_lines == 0 && file_metric.trampoline_count == 0 {
+        return base_ceiling;
+    }
+    let denom = (file_metric.eloc + file_metric.trampoline_lines).max(1) as f64;
+    let rho = (file_metric.trampoline_lines as f64) / denom;
+    let count_term = 0.04 * (file_metric.trampoline_count.min(5) as f64);
+    let discount = (1.5 * rho + count_term).min(0.45);
+    (base_ceiling * (1.0 - discount)).max(0.0)
+}
+
 /// Transforms raw linear deduction totals per dimension into dual-track bounded scores.
 #[must_use]
 pub fn apply_scale_damped_scores(
@@ -89,16 +119,57 @@ pub fn apply_scale_damped_scores(
     let dims = QualityDimension::all();
     let mut scores = [0.0_f64; 10];
     for idx in 0..10 {
+        let dim_ceil = apply_trampoline_ceiling_compression(dims[idx], gen_ceil, metric);
         scores[idx] = evaluate_dimension_score(
             dims[idx],
             linear_points[idx],
             effective_scale,
             sec_ceil,
-            gen_ceil,
+            dim_ceil,
             config,
         );
     }
     scores
+}
+
+/// Bitmask covering all ten canonical quality dimensions (`0b11_1111_1111`).
+pub const ALL_DIMENSIONS_MASK: u16 = 0x03FF;
+
+/// Computes weighted geometric mean composite score over only the dimensions whose bit is set
+/// in `evaluated_mask`, preventing unmeasured 100-pt inflation.
+#[must_use]
+pub fn compute_composite_score_masked(
+    scores: &[f64; 10],
+    weights: &QualityWeightVector,
+    evaluated_mask: u16,
+    floor: f64,
+    ceiling: f64,
+) -> f64 {
+    let active_mask = if evaluated_mask == 0 {
+        ALL_DIMENSIONS_MASK
+    } else {
+        evaluated_mask
+    };
+    let safe_floor = if floor.is_finite() && floor > 0.0 {
+        floor
+    } else {
+        15.0
+    };
+    let safe_ceiling = (DIMENSION_MAX_SCORE - MIN_EPISTEMIC_GAP).min(ceiling);
+    let (mut log_sum, mut total_w) = (0.0_f64, 0.0_f64);
+    for (idx, (&w, &v)) in weights.values.iter().zip(scores.iter()).enumerate() {
+        if (active_mask & (1 << idx)) == 0 {
+            continue;
+        }
+        if w.is_finite() && w > 0.0 && v.is_finite() {
+            log_sum += w * v.max(safe_floor).ln();
+            total_w += w;
+        }
+    }
+    if total_w <= 0.0 {
+        return 0.0;
+    }
+    round_two((log_sum / total_w).exp()).clamp(0.0, safe_ceiling)
 }
 
 /// Computes weighted geometric mean composite score bounded by `[floor, safe_ceiling]`.
@@ -109,23 +180,7 @@ pub fn compute_composite_score(
     floor: f64,
     ceiling: f64,
 ) -> f64 {
-    let safe_floor = if floor.is_finite() && floor > 0.0 {
-        floor
-    } else {
-        15.0
-    };
-    let safe_ceiling = (DIMENSION_MAX_SCORE - MIN_EPISTEMIC_GAP).min(ceiling);
-    let (mut log_sum, mut total_w) = (0.0_f64, 0.0_f64);
-    for (&w, &v) in weights.values.iter().zip(scores.iter()) {
-        if w.is_finite() && w > 0.0 && v.is_finite() {
-            log_sum += w * v.max(safe_floor).ln();
-            total_w += w;
-        }
-    }
-    if total_w <= 0.0 {
-        return 0.0;
-    }
-    round_two((log_sum / total_w).exp()).clamp(0.0, safe_ceiling)
+    compute_composite_score_masked(scores, weights, ALL_DIMENSIONS_MASK, floor, ceiling)
 }
 
 /// Converts composite numeric score to letter grade matching `resolveQualityGrade`.

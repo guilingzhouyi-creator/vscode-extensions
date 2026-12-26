@@ -30,4 +30,4 @@ Compact reference for compile-time type safety and the 12 memory/latency invaria
   9. Prebuild `Set` lookup tables outside loops (`PRF-ALG-002`).
   10. Dispatch source masking via `charCodeAt` jump tables into flat $\text{CC} \le 6$ pure helpers.
   11. Execute extension-filtered `ActiveHook[]` in the same loop that constructs `MaskedLine[]`.
-  12. Scan `charCodeAt` directly in `compressionBounds.ts` instead of regex whitespace stripping.
+  12. Scan `charCodeAt` directly in `compression-bounds.ts` instead of regex whitespace stripping.

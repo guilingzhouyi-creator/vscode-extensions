@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 经济、交易与物流集群 (Economy & Trade))
 # 文件路径: res://backend/domains/spatial_merchant/shop_proximity_transaction_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/spatial_merchant.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/spatial_merchant.json | 信号: EventBus 领域广播
 # 职责说明: 检定肉身物理距离 (D <= R)、扣除有限库存与货架货币扣减结算
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -38,7 +39,7 @@ static func buy_item(
 		return {
 			"success": false,
 			"error_code": "OUT_OF_PROXIMITY_RANGE",
-			"error_message": _msg("shop_too_far") % shop.interaction_radius_meters
+			"error_message": GameConfig.msg_fmt("spatial_merchant", "shop_too_far", {"radius": shop.interaction_radius_meters})
 		}
 
 	# 2. 货架索引与库存检定
@@ -53,13 +54,13 @@ static func buy_item(
 	# 空库存/负值/非法类型数据守卫：null、非整数或负库存一律拒绝，杜绝穿透到扣款分支
 	var raw_stock: Variant = shelf_item.get("stock_count")
 	if not (raw_stock is int) or int(raw_stock) < 0:
-		return {"success": false, "error_code": "INVALID_STOCK", "error_message": _msg("stock_insufficient") % 0}
+		return {"success": false, "error_code": "INVALID_STOCK", "error_message": GameConfig.msg_fmt("spatial_merchant", "stock_insufficient", {"available": 0})}
 	var available_stock: int = raw_stock
 	if available_stock < buy_count:
 		return {
 			"success": false,
 			"error_code": "INSUFFICIENT_STOCK",
-			"error_message": _msg("stock_insufficient") % available_stock
+			"error_message": GameConfig.msg_fmt("spatial_merchant", "stock_insufficient", {"available": available_stock})
 		}
 
 	# 3. 价格与钱包检定（null/非整数/负价格统一 INVALID_PRICE，扣款前拒绝）
@@ -126,5 +127,6 @@ static func buy_item(
 # 配置读取
 # ==============================================================================
 
+## 读取空间商贩领域本地化提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("spatial_merchant", key)

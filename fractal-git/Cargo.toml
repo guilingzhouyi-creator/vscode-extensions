@@ -10,8 +10,25 @@ members = [
     "crates/fg-topology",
     "crates/fg-transport",
     "crates/fg-gate",
+    "crates/fg-workspace-hack",
 ]
 resolver = "2"
+
+[workspace.metadata.taxis.topology]
+layers = { fg-workspace-hack = 1, fg-core = 1, fg-object = 1, fg-index = 1, fg-algorithms = 1, fg-pools = 2, fg-native = 2, fg-storage = 2, fg-topology = 3, fg-gate = 3, fg-transport = 3 }
+
+[workspace.metadata.taxis.topology.allowed_deps]
+fg-workspace-hack = []
+fg-core = ["fg-workspace-hack"]
+fg-object = ["fg-workspace-hack", "fg-core"]
+fg-index = ["fg-workspace-hack", "fg-core", "fg-object"]
+fg-algorithms = ["fg-workspace-hack", "fg-core", "fg-object"]
+fg-pools = ["fg-workspace-hack", "fg-core", "fg-object"]
+fg-native = ["fg-workspace-hack", "fg-core"]
+fg-storage = ["fg-workspace-hack", "fg-core", "fg-object", "fg-index", "fg-algorithms", "fg-pools", "fg-native"]
+fg-topology = ["fg-workspace-hack", "fg-core", "fg-native"]
+fg-gate = ["fg-workspace-hack", "fg-core", "fg-object", "fg-topology"]
+fg-transport = ["fg-workspace-hack", "fg-core", "fg-object", "fg-topology"]
 
 [package]
 name = "fractal-git"
@@ -20,6 +37,29 @@ edition = "2021"
 description = "Agent-native fractal git engine: lockless in-memory index, CAS snapshot materialization, and self-similar worktree reclamation."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../LICENSE"
+publish = false
+
+[features]
+default = ["ast-gate", "mimalloc", "network", "archive"]
+# Dual distribution presets excluding dev-ops, testing, bench, and debug symbols:
+dist-ast = ["ast-gate", "mimalloc", "network", "archive"]
+dist-slim = ["mimalloc", "network", "archive"]
+dev-ops = ["bench", "fg-core/dev-ops", "fg-gate/dev-ops"]
+testing = ["fg-core/testing", "fg-gate/testing"]
+bench = ["fg-algorithms/bench", "fg-storage/bench"]
+ast-gate = ["fg-gate/ast-gate"]
+mimalloc = ["dep:mimalloc"]
+network = []
+archive = ["fg-storage/archive"]
+
+[[bin]]
+name = "taxis"
+path = "src/bin/taxis.rs"
+
+[[bin]]
+name = "taxis-dev"
+path = "src/bin/taxis_dev.rs"
+required-features = ["dev-ops"]
 
 [lib]
 # The library is consumed only by this package's own binary and its test targets, all of which link
@@ -36,42 +76,187 @@ fg-index = { path = "crates/fg-index" }
 fg-algorithms = { path = "crates/fg-algorithms" }
 fg-pools = { path = "crates/fg-pools" }
 fg-native = { path = "crates/fg-native" }
-fg-storage = { path = "crates/fg-storage" }
+fg-storage = { path = "crates/fg-storage", default-features = false }
 fg-topology = { path = "crates/fg-topology" }
 fg-transport = { path = "crates/fg-transport" }
-fg-gate = { path = "crates/fg-gate" }
+fg-gate = { path = "crates/fg-gate", default-features = false }
+mimalloc = { version = "0.1", default-features = false, optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-chrono = { version = "0.4", features = ["serde"] }
-flate2 = { version = "1.0", default-features = false, features = ["zlib-rs"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sha1 = "0.10"
-thiserror = "1.0"
 parking_lot = "0.12"
+fg-workspace-hack = { version = "0.1", path = "crates/fg-workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
+flate2 = { version = "1.0", default-features = false, features = ["zlib-rs"] }
 tempfile = "3.8"
+
+# Keep dev/test binaries compact with line-tables-only DWARF (~70% smaller on Windows GNU)
+# while preserving full file:line panic backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+# Hot crypto/compression/bitmap/AST dependencies are compiled at opt-level = 2 even in dev
+# so `cargo test` runs significantly faster while keeping local crate edits at opt-level = 0.
+[profile.dev.package.zlib-rs]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.sha1]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.roaring]
+opt-level = 2
+[profile.dev.package.imara-diff]
+opt-level = 2
+[profile.dev.package.oxc_parser]
+opt-level = 2
+[profile.dev.package.oxc_ast]
+opt-level = 2
+[profile.dev.package.oxc_allocator]
+opt-level = 2
+[profile.dev.package.memchr]
+opt-level = 2
+[profile.dev.package.hashbrown]
+opt-level = 2
+[profile.dev.package.foldhash]
+opt-level = 2
+[profile.dev.package.parking_lot]
+opt-level = 2
+[profile.dev.package.aho-corasick]
+opt-level = 2
+[profile.dev.package.regex-automata]
+opt-level = 2
+[profile.dev.package.serde]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2
 
 # ------------------------------------------------------------------------------
 # Build profiles.
 #
-# The workspace is ten local crates whose hot paths all cross crate boundaries:
-# `Oid` codecs and hex helpers in `fg-core`, the Gear table in `fg-algorithms`,
-# the fanout readers in `fg-storage`. With Cargo's defaults (`lto = false`,
-# `codegen-units = 16`) none of those calls can be inlined, and the cost lands
-# squarely on the per-line and per-object loops that dominate the benchmarks.
-#
-# `panic = "abort"` is deliberately NOT set. `fg-gate` and the CLI surface return
-# typed `FractalError` values on every failure path; switching to abort would
-# remove the unwind tables those contracts rely on for defence in depth, and the
-# measured benefit of abort on this codebase is inside noise.
+# Two-tier release strategy:
+# - `release` (speed-first default): keeps the root CLI hot loops (`status`, `diff`,
+#   `ls-files`, `worktree`, `checkout`), all Git kernel/storage/crypto/compression/diff
+#   crates, and allocator/hashing crates at `opt-level = 3` with Fat LTO, while compiling
+#   cold governance/IPC/JSON/AST crates at `opt-level = "s"` to strip monomorphization
+#   bloat without sacrificing CLI or kernel latency.
+# - `release-compact` (minimum-size distribution): switches the root CLI dispatch crate
+#   to `opt-level = "s"` and sets `panic = "abort"` (dropping `.eh_frame` unwind tables)
+#   while retaining `opt-level = 3` on all hot kernel, crypto, compression, diff, and
+#   allocator crates.
 # ------------------------------------------------------------------------------
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+debug = 0
 debug-assertions = false
 overflow-checks = false
 strip = "symbols"
+
+# Cold governance, IPC, JSON codec, time formatting, and JS/TS AST crates optimize for size.
+[profile.release.package.fg-gate]
+opt-level = "s"
+[profile.release.package.fg-transport]
+opt-level = "s"
+[profile.release.package.fg-topology]
+opt-level = "s"
+[profile.release.package.serde]
+opt-level = "s"
+[profile.release.package.serde_core]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.serde_json_canonicalizer]
+opt-level = "s"
+[profile.release.package.chrono]
+opt-level = "s"
+[profile.release.package.oxc_parser]
+opt-level = "s"
+[profile.release.package.oxc_ast]
+opt-level = "s"
+[profile.release.package.oxc_ast_visit]
+opt-level = "s"
+[profile.release.package.oxc_allocator]
+opt-level = "s"
+[profile.release.package.oxc_span]
+opt-level = "s"
+[profile.release.package.oxc_syntax]
+opt-level = "s"
+[profile.release.package.oxc_diagnostics]
+opt-level = "s"
+[profile.release.package.oxc_ecmascript]
+opt-level = "s"
+[profile.release.package.oxc_regular_expression]
+opt-level = "s"
+[profile.release.package.oxc_data_structures]
+opt-level = "s"
+[profile.release.package.oxc_str]
+opt-level = "s"
+[profile.release.package.syn]
+opt-level = "s"
+
+# Maximum-compactness CLI distribution profile: root CLI at `opt-level = "z"` + `panic = "abort"`,
+# while explicitly keeping all hot Git kernel, storage, crypto, compression, diff, hash, and
+# allocator crates at `opt-level = 3` + Fat LTO.
+[profile.release-compact]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
+
+[profile.release-compact.package.fg-core]
+opt-level = 3
+[profile.release-compact.package.fg-object]
+opt-level = 3
+[profile.release-compact.package.fg-index]
+opt-level = 3
+[profile.release-compact.package.fg-algorithms]
+opt-level = 3
+[profile.release-compact.package.fg-pools]
+opt-level = 3
+[profile.release-compact.package.fg-native]
+opt-level = 3
+[profile.release-compact.package.fg-storage]
+opt-level = 3
+[profile.release-compact.package.zlib-rs]
+opt-level = 3
+[profile.release-compact.package.flate2]
+opt-level = 3
+[profile.release-compact.package.sha1]
+opt-level = 3
+[profile.release-compact.package.sha2]
+opt-level = 3
+[profile.release-compact.package.roaring]
+opt-level = 3
+[profile.release-compact.package.imara-diff]
+opt-level = 3
+[profile.release-compact.package.memchr]
+opt-level = 3
+[profile.release-compact.package.hashbrown]
+opt-level = 3
+[profile.release-compact.package.foldhash]
+opt-level = 3
+[profile.release-compact.package.smallvec]
+opt-level = 3
+[profile.release-compact.package.parking_lot]
+opt-level = 3
+[profile.release-compact.package.mimalloc]
+opt-level = 3
+[profile.release-compact.package.libmimalloc-sys]
+opt-level = 3
+
+# Fast, low-memory release profile for 4-core / 4 GiB RAM cloud boxes and local iteration.
+# Uses ThinLTO + parallel codegen (~2x faster cold build, ~3x faster relink, ~1/3 peak RAM).
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 4
 
 # Benchmarks must be measured against the same code the release binary ships,
 # otherwise a ratchet compares two different programs.
@@ -95,12 +280,18 @@ name = "integration_governance"
 path = "tests/integration_governance.rs"
 
 [[test]]
+name = "integration_ssot_drift"
+path = "tests/integration_ssot_drift.rs"
+
+[[test]]
 name = "test_e2e_clone_benchmark"
 path = "tests/rust/test_e2e_clone_benchmark.rs"
+required-features = ["bench"]
 
 [[test]]
 name = "test_adversarial_projection"
 path = "tests/rust/test_adversarial_projection.rs"
+required-features = ["bench"]
 
 [[test]]
 name = "test_adversarial_durability"
@@ -109,3 +300,43 @@ path = "tests/rust/test_adversarial_durability.rs"
 [[test]]
 name = "test_multihash_and_transport"
 path = "tests/rust/test_multihash_and_transport.rs"
+
+[[test]]
+name = "test_status_large_tree_parity"
+path = "tests/rust/test_status_large_tree_parity.rs"
+
+[[test]]
+name = "test_large_file_streaming_and_cache"
+path = "tests/rust/test_large_file_streaming_and_cache.rs"
+
+[[test]]
+name = "test_simd_and_advanced_diff"
+path = "tests/rust/test_simd_and_advanced_diff.rs"
+
+[[test]]
+name = "test_zero_alloc_hot_paths"
+path = "tests/rust/test_zero_alloc_hot_paths.rs"
+
+[[test]]
+name = "proptest_kernel_invariants"
+path = "tests/rust/proptest_kernel_invariants.rs"
+
+[[example]]
+name = "window_probe"
+path = "examples/window_probe.rs"
+required-features = ["bench"]
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(miri)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[lints]
+workspace = true

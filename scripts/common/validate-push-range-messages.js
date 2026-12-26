@@ -31,6 +31,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { validateSingleCommitMessage } = require("./validate-commit-msg");
+const { probeWorktree } = require("./lib/fs-json-utils");
 
 const GIT_COMMAND = "git";
 const DEFAULT_RANGE = "origin/main..HEAD";
@@ -86,22 +87,6 @@ function describeGitFailure(result) {
   const detail = result.stderr.trim();
   if (detail.length > 0) return detail;
   return "退出码 " + (result.status === null ? "未知" : result.status);
-}
-
-/**
- * Detects whether the process runs inside a Git worktree and resolves its root.
- *
- * @param {string} cwd - Directory to probe.
- * @returns {{ok: boolean, root: string}} Probe outcome; root is empty when unsupported.
- */
-function probeWorktree(cwd) {
-  const probe = runGit(["rev-parse", "--is-inside-work-tree"], cwd);
-  if (!probe.ok || probe.stdout.trim() !== "true")
-    return { ok: false, root: "" };
-  const topLevel = runGit(["rev-parse", "--show-toplevel"], cwd);
-  const root = topLevel.stdout.trim();
-  if (!topLevel.ok || root.length === 0) return { ok: false, root: "" };
-  return { ok: true, root };
 }
 
 /**
@@ -417,7 +402,7 @@ function main(argv, environment) {
     printUsage();
     return EXIT_USAGE;
   }
-  const worktree = probeWorktree(process.cwd());
+  const worktree = probeWorktree(process.cwd(), runGit);
   if (!worktree.ok) {
     console.error("✖ BLOCK push-range 当前目录不在 Git 工作树内");
     return EXIT_BLOCK;

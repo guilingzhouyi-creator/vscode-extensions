@@ -86,9 +86,15 @@ function renderTriPlaneVector(triPlane: UnifiedQualityAssessment): void {
         process.stdout.write(`  • Dynamic Plane Q_d (${wdPct}% wt)  : N/A (Offline Static Only)\n`);
     }
     const wfPct = (triPlane.weights.Wf * PERCENT_SCALE).toFixed(0);
-    process.stdout.write(
-        `  • Feedback Plane Q_f (${wfPct}% wt) : ${triPlane.feedbackScore.toFixed(1)}\n`,
-    );
+    if (triPlane.weights.Wf > 0) {
+        process.stdout.write(
+            `  • Feedback Plane Q_f (${wfPct}% wt) : ${triPlane.feedbackScore.toFixed(1)}\n`,
+        );
+    } else {
+        process.stdout.write(
+            `  • Feedback Plane Q_f (${wfPct}% wt) : N/A (No Historical Feedback)\n`,
+        );
+    }
     process.stdout.write(
         `  • Fused Total Q_tot         : ${triPlane.totalScore.toFixed(1)} / 100\n`,
     );
@@ -101,7 +107,7 @@ function renderSqaleDebtLine(technicalDebt: QualityScoreBreakdown['technicalDebt
     if (!technicalDebt) return;
     const remediationHours = (technicalDebt.totalRemediationMinutes / 60).toFixed(1);
     process.stdout.write(
-        `SQALE Technical Debt    : ${technicalDebt.technicalDebtRatio.toFixed(1)}% ` +
+        `SQALE Technical Debt    : ${(technicalDebt.technicalDebtRatio * PERCENT_SCALE).toFixed(1)}% ` +
             `[Grade: ${technicalDebt.sqaleGrade}] (Remediation: ${remediationHours}h / ${technicalDebt.totalRemediationMinutes}min)\n`,
     );
 }

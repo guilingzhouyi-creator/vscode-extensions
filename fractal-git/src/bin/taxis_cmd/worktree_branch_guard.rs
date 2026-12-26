@@ -11,7 +11,7 @@ use fg_gate::{BranchGovernanceFloor, BranchGuard};
 use fg_topology::verifier::TopologyVerifier;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::HeadState;
-use fractal_git::{DiskRefStore, FractalRef, ScopeProjection};
+use fractal_git::{DiskRefStore, FractalRef, RefStore, ScopeProjection};
 
 use super::common::{reject, CliContext};
 use super::fractal_context::{
@@ -20,23 +20,44 @@ use super::fractal_context::{
 };
 use super::worktree::WorktreeAddOptions;
 
+/// Preloaded repository and vault context shared with `worktree_branch_guard`.
+pub(super) struct WorktreeGuardContext<'a> {
+    pub(super) cli: &'a CliContext,
+    pub(super) floor: &'a BranchGovernanceFloor,
+    pub(super) repo_view: Option<&'a super::repo_view::RepoView>,
+}
+
 pub(super) fn apply_branch_and_scope_guards(
-    ctx: &CliContext,
+    guard: &WorktreeGuardContext<'_>,
     options: &mut WorktreeAddOptions,
     projection: &ScopeProjection,
 ) {
-    let floor = BranchGovernanceFloor::resolve(&ctx.git_dir);
-    if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
+    if let Err(err) = BranchGuard::assert_vault_healthy(guard.floor) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
-    let bypass = parse_branch_bypass(&ctx.git_dir, &ctx.args);
-    let ref_store = DiskRefStore::new(&ctx.git_dir);
-    let head_short = ref_store.head().ok().and_then(|state| match state {
-        HeadState::Symbolic { name, .. } => Some(strip_branch_prefixes(&name)),
-        HeadState::Detached(_) | HeadState::Absent => None,
-    });
+    let bypass = parse_branch_bypass(&guard.cli.git_dir, &guard.cli.args);
+    let head_short = match guard.repo_view {
+        Some(view) => view
+            .head_symbolic_ref()
+            .ok()
+            .flatten()
+            .map(|name| strip_branch_prefixes(&name)),
+        None => DiskRefStore::new(&guard.cli.git_dir)
+            .head()
+            .ok()
+            .and_then(|state| match state {
+                HeadState::Symbolic { name, .. } => Some(strip_branch_prefixes(&name)),
+                HeadState::Detached(_) | HeadState::Absent => None,
+            }),
+    };
 
-    resolve_worktree_branch_target(ctx, options, &floor, bypass.as_ref(), head_short.as_deref());
+    resolve_worktree_branch_target(
+        guard.cli,
+        options,
+        guard.floor,
+        bypass.as_ref(),
+        head_short.as_deref(),
+    );
 
     if let Some(candidate) = options.fractal_ref() {
         if !options.parent_scopes.is_empty() {
@@ -50,15 +71,38 @@ pub(super) fn apply_branch_and_scope_guards(
                 );
             }
         }
-        if matches!(
-            candidate,
-            FractalRef::CardWorktree { .. } | FractalRef::SubAgentWorktree { .. }
-        ) {
-            if let Err(fanout_err) = fg_topology::assert_fanout_available_in(&candidate, &ref_store)
-            {
-                reject(CliTag::ERROR, fanout_err);
+        assert_candidate_fanout(&candidate, guard.cli, guard.repo_view);
+    }
+}
+
+fn assert_candidate_fanout(
+    candidate: &FractalRef,
+    cli: &CliContext,
+    repo_view: Option<&super::repo_view::RepoView>,
+) {
+    if !matches!(
+        candidate,
+        FractalRef::CardWorktree { .. } | FractalRef::SubAgentWorktree { .. }
+    ) {
+        return;
+    }
+    let fanout_verdict = match repo_view {
+        Some(view) => view.list_all_refs().and_then(|refs| {
+            let mut existing = Vec::new();
+            for (name, _) in refs {
+                if let Some(parsed) = FractalRef::parse(&name) {
+                    existing.push(parsed);
+                }
             }
+            fg_topology::assert_fanout_available(candidate, &existing)
+        }),
+        None => {
+            let ref_store = DiskRefStore::new(&cli.git_dir);
+            fg_topology::assert_fanout_available_in(candidate, &ref_store)
         }
+    };
+    if let Err(fanout_err) = fanout_verdict {
+        reject(CliTag::ERROR, fanout_err.to_string());
     }
 }
 
@@ -118,9 +162,28 @@ fn resolve_worktree_branch_target(
 
     if let Some(ref explicit_br) = options.explicit_branch {
         let short_br = strip_branch_prefixes(explicit_br);
-        run_branch_check(floor, head_short, &short_br, bypass);
+        let explicit_parent = options.target_commit.as_deref().map(strip_branch_prefixes);
+        run_branch_check(
+            floor,
+            explicit_parent.as_deref().or(head_short),
+            &short_br,
+            bypass,
+        );
+        let parsed = FractalRef::parse(&short_br);
+        let (cell_opt, card_opt, sub_opt) = extract_ref_coordinates(parsed.as_ref());
+        options.cell_id = options.cell_id.take().or(cell_opt);
+        options.card_id = options.card_id.take().or(card_opt);
+        options.subagent_id = options.subagent_id.take().or(sub_opt);
         if options.target_commit.is_none() {
-            options.target_commit = Some(explicit_br.clone());
+            let full_ref = parsed
+                .map(|r| r.to_git_ref())
+                .unwrap_or_else(|| format!("refs/heads/{short_br}"));
+            let refs = DiskRefStore::new(&ctx.git_dir);
+            if refs.get_ref(&full_ref).ok().flatten().is_some() {
+                options.target_commit = Some(full_ref);
+            } else if let Some(parent_br) = head_short {
+                options.target_commit = Some(parent_br.to_owned());
+            }
         }
         return;
     }

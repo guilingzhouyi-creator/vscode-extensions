@@ -3,8 +3,9 @@
 # 文件路径: res://backend/domains/character_creation/companion_blackbox_recorder.gd
 # 架构定位: Domain Diagnostics / Blackbox Dump Provider
 # 依赖与触发: 上游: AgentPlaythroughSession, WorldGateway | 下游: CompanionObserverBus | 配置: 无 | 信号: 无
-# 职责说明: 伴侣推演黑匣子现场转储器；在推演发生异常、死路挂起或规则冲突时，即时抽取伴侣观察总线事件尾部轨迹与当前角色快照，组装标准诊断转储字典 (Diagnostic Dump)，供现场复盘与自动化审计。
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 职责说明: 伴侣推演黑匣子现场转储器；在推演发生异常、死路挂起或规则冲突时，
+#   即时抽取伴侣观察总线事件尾部轨迹与当前角色快照，组装标准诊断转储字典。
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## CompanionBlackboxRecorder：Domain Diagnostics / Blackbox Dump Provider
@@ -24,12 +25,14 @@ static func create_diagnostic_dump(
 	failing_node_id: String,
 	context_payload: Dictionary = {}
 ) -> Dictionary:
+	# 1. 从伴侣观察总线抽取最近事件尾部轨迹
 	var now_timestamp_utc: int = int(Time.get_unix_time_from_system())
 	var bus := CompanionObserverBus.get_instance()
 	var event_tail: Array[Dictionary] = []
 	if bus != null:
 		event_tail = bus.get_recent_events(DEFAULT_TAIL_LIMIT)
 
+	# 2. 提取角色快照并组装结构化诊断转储字典
 	var character_snapshot: Dictionary = _extract_character_snapshot(context_payload)
 	var sanitized_code: String = error_code if not error_code.is_empty() else "UNKNOWN"
 	var dump_id: String = "dump_%d_%s" % [now_timestamp_utc, sanitized_code]
@@ -49,6 +52,7 @@ static func create_diagnostic_dump(
 # 二、数据提取辅助方法 (CC <= 5, Depth <= 2)
 # ==============================================================================
 
+## 从转储上下文字典中提取并深拷贝角色快照
 static func _extract_character_snapshot(context_payload: Dictionary) -> Dictionary:
 	if context_payload.is_empty():
 		return {}

@@ -130,8 +130,8 @@ impl BlockThreeWayMerge {
         fallback: TextMergeResult,
     ) -> BlockMergeResult {
         let (base_header, base_imports, base_body) = Self::split_imports_and_body(base);
-        let (_ours_header, ours_imports, ours_body) = Self::split_imports_and_body(ours);
-        let (_theirs_header, theirs_imports, theirs_body) = Self::split_imports_and_body(theirs);
+        let (ours_header, ours_imports, ours_body) = Self::split_imports_and_body(ours);
+        let (theirs_header, theirs_imports, theirs_body) = Self::split_imports_and_body(theirs);
 
         // If neither branch touched imports, fallback to body block merge directly
         if ours_imports.is_empty() && theirs_imports.is_empty() && base_imports.is_empty() {
@@ -145,6 +145,14 @@ impl BlockThreeWayMerge {
             )
             .unwrap_or_else(|| Self::from_text_fallback(fallback));
         }
+
+        // 0. Reconcile module header via 3-way fast-path / text merge; fallback cleanly on conflict
+        let Some(merged_header) = Self::reconcile_header(
+            (&base_header, &ours_header, &theirs_header),
+            (ours_label, theirs_label),
+        ) else {
+            return Self::from_text_fallback(fallback);
+        };
 
         // 1. Reconcile header imports via 3-way Set Union
         let (merged_imports, dedupe_count) =
@@ -169,9 +177,9 @@ impl BlockThreeWayMerge {
 
         // 3. Assemble unified document
         let mut result_buf = Vec::new();
-        if !base_header.is_empty() {
-            result_buf.extend_from_slice(base_header.as_bytes());
-            if !base_header.ends_with('\n') {
+        if !merged_header.is_empty() {
+            result_buf.extend_from_slice(&merged_header);
+            if !merged_header.ends_with(b"\n") {
                 result_buf.push(b'\n');
             }
         }
@@ -196,6 +204,32 @@ impl BlockThreeWayMerge {
         }
     }
 
+    fn reconcile_header(headers: (&str, &str, &str), labels: (&str, &str)) -> Option<Vec<u8>> {
+        let (base_header, ours_header, theirs_header) = headers;
+        if ours_header == theirs_header {
+            return Some(ours_header.as_bytes().to_vec());
+        }
+        if ours_header == base_header {
+            return Some(theirs_header.as_bytes().to_vec());
+        }
+        if theirs_header == base_header {
+            return Some(ours_header.as_bytes().to_vec());
+        }
+        let (ours_label, theirs_label) = labels;
+        let header_merge = TextThreeWayMerge::merge(
+            base_header.as_bytes(),
+            ours_header.as_bytes(),
+            theirs_header.as_bytes(),
+            ours_label,
+            theirs_label,
+        );
+        if header_merge.is_clean {
+            Some(header_merge.content)
+        } else {
+            None
+        }
+    }
+
     fn from_text_fallback(fallback: TextMergeResult) -> BlockMergeResult {
         BlockMergeResult {
             is_clean: fallback.is_clean,
@@ -209,7 +243,7 @@ impl BlockThreeWayMerge {
     /// Splits a source file into (module_doc/header, import_lines, remaining_body).
     fn split_imports_and_body(text: &str) -> (String, Vec<String>, String) {
         let mut header_lines = Vec::new();
-        let mut import_lines = Vec::new();
+        let mut import_lines: Vec<&str> = Vec::new();
         let mut body_lines = Vec::new();
         let mut in_imports = false;
         let mut imports_finished = false;
@@ -219,7 +253,7 @@ impl BlockThreeWayMerge {
 
             if !imports_finished && Self::is_import_line(trimmed) {
                 in_imports = true;
-                import_lines.push(line.to_string());
+                import_lines.push(line);
                 continue;
             }
 
@@ -243,7 +277,8 @@ impl BlockThreeWayMerge {
 
         let header = header_lines.join("\n");
         let body = body_lines.join("\n");
-        (header, import_lines, body)
+        let imports = import_lines.into_iter().map(str::to_owned).collect();
+        (header, imports, body)
     }
 
     /// Detects whether a line represents an import/use statement in Rust, TS, Python, Go.
@@ -439,7 +474,7 @@ impl BlockThreeWayMerge {
 
             if current_key.is_empty() {
                 // Preamble before any top-level block
-                current_key = "__preamble__".to_string();
+                current_key.push_str("__preamble__");
             }
             current_lines.push(line);
         }
@@ -488,5 +523,72 @@ impl BlockThreeWayMerge {
         } else {
             clean.to_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_merge_preserves_ours_and_theirs_header_edits_with_concurrent_imports() {
+        let base = "//! Module header v1\nuse std::io;\n\nfn main() {}\n";
+        let ours = "//! Module header v2 (ours)\nuse std::io;\nuse std::fs;\n\nfn main() {}\n";
+        let theirs = "//! Module header v1\nuse std::io;\nuse std::path::Path;\n\nfn main() {}\n";
+
+        let merged_ours = BlockThreeWayMerge::merge(
+            base.as_bytes(),
+            ours.as_bytes(),
+            theirs.as_bytes(),
+            "O",
+            "T",
+        );
+        assert!(merged_ours.is_clean, "ours header edit must merge cleanly");
+        let text_ours = std::str::from_utf8(&merged_ours.content).expect("utf8");
+        assert!(
+            text_ours.contains("//! Module header v2 (ours)"),
+            "{text_ours}"
+        );
+        assert!(text_ours.contains("use std::fs;"), "{text_ours}");
+        assert!(text_ours.contains("use std::path::Path;"), "{text_ours}");
+
+        // Symmetric: theirs edits the header while ours adds an import.
+        let merged_theirs = BlockThreeWayMerge::merge(
+            base.as_bytes(),
+            theirs.as_bytes(),
+            ours.as_bytes(),
+            "O",
+            "T",
+        );
+        assert!(
+            merged_theirs.is_clean,
+            "theirs header edit must merge cleanly"
+        );
+        let text_theirs = std::str::from_utf8(&merged_theirs.content).expect("utf8");
+        assert!(
+            text_theirs.contains("//! Module header v2 (ours)"),
+            "{text_theirs}"
+        );
+        assert!(text_theirs.contains("use std::fs;"), "{text_theirs}");
+        assert!(
+            text_theirs.contains("use std::path::Path;"),
+            "{text_theirs}"
+        );
+
+        // Conflicting header edits must fall back cleanly instead of silently dropping edits.
+        let theirs_conflict =
+            "//! Module header v3 (theirs)\nuse std::io;\nuse std::path::Path;\n\nfn main() {}\n";
+        let merged_conflict = BlockThreeWayMerge::merge(
+            base.as_bytes(),
+            ours.as_bytes(),
+            theirs_conflict.as_bytes(),
+            "O",
+            "T",
+        );
+        assert!(
+            !merged_conflict.is_clean,
+            "conflicting header edits must not merge cleanly"
+        );
+        assert!(merged_conflict.conflict_count >= 1);
     }
 }

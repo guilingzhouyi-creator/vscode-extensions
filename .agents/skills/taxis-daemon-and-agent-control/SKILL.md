@@ -1,7 +1,7 @@
 ---
 name: taxis-daemon-and-agent-control
 description: >-
-  【触发：lease/verify/corrupt/breach/daemon/IPC/N-API/FGT】Govern Taxis persistent daemon IPC, fg-native N-API, blackboard leases, quarantine, FGT-MSG/gate-slice, and TS UI.
+  【触发：lease/corrupt/breach/daemon/IPC/FGT】Taxis daemon IPC, fg-native N-API, blackboard leases, quarantine & TS UI.
 ---
 
 # taxis-daemon-and-agent-control — Persistent IPC Daemon, Agent Leases, Gate Pipeline & TS Control Plane
@@ -11,14 +11,8 @@ Governs Taxis's multi-agent control plane and runtime boundaries in `fractal-git
 > For 10-crate plumbing, `Oid` multi-hash, `PackWindowReader`, CCD v2 poset merge, and Rust CLI subcommands, load [fractal-git-dev](../fractal-git-dev/SKILL.md).
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[fractal-git-dev](../fractal-git-dev/SKILL.md) → **本技能** → [rust-engineering](../rust-engineering/SKILL.md)；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：Fractal-Git Kernel（链上第 2 步）
-- **协作专员**：原型 `git-kernel`：`fg-construct`、`fg-review`、`fg-refactor`、`fg-explore`
-- **何时联动**：taxis binary output differs byte-for-byte from git → `fractal-git-dev` + `taxis-daemon-and-agent-control` + `algorithmic-operator-engineering`；Persistent daemon IPC, blackboard leases, or quarantine replay → `taxis-daemon-and-agent-control` + `state-concurrency-and-crash-recovery` + `test-benchmark-engineering`
+- **联动**：[fractal-git-dev](../fractal-git-dev/SKILL.md) → **本技能** → [rust-engineering](../rust-engineering/SKILL.md)（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；Fractal-Git Kernel（链上第 2 步））
+- **专员**：原型 `git-kernel`：`fg-construct`、`fg-explore`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Resident `daemon` IPC & `fg-native` Bridge
@@ -37,7 +31,7 @@ Governs Taxis's multi-agent control plane and runtime boundaries in `fractal-git
 
 ## 3. Kernel Gate Pipeline, Telemetry & TS Control Plane
 
-1. **Audit Hook, `PROM` & `audit-taxis` Handoff (`fg-gate`)**: `AutoAuditHook` runs `PraxisSliceAuditService` + incremental tests (never `ReviewUnavailable`), quarantining failures and sealing `PROM` receipts (`evidence-validation.ts`). `taxis gate-slice` checks `Index` vs `HEAD` against `scripts/common/diff-bounds-contract.json` (`FGT-GAT-001`), logging turnover in `.taxis/telemetry/admission_ledger.ndjson`. `audit-taxis.{ps1,sh}` passes `[2/5]` test totals to `run-audit-report.js` via `--cargo-test-summary` to avoid re-running `cargo test --workspace`.
+1. **Audit Hook, `PROM` & `audit-taxis` Handoff (`fg-gate`)**: `AutoAuditHook` runs `PraxisSliceAuditService` + incremental tests (never `ReviewUnavailable`), quarantining failures and sealing `PROM` receipts (`evidence-validation.ts`). `taxis gate-slice` checks `Index` vs `HEAD` against `scripts/common/diff-bounds-contract.json` (`FGT-GAT-001`), logging turnover in `.taxis/telemetry/admission_ledger.ndjson`. `audit-taxis.{ps1,sh}` passes `[2/5]` test totals to `taxis audit kernel --quality-report` via `--cargo-test-summary` to avoid re-running `cargo test --workspace`.
 2. **Commit Guard (`FGT-MSG-001`~`FGT-MSG-012`)**: Configured via `fractal-git/commit-policy.json` (only tightenable); checks header, section floors (`Why >= 15`, `Fixed >= 12`, `Verification >= 12`), imperative tense, and diff anchors (`FGT-MSG-010`).
    - Enforces full SSOT rule-ID closure (`FGT-MSG-012`) and rejects unregistered codes or placeholder prose.
 3. **TS Plane (`fractal-git/ts/`)**: Keep `praxis-client.ts`, `vfs-adapter.ts` (empty files/tombstones), `variant-evaluator.ts` (fail-closed), and `tree-renderer.ts` (`MAX_RENDER_DEPTH = 64`, `visited` guard) clean under `tsc --noEmit`.

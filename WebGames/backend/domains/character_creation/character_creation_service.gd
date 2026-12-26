@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/character_creation_service.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/character_creation.json | 信号: EventBus 领域广播
-# 职责说明: 整合种族身世、六维属性、先天天赋与地缘出生点，实例化 CharacterPhysiologySheet （统一六维属性三层模型）： - L1 等级层：创角分配为统一 1~6 级（购点/骰点产出，经统一规则校验）； - L2 先天基础系数层：种族系数 × 天赋系数修正（身世/天赋 = 系数修正，不占等级空间）； 寿命尺度与文案由 config/domains/character_creation.json、narratives/character_creation.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/character_creation.json | 信号: EventBus 领域广播
+# 职责说明: 整合种族身世、六维属性、先天天赋与地缘出生点，实例化 CharacterPhysiologySheet （统一六维属性三层模型）： - L1 等级层：创角分配为统一 1~6
+# 级（购点/骰点产出，经统一规则校验）； - L2 先天基础系数层：种族系数 × 天赋系数修正（身世/天赋 = 系数修正，不占等级空间）； 寿命尺度与文案由
+# config/domains/character_creation.json、narratives/character_creation.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -96,10 +99,9 @@ static func _apply_single_trait_modifiers(
 			sheet.heart_core_integrity = clamp(sheet.heart_core_integrity + float(modifiers[stat_key]), heart_clamp_min, heart_clamp_max)
 
 # ==============================================================================
-# 二、配置驱动创角主入口（升级增量）
 # ==============================================================================
 
-## 升级增量：配置驱动创角主入口（直接内化于 CharacterCreationService，杜绝 V2 割裂）
+## 配置驱动创角主入口：统一编排守卫校验、状态机流转、原子落档与双事件广播。
 ## 整合防篡改属性守卫、种族 Canary 灰度校验、顺序状态机流转、原子落档与全域双事件广播。
 ## 契约：输入为空返回 INVALID_INPUT；种族未配置返回 RACE_NOT_FOUND；灰度未开放返回
 ##       RACE_CANARY_RESTRICTED；状态机任一环节失败即短路返回；成功后依次广播
@@ -126,7 +128,6 @@ static func process_character_creation(
 			"dropped_keys": forged_dropped
 		})
 
-	# 1. 种族可用性与灰度校验（races_catalog 配置驱动，不写死种族清单）
 	var races_map: Dictionary = GameConfig.get_dict("domains.character_creation", "races_catalog", {})
 	var race_entry: Dictionary = races_map.get(request.selected_race_id, {})
 	if race_entry.is_empty():

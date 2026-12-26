@@ -315,6 +315,34 @@ function readStagedBuffersBatch(repoRoot, relPaths) {
   return results;
 }
 
+/** Reads all requested immutable blobs, rejecting missing or invalid responses. */
+function readGitBlobsBatch(repoRoot, ids) {
+  const blobs = new Map();
+  if (ids.size === 0) return blobs;
+  const raw = runGit(['--no-replace-objects', 'cat-file', '--batch', '--buffer'], {
+    cwd: repoRoot,
+    input: [...ids].join('\n') + '\n',
+    stdio: ['pipe', 'pipe', 'ignore'],
+    maxBuffer: BATCH_CAT_FILE_MAX_BYTES,
+  });
+  let offset = 0;
+  for (const id of ids) {
+    const headerEnd = raw.indexOf(0x0a, offset);
+    if (headerEnd < 0) throw new Error(`Missing Git blob response for ${id}`);
+    const header = raw.subarray(offset, headerEnd).toString('ascii');
+    const match = /^([a-f0-9]+) blob ([0-9]+)$/.exec(header);
+    if (!match || match[1] !== id) {
+      throw new Error(`Expected Git blob ${id}: ${header}`);
+    }
+    const end = headerEnd + 1 + Number(match[2]);
+    if (raw[end] !== 0x0a) throw new Error(`Invalid Git blob payload for ${id}`);
+    blobs.set(id, raw.toString('utf8', headerEnd + 1, end));
+    offset = end + 1;
+  }
+  if (offset !== raw.length) throw new Error('Unexpected trailing Git blob data.');
+  return blobs;
+}
+
 /**
  * Checks whether HEAD commit is exempted by a trusted baseline receipt.
  *
@@ -396,6 +424,8 @@ module.exports = Object.freeze({
   GitRangeError,
   GitIndexError,
   getSafeGitEnv,
+  runGit,
+  readGitBlobsBatch,
   getStagedFiles,
   getRangeFiles,
   readStagedContentSafe,

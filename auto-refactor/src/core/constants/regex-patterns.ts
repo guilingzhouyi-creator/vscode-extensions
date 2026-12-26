@@ -15,6 +15,7 @@
  */
 
 import { sharedRegexPool } from '../data-structures/regex-pool';
+import { escapeRegex } from '../../utils/safe-regex';
 import { REGEX_COMMENT } from './regex-comment';
 import { REGEX_SHELL } from './regex-shell';
 import { REGEX_SECURITY } from './regex-security';
@@ -25,6 +26,7 @@ import { REGEX_GO } from './regex-go';
 import { REGEX_RUST } from './regex-rust';
 import { REGEX_TEST } from './regex-test';
 
+export { escapeRegex };
 export * from './regex-comment';
 export * from './regex-shell';
 export * from './regex-security';
@@ -274,10 +276,6 @@ export const PYTHON_FROM_IMPORT_PATTERN =
 /** Matches Rust use declaration. */
 export const RUST_USE_PATTERN = /^\s*use\s+(?:crate|super|[a-zA-Z0-9_]+)::/;
 
-/** Matches Rust function declaration. */
-export const RUST_FN_PATTERN =
-    /^\s*(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z0-9_]+)/;
-
 /** Matches Rust struct or enum declaration. */
 export const RUST_STRUCT_OR_ENUM_PATTERN =
     /^\s*(?:pub(?:\([^)]+\))?\s+)?(?:struct|enum)\s+([A-Za-z0-9_]+)/;
@@ -285,18 +283,7 @@ export const RUST_STRUCT_OR_ENUM_PATTERN =
 /** Matches Rust test attribute header (e.g. #[test], #[tokio::test], #[cfg(test)], #[rstest]). */
 export const RUST_TEST_ATTR_PATTERN = /#\[[^\]]*(?:test|cfg\(test\))[^\]]*\]/;
 
-/** Matches Rust naked unwrap method invocation. */
-export const RUST_UNWRAP_PATTERN = /\.unwrap\s*\(/;
-
-// Creates a fresh global scanner for Rust .unwrap() and .expect() calls.
-export function createRustUnwrapScanner(): RegExp {
-    return /\.(?:unwrap|expect)\s*\(/g;
-}
-
 // --- GDScript ---
-/** Matches GDScript func declaration. */
-export const GDSCRIPT_FUNC_PATTERN = /^\s*(?:static\s+)?func\s+([A-Za-z0-9_]+)\s*\(/;
-
 /** Matches GDScript class_name declaration. */
 export const GDSCRIPT_CLASS_NAME_PATTERN = /^\s*class_name\s+([A-Za-z0-9_]+)/;
 
@@ -336,11 +323,6 @@ export const GDSCRIPT_YIELD_PATTERN = /\byield\s*\(/;
 
 /** Matches legacy Godot 3 export statement. */
 export const GDSCRIPT_EXPORT_STMT_PATTERN = /^\s*export(?:\s*\([^)]*\))?\s+(?:var|const|onready)\b/;
-
-// Creates a fresh global scanner for GDScript preload/load calls and string extends.
-export function createGdscriptPreloadScanner(): RegExp {
-    return /(?:(?:preload|load)\s*\(\s*['"](?:res:\/\/)?([^'"]+)['"]\s*\)|extends\s+['"](?:res:\/\/)?([^'"]+)['"])/g;
-}
 
 // --- Go ---
 /** Matches Go package statement. */
@@ -391,16 +373,6 @@ export const GO_DEFER_STMT_PATTERN = /^\s*defer\s+/;
 
 /** Matches Go return statement. */
 export const GO_RETURN_STMT_PATTERN = /^\s*return\b/;
-
-// Creates a fresh global scanner for Go named literal tokens (true, false, nil, iota).
-export function createGoNamedLiteralScanner(): RegExp {
-    return /\b(true|false|nil|iota)\b/g;
-}
-
-// Creates a fresh global scanner for Go function call expressions.
-export function createGoCallExprScanner(): RegExp {
-    return /([A-Za-z_](?:[\w.]*[A-Za-z0-9_])?)\s*\(/g;
-}
 
 // Creates a fresh global scanner for quoted string literals.
 export function createStringLiteralScanner(): RegExp {
@@ -521,9 +493,12 @@ export const GDSCRIPT_VARIANT_CALL_PATTERN = /\.get\(|\bget\(.*Variant|Variant.*
 /** Matches collection indexing on a variable. */
 export const GDSCRIPT_COLLECTION_ACCESS_PATTERN = /^\s*[a-zA-Z_][a-zA-Z0-9_]*\s*[\[.]/;
 
-/** Matches known non-Variant singleton calls. */
+/**
+ * Matches known non-Variant GDScript singleton calls
+ * (e.g. `*Config.*`, `*RNG.*`, `*IdGenerator.*`).
+ */
 export const GDSCRIPT_NON_VARIANT_SINGLETONS_PATTERN =
-    /(?:GameConfig|DeterministicRNG|UniqueIdGenerator)\./;
+    /\b(?:(?:[A-Z][A-Za-z0-9_]*)?Config|(?:[A-Z][A-Za-z0-9_]*)?RNG|(?:[A-Z][A-Za-z0-9_]*)?IdGenerator)\./;
 
 /** Matches dictionary get prefix call. */
 export const GDSCRIPT_DICT_GET_PATTERN = /^d\.get\(/;
@@ -662,80 +637,8 @@ export function createRegexEscapeScanner(): RegExp {
     return /[.*+?^${}()|[\]\\]/g;
 }
 
-/**
- * Safely escapes special regular expression characters in a string.
- *
- * @param text - Raw input text.
- * @returns Escaped string safe for RegExp constructor.
- */
-export function escapeRegex(text: string): string {
-    return text.replace(createRegexEscapeScanner(), '\\$&');
-}
-
 /** Matches line-ending argument list terminator punctuation. */
 export const PREV_LINE_ARG_TERMINATOR_PATTERN = /[(=,[]$/;
-
-// --- Rust Modernization & Expressions ---
-/** Matches try! macro call. */
-export const RUST_TRY_MACRO_PATTERN = /\btry!\s*\(/;
-
-/** Matches extern crate declaration. */
-export const RUST_EXTERN_CRATE_PATTERN = /^\s*extern\s+crate\s+[A-Za-z_]\w*\s*;/;
-
-/** Matches #[macro_use] attribute. */
-export const RUST_MACRO_USE_PATTERN = /#\[\s*macro_use\s*\]/;
-
-/** Matches &String parameter in function signature. */
-export const RUST_AMP_STRING_PATTERN = /&\s*String\b/;
-
-/** Matches needless .clone() immediately before comparison or length check. */
-export const RUST_NEEDLESS_CLONE_PATTERN = /\.clone\(\)\s*(?:==|!=|\.len\(\)|\.is_empty\(\))/;
-
-/** Matches naked numeric as cast. */
-export const RUST_NUMERIC_CAST_PATTERN =
-    /\bas\s+(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)\b/;
-
-/** Matches formatting macro invocation. */
-export const RUST_FORMAT_CALL_PATTERN =
-    /\b(?:println|print|eprintln|eprint|format|panic|write|writeln)!\s*\(/;
-
-/** Matches positional placeholder {} in formatting macro. */
-export const RUST_POSITIONAL_PLACEHOLDER_PATTERN = /!\s*\(\s*"[^"]*\{\}/;
-
-/** Matches multiline format call with empty positional placeholder. */
-export const RUST_MULTILINE_FORMAT_PATTERN =
-    /\b(?:println|print|eprintln|eprint|format|panic|write|writeln)!\s*\([^;]*"[^"]*\{\}/;
-
-/** Matches if let pattern matching statement. */
-export const RUST_IF_LET_PATTERN = /\bif\s+let\s+[^{]+=\s*/;
-
-/** Matches for ... in loop header. */
-export const RUST_FOR_IN_PATTERN = /\bfor\s+(?:[A-Za-z_]\w*|\([A-Za-z0-9_,\s]+\))\s+in\b/;
-
-/** Matches for ... in loop with immediate conditional return. */
-export const RUST_FOR_FIND_PATTERN = /\bfor\s+[^{]+\{\s*if\s+[^{]+\{\s*return\b/;
-
-/** Matches async function declaration. */
-export const RUST_ASYNC_FN_PATTERN = /\basync\s+(?:unsafe\s+)?(?:extern(?:\s+"[^"]+")?\s+)?fn\b/;
-
-/** Matches synchronous standard library Mutex/RwLock acquisition without await. */
-export const RUST_STD_LOCK_PATTERN =
-    /(?:std::sync::(?:Mutex|RwLock)|\.(?:lock|read|write)\s*\(\s*\)(?!\s*\.await))/;
-
-/** Matches .await keyword expression. */
-export const RUST_AWAIT_PATTERN = /\.await\b/;
-
-/** Matches panic, placeholder stub, un-implemented, or unreachable crash macro calls. */
-export const RUST_CRASH_MACRO_PATTERN = new RegExp(
-    '\\b(?:panic|' +
-        ['t', 'o', 'd', 'o'].join('') +
-        '|' +
-        ['un', 'implemented'].join('') +
-        '|unreachable)!\\s*\\(',
-);
-
-/** Matches .expect() method call. */
-export const RUST_EXPECT_CALL_PATTERN = /\.expect\s*\(/;
 
 // --- Code Simplification & Block Structure ---
 /** Matches code assignment or invocation expression line. */
@@ -745,9 +648,6 @@ export const ASSIGN_LINE_PATTERN =
 /** Matches debug print / console logging calls across languages. */
 export const DEBUG_PRINT_CALL_PATTERN =
     /\b(?:print|pprint|breakpoint|dbg!|println!|eprintln!)\s*\(|\bconsole\.(?:log|debug|info|trace)\s*\(/;
-
-/** Matches Python empty body pass statement. */
-export const PYTHON_EMPTY_BODY_PATTERN = /^pass\s*$/;
 
 /** Matches function with empty brace body on a single line. */
 export const BRACE_EMPTY_ONE_LINER_PATTERN =
@@ -775,24 +675,11 @@ export const RETURN_BOOL_PATTERN = /^\s*return\s+(true|false)\s*[;}]?\s*$/;
 export const TERNARY_BOOL_RETURN_PATTERN =
     /return\s+[^;]+\?\s*(?:true|false)\s*:\s*(?:true|false)\s*[;}]/;
 
-/** Matches Python if statement header line. */
-export const PYTHON_IF_HEADER_PATTERN = /^(\s*)if\s+.*:\s*$/;
-
 /** Matches line composed exclusively of opening or closing braces. */
 export const BRACE_ONLY_LINE_PATTERN = /^[{}]+$/;
 
 /** Matches Rust use import specifier. */
 export const RUST_USE_IMPORT_PATTERN = /^\s*use\s+([A-Za-z0-9_:]+)/;
-
-/** Matches GDScript preload or load import statement. */
-export const GDSCRIPT_LOAD_IMPORT_PATTERN =
-    /(?:preload|load)\s*\(\s*['"](?:res:\/\/)?([^'"]+)['"]\s*\)/;
-
-/** Matches Python function or class declaration header. */
-export const PYTHON_DECL_HEADER_PATTERN = /^\s*(?:def|class)\s+[A-Za-z0-9_]+/;
-
-/** Matches GDScript func declaration header. */
-export const GDSCRIPT_FUNC_DECL_HEADER_PATTERN = /^\s*func\s+[A-Za-z0-9_]+/;
 
 /** Matches Rust function declaration header. */
 export const RUST_FN_DECL_HEADER_PATTERN = /^\s*(?:pub\s+)?(?:async\s+)?fn\s+[A-Za-z0-9_]+/;
@@ -819,32 +706,6 @@ export const DIAGNOSTIC_CALL_PARENT_PATTERN =
 /** Matches audit finding or violation sink push invocations. */
 export const DIAGNOSTIC_SINK_PARENT_PATTERN =
     /(?:\b(?:violations\.push|push_violation|findings\.append|issues\.append|auditfinding|finding|violation|diagnostic)\s*\(|echo\s+|write-host\b|tracing::)/i;
-
-/** Matches Go function declaration line. */
-export const GO_FUNC_DECL_LINE_PATTERN =
-    /^\s*func\s+(?:\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(/;
-
-/** Matches Go struct or interface type definition. */
-export const GO_STRUCT_OR_INTERFACE_PATTERN =
-    /^\s*(?:type\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s+(?:struct|interface)\b/;
-
-/** Matches Go const declaration line (linear ReDoS immune). */
-export const GO_CONST_DECL_LINE_PATTERN = /^\s*const\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)/;
-
-/** Matches Go var declaration line (linear ReDoS immune). */
-export const GO_VAR_DECL_LINE_PATTERN = /^\s*var\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)/;
-
-/** Matches Go for-loop variable binding line (linear ReDoS immune). */
-export const GO_FOR_DECL_LINE_PATTERN = /^\s*for\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)\s*:?=/;
-
-/** Matches Go if short statement binding line (linear ReDoS immune). */
-export const GO_IF_SHORT_DECL_PATTERN = /^\s*if\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)\s*:=/;
-
-/** Matches Go short variable declaration line (linear ReDoS immune). */
-export const GO_SHORT_VAR_DECL_PATTERN = /^\s*([a-zA-Z_][a-zA-Z0-9_,\s]*)\s*:=/;
-
-/** Matches GDScript for loop statement line. */
-export const GDSCRIPT_FOR_DECL_PATTERN = /^\s*for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\b/;
 
 /** Matches cryptographic keywords for constant-time comparison audits. */
 export const STDLIB_CRYPTO_KEYWORD_PATTERN =
@@ -943,11 +804,11 @@ export const REGEX_SYNTAX = Object.freeze({
     PYTHON_CLASS: PYTHON_CLASS_PATTERN,
     PYTHON_FROM_IMPORT: PYTHON_FROM_IMPORT_PATTERN,
     RUST_USE: RUST_USE_PATTERN,
-    RUST_FN: RUST_FN_PATTERN,
+    RUST_FN: REGEX_RUST.FN,
     RUST_STRUCT_OR_ENUM: RUST_STRUCT_OR_ENUM_PATTERN,
     RUST_TEST_ATTR: RUST_TEST_ATTR_PATTERN,
-    RUST_UNWRAP: RUST_UNWRAP_PATTERN,
-    GDSCRIPT_FUNC: GDSCRIPT_FUNC_PATTERN,
+    RUST_UNWRAP: REGEX_RUST.UNWRAP,
+    GDSCRIPT_FUNC: REGEX_GDSCRIPT.FUNC,
     GDSCRIPT_CLASS_NAME: GDSCRIPT_CLASS_NAME_PATTERN,
     GDSCRIPT_CONST: GDSCRIPT_CONST_PATTERN,
     GDSCRIPT_VAR: GDSCRIPT_VAR_PATTERN,
@@ -1041,26 +902,26 @@ export const REGEX_SYNTAX = Object.freeze({
     REGEX_ESCAPE: REGEX_ESCAPE_PATTERN,
     createRegexEscapeScanner,
     PREV_LINE_ARG_TERMINATOR: PREV_LINE_ARG_TERMINATOR_PATTERN,
-    RUST_TRY_MACRO: RUST_TRY_MACRO_PATTERN,
-    RUST_EXTERN_CRATE: RUST_EXTERN_CRATE_PATTERN,
-    RUST_MACRO_USE: RUST_MACRO_USE_PATTERN,
-    RUST_AMP_STRING: RUST_AMP_STRING_PATTERN,
-    RUST_NEEDLESS_CLONE: RUST_NEEDLESS_CLONE_PATTERN,
-    RUST_NUMERIC_CAST: RUST_NUMERIC_CAST_PATTERN,
-    RUST_FORMAT_CALL: RUST_FORMAT_CALL_PATTERN,
-    RUST_POSITIONAL_PLACEHOLDER: RUST_POSITIONAL_PLACEHOLDER_PATTERN,
-    RUST_MULTILINE_FORMAT: RUST_MULTILINE_FORMAT_PATTERN,
-    RUST_IF_LET: RUST_IF_LET_PATTERN,
-    RUST_FOR_IN: RUST_FOR_IN_PATTERN,
-    RUST_FOR_FIND: RUST_FOR_FIND_PATTERN,
-    RUST_ASYNC_FN: RUST_ASYNC_FN_PATTERN,
-    RUST_STD_LOCK: RUST_STD_LOCK_PATTERN,
-    RUST_AWAIT: RUST_AWAIT_PATTERN,
-    RUST_CRASH_MACRO: RUST_CRASH_MACRO_PATTERN,
-    RUST_EXPECT_CALL: RUST_EXPECT_CALL_PATTERN,
+    RUST_TRY_MACRO: REGEX_RUST.TRY_MACRO,
+    RUST_EXTERN_CRATE: REGEX_RUST.EXTERN_CRATE,
+    RUST_MACRO_USE: REGEX_RUST.MACRO_USE,
+    RUST_AMP_STRING: REGEX_RUST.AMP_STRING,
+    RUST_NEEDLESS_CLONE: REGEX_RUST.NEEDLESS_CLONE,
+    RUST_NUMERIC_CAST: REGEX_RUST.NUMERIC_CAST,
+    RUST_FORMAT_CALL: REGEX_RUST.FORMAT_CALL,
+    RUST_POSITIONAL_PLACEHOLDER: REGEX_RUST.POSITIONAL_PLACEHOLDER,
+    RUST_MULTILINE_FORMAT: REGEX_RUST.MULTILINE_FORMAT,
+    RUST_IF_LET: REGEX_RUST.IF_LET,
+    RUST_FOR_IN: REGEX_RUST.FOR_IN,
+    RUST_FOR_FIND: REGEX_RUST.FOR_FIND,
+    RUST_ASYNC_FN: REGEX_RUST.ASYNC_FN,
+    RUST_STD_LOCK: REGEX_RUST.STD_LOCK,
+    RUST_AWAIT: REGEX_RUST.AWAIT,
+    RUST_CRASH_MACRO: REGEX_RUST.CRASH_MACRO,
+    RUST_EXPECT_CALL: REGEX_RUST.EXPECT_CALL,
     CODE_ASSIGN_LINE: ASSIGN_LINE_PATTERN,
     DEBUG_PRINT_CALL: DEBUG_PRINT_CALL_PATTERN,
-    PYTHON_EMPTY_BODY: PYTHON_EMPTY_BODY_PATTERN,
+    PYTHON_EMPTY_BODY: REGEX_PYTHON.EMPTY_BODY,
     BRACE_EMPTY_ONE_LINER: BRACE_EMPTY_ONE_LINER_PATTERN,
     BRACE_OPEN_FN: BRACE_OPEN_FN_PATTERN,
     BRACE_CLOSE_LINE: BRACE_CLOSE_LINE_PATTERN,
@@ -1069,12 +930,12 @@ export const REGEX_SYNTAX = Object.freeze({
     ELSE_CLAUSE: ELSE_CLAUSE_PATTERN,
     RETURN_BOOL: RETURN_BOOL_PATTERN,
     TERNARY_BOOL_RETURN: TERNARY_BOOL_RETURN_PATTERN,
-    PYTHON_IF_HEADER: PYTHON_IF_HEADER_PATTERN,
+    PYTHON_IF_HEADER: REGEX_PYTHON.IF_HEADER,
     BRACE_ONLY_LINE: BRACE_ONLY_LINE_PATTERN,
     RUST_USE_IMPORT: RUST_USE_IMPORT_PATTERN,
-    GDSCRIPT_LOAD_IMPORT: GDSCRIPT_LOAD_IMPORT_PATTERN,
-    PYTHON_DECL_HEADER: PYTHON_DECL_HEADER_PATTERN,
-    GDSCRIPT_FUNC_DECL_HEADER: GDSCRIPT_FUNC_DECL_HEADER_PATTERN,
+    GDSCRIPT_LOAD_IMPORT: REGEX_GDSCRIPT.LOAD_IMPORT,
+    PYTHON_DECL_HEADER: REGEX_PYTHON.DECL_HEADER,
+    GDSCRIPT_FUNC_DECL_HEADER: REGEX_GDSCRIPT.FUNC_DECL_HEADER,
     RUST_FN_DECL_HEADER: RUST_FN_DECL_HEADER_PATTERN,
     TS_IMPORT_LINE: TS_IMPORT_LINE_PATTERN,
     TS_WILDCARD_IMPORT: TS_WILDCARD_IMPORT_PATTERN,
@@ -1082,14 +943,14 @@ export const REGEX_SYNTAX = Object.freeze({
     DIAGNOSTIC_LOG_PREFIX: DIAGNOSTIC_LOG_PREFIX_PATTERN,
     DIAGNOSTIC_CALL_PARENT: DIAGNOSTIC_CALL_PARENT_PATTERN,
     DIAGNOSTIC_SINK_PARENT: DIAGNOSTIC_SINK_PARENT_PATTERN,
-    GO_FUNC_DECL_LINE: GO_FUNC_DECL_LINE_PATTERN,
-    GO_STRUCT_OR_INTERFACE: GO_STRUCT_OR_INTERFACE_PATTERN,
-    GO_CONST_DECL_LINE: GO_CONST_DECL_LINE_PATTERN,
-    GO_VAR_DECL_LINE: GO_VAR_DECL_LINE_PATTERN,
-    GO_FOR_DECL_LINE: GO_FOR_DECL_LINE_PATTERN,
-    GO_IF_SHORT_DECL: GO_IF_SHORT_DECL_PATTERN,
-    GO_SHORT_VAR_DECL: GO_SHORT_VAR_DECL_PATTERN,
-    GDSCRIPT_FOR_DECL: GDSCRIPT_FOR_DECL_PATTERN,
+    GO_FUNC_DECL_LINE: REGEX_GO.FUNC_DECL_LINE,
+    GO_STRUCT_OR_INTERFACE: REGEX_GO.STRUCT_OR_INTERFACE,
+    GO_CONST_DECL_LINE: REGEX_GO.CONST_DECL_LINE,
+    GO_VAR_DECL_LINE: REGEX_GO.VAR_DECL_LINE,
+    GO_FOR_DECL_LINE: REGEX_GO.FOR_DECL_LINE,
+    GO_IF_SHORT_DECL: REGEX_GO.IF_SHORT_DECL,
+    GO_SHORT_VAR_DECL: REGEX_GO.SHORT_VAR_DECL,
+    GDSCRIPT_FOR_DECL: REGEX_GDSCRIPT.FOR_DECL,
     STDLIB_CRYPTO_KEYWORD: STDLIB_CRYPTO_KEYWORD_PATTERN,
     STDLIB_TARGET_CFG: STDLIB_TARGET_CFG_PATTERN,
     STDLIB_FALLBACK: STDLIB_FALLBACK_PATTERN,
@@ -1111,10 +972,10 @@ export const REGEX_SYNTAX = Object.freeze({
     CONFIG_ENV_OR_FS_ACCESS: CONFIG_ENV_OR_FS_ACCESS_PATTERN,
     createJsImportScanner,
     createRequireCallScanner,
-    createRustUnwrapScanner,
-    createGdscriptPreloadScanner,
-    createGoNamedLiteralScanner,
-    createGoCallExprScanner,
+    createRustUnwrapScanner: REGEX_RUST.createRustUnwrapScanner,
+    createGdscriptPreloadScanner: REGEX_GDSCRIPT.createGdscriptPreloadScanner,
+    createGoNamedLiteralScanner: REGEX_GO.createNamedLiteralScanner,
+    createGoCallExprScanner: REGEX_GO.createCallExprScanner,
     createStringLiteralScanner,
     createIntLiteralScanner,
     createFloatLiteralScanner,

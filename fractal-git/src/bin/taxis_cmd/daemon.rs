@@ -14,14 +14,17 @@
 //! - `FGT-TRN-001`: Network transport and framing guard
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
 
 use fractal_git::constants::cli::CliTag;
-use fractal_git::server::{IpcDaemonReceipt, IpcStageEntry};
+use fractal_git::server::{
+    IpcDaemonReceipt, IpcStageEntry, MAX_IPC_FRAME_PAYLOAD_BYTES, MAX_IPC_FRAME_WIRE_BYTES,
+};
 use fractal_git::{IpcCodec, IpcMessage, PacketLine};
 
 use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
 
+#[path = "daemon_hot_cache.rs"]
+pub(crate) mod daemon_hot_cache;
 #[path = "daemon_ipc_dispatch.rs"]
 mod daemon_ipc_dispatch;
 #[path = "daemon_persistent.rs"]
@@ -57,17 +60,15 @@ pub fn handle_daemon(ctx: &CliContext) {
         handle_daemon_once(ctx);
         return;
     }
-    if ctx.args.iter().any(|arg| arg == "--serve") {
-        handle_daemon_serve(ctx);
-        return;
-    }
     handle_daemon_probe(ctx);
 }
 
 fn handle_daemon_probe(ctx: &CliContext) {
     let ipc_round_trip_ok = probe_ipc_round_trip();
     let packetline_ok = probe_packetline_framing();
-    let _warm = DaemonHotSession::open(&ctx.git_dir).entry_count();
+    let session = DaemonHotSession::open(&ctx.git_dir);
+    let _warm = session.entry_count();
+    let hot_stats = session.hot_cache_stats();
 
     if ctx.json_mode {
         let daemon_payload = serde_json::json!({
@@ -75,7 +76,8 @@ fn handle_daemon_probe(ctx: &CliContext) {
             "operation": "daemon",
             "ipc_frame_codec": if ipc_round_trip_ok { "READY" } else { "FAIL" },
             "smart_protocol_v2": if packetline_ok { "READY" } else { "FAIL" },
-            "cas_bus": "STANDBY"
+            "hot_blob_ring_max_bytes": hot_stats.map_or(0, |s| s.blobs.max_bytes),
+            "hot_preflight_ring_max_bytes": hot_stats.map_or(0, |s| s.preflight.max_bytes),
         });
         print_json(&daemon_payload);
         if !(ipc_round_trip_ok && packetline_ok) {
@@ -94,7 +96,13 @@ fn handle_daemon_probe(ctx: &CliContext) {
         "  - Smart Protocol v2 (PacketLine)   : {}",
         if packetline_ok { "READY" } else { "FAIL" }
     );
-    println!("  - taxis:// In-Memory CAS Bus       : STANDBY");
+    if let Some(stats) = hot_stats {
+        println!(
+            "  - L3 SIEVE Hot Rings (blobs/plan)  : {} MiB / {} MiB",
+            stats.blobs.max_bytes / (1024 * 1024),
+            stats.preflight.max_bytes / (1024 * 1024)
+        );
+    }
 
     if !(ipc_round_trip_ok && packetline_ok) {
         std::process::exit(1);
@@ -128,8 +136,18 @@ fn handle_daemon_request(ctx: &CliContext, raw_request: &str) {
 
 fn handle_daemon_once(ctx: &CliContext) {
     let mut input_bytes = Vec::new();
-    if let Err(err) = std::io::stdin().read_to_end(&mut input_bytes) {
+    let max_wire = MAX_IPC_FRAME_WIRE_BYTES as u64;
+    if let Err(err) = std::io::stdin()
+        .take(max_wire + 1)
+        .read_to_end(&mut input_bytes)
+    {
         fail_io("read daemon stdin frame", err);
+    }
+    if input_bytes.len() as u64 > max_wire {
+        reject(
+            CliTag::ERROR,
+            format!("IPC stdin exceeded {MAX_IPC_FRAME_PAYLOAD_BYTES} byte frame limit"),
+        );
     }
     let mut session = DaemonHotSession::open(&ctx.git_dir);
     let (decoded_list, _) = match IpcCodec::decode_stream(&input_bytes) {
@@ -157,30 +175,6 @@ fn emit_receipt(stdout: &mut impl Write, receipt: &IpcDaemonReceipt, json_mode: 
     }
 }
 
-fn handle_daemon_serve(ctx: &CliContext) {
-    let bind_addr = find_arg_value(&ctx.args, &["--addr"]).unwrap_or("127.0.0.1:0");
-    let max_reqs = find_arg_value(&ctx.args, &["--max-requests"])
-        .and_then(|val| val.parse::<usize>().ok())
-        .unwrap_or(1);
-    let listener = TcpListener::bind(bind_addr)
-        .unwrap_or_else(|err| fail_io("bind daemon loopback listener", err));
-    let mut session = DaemonHotSession::open(&ctx.git_dir);
-    for _ in 0..max_reqs {
-        serve_one_connection(&listener, &mut session);
-    }
-}
-
-fn serve_one_connection(listener: &TcpListener, session: &mut DaemonHotSession) {
-    if let Ok((mut stream, _)) = listener.accept() {
-        let mut buf = Vec::new();
-        let _ = stream.read_to_end(&mut buf);
-        if let Ok(Some((msg, _))) = IpcCodec::decode(&buf) {
-            let receipt = session.execute(&msg);
-            emit_receipt(&mut stream, &receipt, false);
-        }
-    }
-}
-
 /// Encodes and decodes a probe IPC frame, confirming the codec round-trips.
 fn probe_ipc_round_trip() -> bool {
     let probe = IpcMessage::Stage {
@@ -202,7 +196,9 @@ fn probe_ipc_round_trip() -> bool {
 
 /// Encodes and decodes a probe packet-line frame, confirming the framing round-trips.
 fn probe_packetline_framing() -> bool {
-    let frame = PacketLine::encode_line("probe");
+    let Ok(frame) = PacketLine::try_encode_line("probe") else {
+        return false;
+    };
     match PacketLine::decode(&frame) {
         Ok(lines) => lines.len() == 1 && lines[0] == "probe",
         Err(_) => false,

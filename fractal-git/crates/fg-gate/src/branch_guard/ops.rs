@@ -12,7 +12,7 @@ use super::floor::BranchGovernanceFloor;
 use super::BranchGuard;
 
 impl BranchGuard {
-    /// Validates `taxis branch -m` (and `taxis branch migrate`) across governance tiers.
+    /// Validates `taxis branch -m` across governance tiers.
     ///
     /// # Errors
     ///
@@ -22,7 +22,6 @@ impl BranchGuard {
         floor: &BranchGovernanceFloor,
         old_raw: &str,
         new_raw: &str,
-        allow_card_migrate: bool,
     ) -> FractalResult<()> {
         Self::assert_vault_healthy(floor)?;
 
@@ -34,11 +33,7 @@ impl BranchGuard {
             {
                 if let (Some(ref old_ref), Some(ref new_ref)) = (&old_parsed, &new_parsed) {
                     return TopologyVerifier::assert_legal_rename(
-                        old_ref,
-                        new_ref,
-                        old_raw,
-                        new_raw,
-                        allow_card_migrate,
+                        old_ref, new_ref, old_raw, new_raw,
                     );
                 }
                 return Err(FractalError::TopologyBreach {
@@ -50,26 +45,14 @@ impl BranchGuard {
                 });
             }
             if let (Some(ref old_ref), Some(ref new_ref)) = (&old_parsed, &new_parsed) {
-                TopologyVerifier::assert_legal_rename(
-                    old_ref,
-                    new_ref,
-                    old_raw,
-                    new_raw,
-                    allow_card_migrate,
-                )?;
+                TopologyVerifier::assert_legal_rename(old_ref, new_ref, old_raw, new_raw)?;
             }
             return Ok(());
         }
 
-        let old_ref = FractalRef::from_git_ref_checked(old_raw, &floor.spec, true)?;
-        let new_ref = FractalRef::from_git_ref_checked(new_raw, &floor.spec, false)?;
-        TopologyVerifier::assert_legal_rename(
-            &old_ref,
-            &new_ref,
-            old_raw,
-            new_raw,
-            allow_card_migrate,
-        )
+        let old_ref = FractalRef::from_git_ref_checked(old_raw, &floor.spec)?;
+        let new_ref = FractalRef::from_git_ref_checked(new_raw, &floor.spec)?;
+        TopologyVerifier::assert_legal_rename(&old_ref, &new_ref, old_raw, new_raw)
     }
 
     /// Validates `taxis branch -d / -D` against trunk and CellMain deletion protections.
@@ -88,13 +71,7 @@ impl BranchGuard {
         let Some(target_ref) = FractalRef::parse(target_raw) else {
             return Ok(());
         };
-        if matches!(
-            target_ref,
-            FractalRef::SystemTrunk { .. } | FractalRef::Trunk | FractalRef::CellMain { .. }
-        ) {
-            return TopologyVerifier::assert_legal_delete(&target_ref, force, human_authorized);
-        }
-        Ok(())
+        TopologyVerifier::assert_legal_delete(&target_ref, force, human_authorized)
     }
 
     /// Validates `taxis merge` and `taxis rebase` according to active branch governance tier.
@@ -110,9 +87,25 @@ impl BranchGuard {
     ) -> FractalResult<Vec<String>> {
         Self::assert_vault_healthy(floor)?;
 
+        let pre_src = FractalRef::parse(source_raw);
+        let pre_dst = FractalRef::parse(target_raw);
+        if pre_src
+            .as_ref()
+            .is_some_and(FractalRef::is_ephemeral_checkpoint)
+            || pre_dst
+                .as_ref()
+                .is_some_and(FractalRef::is_ephemeral_checkpoint)
+        {
+            return Err(FractalError::TopologyBreach {
+                source_ref: source_raw.to_owned(),
+                target_ref: target_raw.to_owned(),
+                reason: "FGT-TOP-001: ephemeral checkpoint refs cannot be directly merged or rebased; use 'taxis checkpoint promote' so Ring 0 gates run".to_owned(),
+            });
+        }
+
         if floor.tier == BranchEnforcementTier::Strict {
-            let src_ref = FractalRef::from_git_ref_checked(source_raw, &floor.spec, true)?;
-            let dst_ref = FractalRef::from_git_ref_checked(target_raw, &floor.spec, true)?;
+            let src_ref = FractalRef::from_git_ref_checked(source_raw, &floor.spec)?;
+            let dst_ref = FractalRef::from_git_ref_checked(target_raw, &floor.spec)?;
             if is_rebase {
                 TopologyVerifier::assert_legal_rebase(&src_ref, &dst_ref)?;
             } else if src_ref != dst_ref {
@@ -122,9 +115,7 @@ impl BranchGuard {
         }
 
         let mut warnings = Vec::new();
-        let src_opt = FractalRef::parse(source_raw);
-        let dst_opt = FractalRef::parse(target_raw);
-        if let (Some(src_ref), Some(dst_ref)) = (src_opt, dst_opt) {
+        if let (Some(src_ref), Some(dst_ref)) = (pre_src, pre_dst) {
             if is_rebase {
                 TopologyVerifier::assert_legal_rebase(&src_ref, &dst_ref)?;
             } else if src_ref != dst_ref {
@@ -143,7 +134,8 @@ impl BranchGuard {
     ///
     /// # Errors
     ///
-    /// Returns [`FractalError`] when forging arbitrary branches under `Strict` or deleting trunks.
+    /// Returns [`FractalError`] when forging arbitrary branches under `Strict`, mutating protected
+    /// trunks without verified human authority, or deleting trunks/append-only telemetry refs.
     pub fn check_ref_mutation(
         floor: &BranchGovernanceFloor,
         ref_name: &str,
@@ -151,23 +143,51 @@ impl BranchGuard {
         human_authorized: bool,
     ) -> FractalResult<()> {
         Self::assert_vault_healthy(floor)?;
-        if is_exempt_auxiliary_ref(ref_name) {
-            return Ok(());
-        }
         if is_delete {
+            if is_append_only_evidence_ref(ref_name) {
+                return Err(FractalError::TopologyBreach {
+                    source_ref: ref_name.to_owned(),
+                    target_ref: "delete".to_owned(),
+                    reason: "FGT-TOP-001: telemetry and audit references are append-only and cannot be deleted".to_owned(),
+                });
+            }
             if let Some(target_ref) = FractalRef::parse(ref_name) {
                 return TopologyVerifier::assert_legal_delete(&target_ref, true, human_authorized);
             }
             return Ok(());
         }
-        if floor.tier != BranchEnforcementTier::Strict
-            || ref_name == "HEAD"
-            || ref_name == "refs/fractal/trunk"
-        {
+        if is_append_only_evidence_ref(ref_name) {
+            if !human_authorized {
+                return Err(FractalError::TopologyBreach {
+                    source_ref: ref_name.to_owned(),
+                    target_ref: "append-only-evidence".to_owned(),
+                    reason: format!(
+                        "FGT-TOP-001: mutating append-only telemetry or audit reference '{ref_name}' requires verified human authority"
+                    ),
+                });
+            }
+            return Ok(());
+        }
+        if is_exempt_auxiliary_ref(ref_name) {
+            return Ok(());
+        }
+        if floor.tier != BranchEnforcementTier::Strict || ref_name == "HEAD" {
+            return Ok(());
+        }
+        if is_protected_trunk_ref(ref_name) {
+            if !human_authorized {
+                return Err(FractalError::TopologyBreach {
+                    source_ref: ref_name.to_owned(),
+                    target_ref: "trunk-mutation".to_owned(),
+                    reason: format!(
+                        "FGT-TOP-001: mutating protected trunk '{ref_name}' requires verified human authority"
+                    ),
+                });
+            }
             return Ok(());
         }
         if ref_name.starts_with("refs/heads/") || ref_name.starts_with("refs/fractal/cell/") {
-            let _ = FractalRef::from_git_ref_checked(ref_name, &floor.spec, false)?;
+            let _ = FractalRef::from_git_ref_checked(ref_name, &floor.spec)?;
             return Ok(());
         }
         Err(FractalError::TopologyBreach {
@@ -180,10 +200,33 @@ impl BranchGuard {
     }
 }
 
+fn is_protected_trunk_ref(ref_name: &str) -> bool {
+    matches!(
+        ref_name,
+        "refs/fractal/trunk"
+            | "refs/fractal/integration"
+            | "refs/heads/main"
+            | "refs/heads/master"
+            | "refs/heads/trunk"
+            | "refs/heads/integration"
+            | "main"
+            | "master"
+            | "trunk"
+            | "integration"
+    ) || matches!(
+        FractalRef::parse(ref_name),
+        Some(FractalRef::Trunk) | Some(FractalRef::SystemTrunk { .. })
+    )
+}
+
+fn is_append_only_evidence_ref(ref_name: &str) -> bool {
+    ref_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX)
+        || ref_name.starts_with(fg_core::constants::refs::REF_AUDIT_PREFIX)
+}
+
 fn is_exempt_auxiliary_ref(ref_name: &str) -> bool {
     ref_name.starts_with("refs/remotes/")
         || ref_name.starts_with("refs/tags/")
         || ref_name.starts_with("refs/replace/")
         || ref_name.starts_with("refs/fractal/quarantine/")
-        || ref_name.starts_with("refs/fractal/telemetry/")
 }

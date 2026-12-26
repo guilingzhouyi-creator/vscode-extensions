@@ -41,3 +41,12 @@ func reset_state() -> void:
     damage = 0
     is_active = false
 ```
+
+---
+
+## 3. Progressive Visual Adapters & Seed Oracle Parity (`ADV-DEC-002` / `ADV-SIM-002`)
+
+When scaling from headless text playtests to audiovisual, 2.5D particle, or stylized 3D worlds, every presentation shell attaches behind `IVisualPresentationAdapter`:
+1. Consume only immutable incremental world slices (`WorldSnapshotDelta`) and interpolate with frame delta `alpha_interp` without modifying authoritative `SimCore` ticks.
+2. Push user interactions back solely through validated `ActionIntent` queues so hot-swapping presentation adapters never forks causal state.
+3. Verify byte-identical `world_state_hash` checkpoints against the headless Stage 1 golden replay under a fixed `DeterministicRNG` seed (`ADV-SIM-002`).

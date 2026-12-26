@@ -19,6 +19,14 @@ pub trait OdbStore: Send + Sync {
     /// Atomically persists a raw loose object payload and returns its canonical OID.
     fn write_object(&self, object_type: &str, payload: &[u8]) -> FractalResult<Oid>;
 
+    /// Atomically persists a loose object without per-object `sync_all()` (flush via [`Self::sync_batch`]).
+    fn write_object_nosync(&self, object_type: &str, payload: &[u8]) -> FractalResult<Oid> {
+        self.write_object(object_type, payload)
+    }
+
+    /// Flushes OS buffers after batched [`Self::write_object_nosync`] writes.
+    fn sync_batch(&self) {}
+
     /// Checks existence of an object without fully reading its bytes.
     fn has_object(&self, oid: &Oid) -> bool;
 }

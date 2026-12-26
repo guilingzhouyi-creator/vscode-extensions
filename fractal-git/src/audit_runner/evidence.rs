@@ -29,22 +29,7 @@ pub(super) struct EvidenceBuildInput<'a> {
 pub(super) fn build_analysis_evidence(input: &EvidenceBuildInput<'_>) -> AnalysisEvidence {
     let mut diagnostics = Vec::with_capacity(input.findings.len().min(500));
     for (idx, finding) in input.findings.iter().take(500).enumerate() {
-        diagnostics.push(Diagnostic {
-            id: format!("diag-{idx:04}"),
-            analyzer: finding.analyzer.clone(),
-            rule: finding.rule_id.clone(),
-            file: finding.file.clone(),
-            severity: match finding.severity {
-                AuditSeverity::Error => DiagnosticSeverity::Error,
-                AuditSeverity::Warning => DiagnosticSeverity::Warning,
-                AuditSeverity::Info => DiagnosticSeverity::Info,
-            },
-            message: finding.message.clone(),
-            start_line: finding.line as u64,
-            start_column: 1,
-            end_line: finding.line as u64,
-            end_column: 80,
-        });
+        diagnostics.push(build_evidence_diagnostic(idx, finding));
     }
     let provenance = Provenance {
         source: ProvenanceSource::Analysis,
@@ -121,5 +106,24 @@ pub(super) fn build_analysis_evidence(input: &EvidenceBuildInput<'_>) -> Analysi
             output_truncated: input.findings.len() > 500,
             budget_exhausted: false,
         },
+    }
+}
+
+fn build_evidence_diagnostic(idx: usize, finding: &AuditFinding) -> Diagnostic {
+    Diagnostic {
+        id: format!("diag-{idx:04}"),
+        analyzer: finding.analyzer.clone(),
+        rule: finding.rule_id.clone(),
+        file: finding.file.clone(),
+        severity: match finding.severity {
+            AuditSeverity::Error => DiagnosticSeverity::Error,
+            AuditSeverity::Warning => DiagnosticSeverity::Warning,
+            AuditSeverity::Info => DiagnosticSeverity::Info,
+        },
+        message: finding.message.clone(),
+        start_line: finding.line as u64,
+        start_column: 1,
+        end_line: finding.line as u64,
+        end_column: 80,
     }
 }
