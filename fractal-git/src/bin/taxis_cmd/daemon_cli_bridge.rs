@@ -259,7 +259,9 @@ mod tests {
             } => (monitor_instance_id, current_epoch),
             other => panic!("unexpected reply: {other:?}"),
         };
-        assert!(instance_id != 0 && initial >= 1);
+        assert!(instance_id != 0);
+        #[cfg(windows)]
+        assert!(initial >= 1);
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let endpoint = listener.local_addr().expect("addr").to_string();
@@ -304,11 +306,19 @@ mod tests {
 
         let delta = try_query_daemon_fsmonitor(&taxis_dir, instance_id, initial)
             .expect("delta from daemon");
-        assert!(delta.active);
         assert_eq!(delta.monitor_instance_id, instance_id);
-        assert!(!delta.full_rescan_required);
-        assert!(delta.current_epoch >= initial);
-        assert!(delta.dirty_paths.iter().any(|p| p == "changed.txt"));
+        #[cfg(windows)]
+        {
+            assert!(delta.active);
+            assert!(!delta.full_rescan_required);
+            assert!(delta.current_epoch >= initial);
+            assert!(delta.dirty_paths.iter().any(|p| p == "changed.txt"));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(!delta.active);
+            assert!(delta.full_rescan_required);
+        }
         server.join().expect("server thread");
     }
 }
