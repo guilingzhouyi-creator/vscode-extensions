@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 fg-core = { path = "../fg-core" }
-parking_lot = "0.12"
+parking_lot = "0.13"
 fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
 
 [target.'cfg(loom)'.dev-dependencies]

@@ -27,14 +27,14 @@ fg-core = { path = "../fg-core" }
 fg-topology = { path = "../fg-topology" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-oxc_allocator = { version = "0.158.0", optional = true }
-oxc_ast = { version = "0.158.0", optional = true }
-oxc_ast_visit = { version = "0.158.0", optional = true }
-oxc_parser = { version = "0.158.0", optional = true }
-oxc_span = { version = "0.158.0", optional = true }
-oxc_syntax = { version = "0.158.0", optional = true }
+oxc_allocator = { version = "0.164.0", optional = true }
+oxc_ast = { version = "0.164.0", optional = true }
+oxc_ast_visit = { version = "0.164.0", optional = true }
+oxc_parser = { version = "0.164.0", optional = true }
+oxc_span = { version = "0.164.0", optional = true }
+oxc_syntax = { version = "0.164.0", optional = true }
 proc-macro2 = { version = "1.0", default-features = false, features = ["span-locations"], optional = true }
-syn = { version = "2.0.119", default-features = false, features = ["parsing", "full", "visit", "clone-impls"], optional = true }
+syn = { version = "3.0.9", default-features = false, features = ["parsing", "full", "visit", "clone-impls"], optional = true }
 fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
 
 [lints]
